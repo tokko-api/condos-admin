@@ -64,6 +64,9 @@ jobs:
     env:
       GITLEAKS_VERSION: "8.30.1"
       GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" # gitleaks_8.30.1_linux_x64.tar.gz
+      # S1-16 / S1-SEC-13: config fija del lado del workflow (config/gitleaks.toml del tag v8.30.1,
+      # verificada por SHA256). Nunca se usan .gitleaks.toml / .gitleaksignore / gitleaks:allow del PR.
+      GITLEAKS_CONFIG_SHA256: "e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -79,6 +82,10 @@ jobs:
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tgz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/gitleaks"
           tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks/gitleaks.toml" \
+            "https://raw.githubusercontent.com/gitleaks/gitleaks/v${GITLEAKS_VERSION}/config/gitleaks.toml"
+          echo "${GITLEAKS_CONFIG_SHA256}  $RUNNER_TEMP/gitleaks/gitleaks.toml" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks/noignore"   # carpeta vacía: ignora .gitleaksignore del PR
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
 
       - name: Escanear commits del PR / push
@@ -98,7 +105,12 @@ jobs:
             range="-1 ${SHA}"   # rama nueva o ejecución manual: solo el último commit
           fi
           echo "Rango escaneado: ${range}"
-          gitleaks git --no-banner --redact --exit-code 1 --log-opts="${range}" .
+          unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
+          gitleaks git --no-banner --redact --exit-code 1 \
+            --config "$RUNNER_TEMP/gitleaks/gitleaks.toml" \
+            --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks/noignore" \
+            --ignore-gitleaks-allow \
+            --log-opts="${range}" .
 
   # No bloqueante: construye la imagen de cada servicio y la escanea con Trivy.
   docker:

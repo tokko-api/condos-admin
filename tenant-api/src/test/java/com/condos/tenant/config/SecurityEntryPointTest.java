@@ -1,0 +1,99 @@
+package com.condos.tenant.config;
+
+import com.condos.shared.security.JwtService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.test.context.junit.jupiter.web.SpringJUnitWebConfig;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
+
+import java.util.List;
+
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * S1-16 / S1-SEC-15: con el SecurityConfig REAL de tenant-api, un token
+ * ausente, inválido o expirado responde 401 (antes 403), igual que board y billing.
+ */
+@SpringJUnitWebConfig(SecurityEntryPointTest.Cfg.class)
+@org.springframework.test.context.TestPropertySource(properties = {
+        "app.security.jwt.secret=" + SecurityEntryPointTest.SECRET,
+        "app.security.jwt.issuer=condos-test",
+        "app.security.jwt.expires-minutes=5"})
+class SecurityEntryPointTest {
+
+    static final String SECRET = "test-secret-test-secret-test-secret-123456";
+
+    @Configuration
+    @EnableWebMvc
+    @EnableWebSecurity
+    @Import({SecurityConfig.class, JwtAuthFilter.class, SecurityEntryPointTest.Probe.class})
+    static class Cfg {
+        @Bean
+        JwtService jwtService() {
+            return jwt(5L);
+        }
+    }
+
+    @RestController
+    static class Probe {
+        @GetMapping("/condos/api/probe")
+        String probe() { return "ok"; }
+    }
+
+    static JwtService jwt(long expMinutes) {
+        JwtService j = new JwtService();
+        ReflectionTestUtils.setField(j, "secret", SECRET);
+        ReflectionTestUtils.setField(j, "issuer", "condos-test");
+        ReflectionTestUtils.setField(j, "expMin", expMinutes);
+        return j;
+    }
+
+    @Autowired WebApplicationContext wac;
+    MockMvc mvc;
+
+    @BeforeEach
+    void setUp() {
+        mvc = MockMvcBuilders.webAppContextSetup(wac).apply(springSecurity()).build();
+    }
+
+    private static String token(long expMinutes) {
+        return jwt(expMinutes).generate("u1", "u@x.mx",
+                List.of(new JwtService.OrgRole("aaaaaaaaaaaaaaaaaaaaaaaa", "ADMINISTRADOR")), 1L);
+    }
+
+    @Test
+    void missingTokenIs401() throws Exception {
+        mvc.perform(get("/condos/api/probe")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void expiredTokenIs401() throws Exception {
+        mvc.perform(get("/condos/api/probe").header("Authorization", "Bearer " + token(-5L)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void invalidTokenIs401() throws Exception {
+        mvc.perform(get("/condos/api/probe").header("Authorization", "Bearer not-a-jwt"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void validTokenPasses() throws Exception {
+        mvc.perform(get("/condos/api/probe").header("Authorization", "Bearer " + token(5L)))
+                .andExpect(status().isOk());
+    }
+}
