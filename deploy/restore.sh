@@ -32,12 +32,16 @@ while (($#)); do
   esac
 done
 [[ -n "$MODE" && -f "$FILE" && -f "$IDENTITY" ]] || die "faltan argumentos o archivos" 64
-[[ "$(id -u)" == "0" ]] || die "debe correr como root"
+# --verify también corre en la Mac mini M2 (copia externa, D6) con Podman:
+#   CONTAINER_ENGINE=podman deploy/restore.sh --verify <archivo> --identity <llave>
+ENGINE="${CONTAINER_ENGINE:-docker}"
+[[ "$MODE" == verify || "$(id -u)" == "0" ]] || die "--apply debe correr como root"
+sha256_check() { if command -v sha256sum >/dev/null; then sha256sum -c --quiet SHA256SUMS; else shasum -a 256 -c --quiet SHA256SUMS; fi; }
 
 WORK="$(mktemp -d /var/tmp/condos-restore.XXXXXX)"
 TEST_CTR="condos-restore-test-$$"
 cleanup() {
-  docker rm -f "$TEST_CTR" >/dev/null 2>&1 || true
+  "$ENGINE" rm -f "$TEST_CTR" >/dev/null 2>&1 || true
   rm -rf "$WORK"
   [[ "$IDENTITY" == /dev/shm/* ]] && rm -f "$IDENTITY"
   return 0
@@ -47,7 +51,7 @@ start=$(date +%s)
 
 log "descifrando y verificando checksums"
 age -d -i "$IDENTITY" "$FILE" | tar -C "$WORK" -xf -
-( cd "$WORK" && sha256sum -c --quiet SHA256SUMS ) || die "checksums no coinciden"
+( cd "$WORK" && sha256_check ) || die "checksums no coinciden"
 
 COUNT_JS='const d = db.getSiblingDB("condos"); const o = {};
   d.getCollectionNames().sort().forEach(c => { o[c] = d.getCollection(c).countDocuments({}); });
@@ -58,19 +62,20 @@ COUNT_JS='const d = db.getSiblingDB("condos"); const o = {};
   print(JSON.stringify(o));'
 
 if [[ "$MODE" == verify ]]; then
-  MONGO_IMG="mongo:7.0"   # misma imagen que docker-compose.prod.yml
+  # Misma imagen (y digest) que docker-compose.prod.yml.
+  MONGO_IMG="$(grep -m1 -oE 'mongo:7\.0@sha256:[0-9a-f]{64}' "$(dirname "$0")/docker-compose.prod.yml" || echo mongo:7.0)"
   log "Mongo desechable ($MONGO_IMG, sin red)"
-  docker run -d --name "$TEST_CTR" --network none "$MONGO_IMG" mongod --bind_ip 127.0.0.1 >/dev/null
+  "$ENGINE" run -d --name "$TEST_CTR" --network none "$MONGO_IMG" mongod --bind_ip 127.0.0.1 >/dev/null
   for _ in $(seq 1 30); do
-    docker exec "$TEST_CTR" mongosh --quiet --norc --eval 'db.adminCommand("ping").ok' >/dev/null 2>&1 && break
+    "$ENGINE" exec "$TEST_CTR" mongosh --quiet --norc --eval 'db.adminCommand("ping").ok' >/dev/null 2>&1 && break
     sleep 2
   done
-  docker exec -i "$TEST_CTR" mongorestore --quiet --archive --gzip --oplogReplay < "$WORK/mongo.archive.gz"
-  docker exec "$TEST_CTR" mongosh --quiet --norc --eval "$COUNT_JS" > "$WORK/restored.json"
+  "$ENGINE" exec -i "$TEST_CTR" mongorestore --quiet --archive --gzip --oplogReplay < "$WORK/mongo.archive.gz"
+  "$ENGINE" exec "$TEST_CTR" mongosh --quiet --norc --eval "$COUNT_JS" > "$WORK/restored.json"
   log "conteos en el backup:   $(cat "$WORK/counts.json")"
   log "conteos restaurados:    $(cat "$WORK/restored.json")"
-  if python3 -c 'import json,sys; a=json.load(open(sys.argv[1])); b=json.load(open(sys.argv[2])); sys.exit(0 if a==b else 1)' \
-       "$WORK/counts.json" "$WORK/restored.json"; then
+  # Mismo script de conteo en backup y restore: la salida JSON es comparable byte a byte.
+  if cmp -s <(tr -d ' \n' < "$WORK/counts.json") <(tr -d ' \n' < "$WORK/restored.json"); then
     log "VERIFICACIÓN OK (conteos y montos de charges idénticos) en $(( $(date +%s) - start ))s"
     log "adjuntos en el backup: $(tar -tzf "$WORK/objects.tar.gz" | grep -cv '/$') objetos"
     exit 0

@@ -109,6 +109,8 @@ tar -C "$WORK" -cf - mongo.archive.gz objects.tar.gz counts.json SHA256SUMS \
   | age -R "$AGE_RECIPIENTS" -o "$WORK/${NAME}.tar.age"
 rm -f "$WORK/mongo.archive.gz" "$WORK/objects.tar.gz"
 SIZE="$(du -h "$WORK/${NAME}.tar.age" | cut -f1)"
+# Suma del archivo CIFRADO: la verifica la copia externa (deploy/offsite/pull-backups.sh, D6).
+( cd "$WORK" && sha256sum "${NAME}.tar.age" > "${NAME}.tar.age.sha256" )
 
 log "5/6 subida a Spaces (la retención la aplica la lifecycle rule del bucket)"
 S_ENDPOINT="$(spaces_get SPACES_ENDPOINT)"; S_BUCKET="$(spaces_get SPACES_BUCKET)"
@@ -118,10 +120,11 @@ S_KEY="$(spaces_get SPACES_KEY)"; S_SECRET="$(spaces_get SPACES_SECRET)"
 DST_ENV="$(mc_envfile spaces https "$S_KEY" "$S_SECRET" "$S_ENDPOINT")"
 # Red por defecto (con salida a internet), no la interna.
 docker run --rm --env-file "$DST_ENV" \
-  -v "$WORK/${NAME}.tar.age:/backup/${NAME}.tar.age:ro" "$MC_IMAGE" cp --quiet "/backup/${NAME}.tar.age" "spaces/${S_BUCKET}/${S_PREFIX}/${NAME}.tar.age"
-# S2-11 (S2-SEC-01): NO se borra nada desde el servidor. La llave del droplet es solo de escritura y la
-# retención de RETENTION_DAYS (14) la aplica una lifecycle rule del bucket (+ versionado/Object Lock, GO-LIVE §7):
-# un servidor comprometido no puede eliminar los respaldos.
+  -v "$WORK/${NAME}.tar.age:/backup/${NAME}.tar.age:ro" -v "$WORK/${NAME}.tar.age.sha256:/backup/${NAME}.tar.age.sha256:ro" \
+  "$MC_IMAGE" cp --quiet "/backup/${NAME}.tar.age" "/backup/${NAME}.tar.age.sha256" "spaces/${S_BUCKET}/${S_PREFIX}/"
+# S2-11/S2-13 (S2-SEC-01): NO se borra nada desde el servidor; la retención de 14 días la aplica una
+# lifecycle rule del bucket. Spaces no ofrece llaves "solo escritura" (la del droplet es Read/Write/Delete),
+# así que el anti-borrado es la copia EXTERNA por pull con llave de solo lectura (D6, deploy/offsite/).
 unset S_KEY S_SECRET
 
 log "6/6 estado"

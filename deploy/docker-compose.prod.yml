@@ -48,9 +48,10 @@ services:
   # Traefik: único contenedor con puertos publicados (80/443).
   # -------------------------------------------------------------------
   traefik:
-    # S2-11 (S2-SEC-05): fijada por digest. Subir al último parche 3.x en cuanto se pueda descargar
-    # (en este entorno Docker Hub respondió 429 para v3.6): actualizar tag Y digest juntos.
-    image: traefik:v3.1@sha256:74d72c7a1345984f186bddbabcc462b2128d0d8054177dc84afaeac4db1f0f56
+    # S2-13 (S2-SEC-05): última 3.x (v3.8.2, 2026-12-15) fijada por digest del índice multi-arquitectura,
+    # descargada y probada con deploy/traefik/dynamic.yml (routers, 404 de /internal y Swagger, headers,
+    # sniStrict). Actualizar SIEMPRE tag y digest juntos.
+    image: traefik:v3.8.2@sha256:2726607832a1f9475c4b011547ccc27bba3d29bca70841696e46fd3f3cdaf267
     restart: unless-stopped
     logging: *logging
     security_opt:
@@ -68,6 +69,14 @@ services:
       - "--entrypoints.websecure.address=:443"
       # Headers de seguridad en TODOS los routers del entrypoint TLS.
       - "--entrypoints.websecure.http.middlewares=security-headers@file"
+      # v3.8: rechaza (400) rutas con caracteres codificados que permiten "split view" entre Traefik
+      # y Spring (p. ej. /condos/api/auth/internal%2Faccounts) y borra cabeceras alias (X_Internal_Secret).
+      - "--entrypoints.websecure.http.aliasHeadersStrategy=delete"
+      - "--entrypoints.websecure.http.encodedCharacters.allowEncodedSlash=false"
+      - "--entrypoints.websecure.http.encodedCharacters.allowEncodedBackSlash=false"
+      - "--entrypoints.websecure.http.encodedCharacters.allowEncodedSemicolon=false"
+      - "--entrypoints.websecure.http.encodedCharacters.allowEncodedPercent=false"
+      - "--entrypoints.websecure.http.encodedCharacters.allowEncodedNullCharacter=false"
       - "--providers.file.directory=/etc/traefik/dynamic"
       - "--providers.file.watch=false"
       - "--certificatesresolvers.le.acme.httpchallenge=true"

@@ -147,6 +147,10 @@ for p in \
   /condos/api/billing/swagger-ui.html /actuator/health /actuator/env /minio/health/live; do
   expect 404 GET "$p"
 done
+# S2-13: Traefik 3.8 rechaza caracteres codificados que abren "split view" con Spring.
+for p in /condos/api/auth/internal%2Faccounts '/condos/api/auth/internal%3Bx/accounts' /condos/api/auth/internal%5Caccounts; do
+  expect 400 GET "$p"
+done
 redir="$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $API_HOST" http://127.0.0.1/condos/api/auth/ping)"
 [[ "$redir" =~ ^30[178]$ ]] && ok "HTTP -> HTTPS ($redir)" || bad "HTTP no redirige a HTTPS ($redir)"
 

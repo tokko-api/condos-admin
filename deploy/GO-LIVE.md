@@ -122,7 +122,15 @@ MinIO archivó su edición comunitaria (sin imágenes nuevas; `quay.io/minio` re
 **Recomendación DevOps:** en prod usar **Spaces** (S3 compatible, fuera del droplet, cifrado en reposo, sin parches
 propios). MinIO queda en dev/CI con la imagen de Chainguard fijada por digest (overlay `docker-compose.minio.yml`).
 - [ ] Bucket **privado** dedicado `condos-attachments-prod` (File Listing: Restricted; sin CDN). R: J.
-- [ ] Llave **Limited access**: **Read/Write** (sin Delete, S2-SEC-09) **solo** en ese bucket → `S3_ACCESS_KEY`/`S3_SECRET_KEY`. Verificar que permite `HeadBucket` (board-api lo usa al arrancar). R: J.
+- [ ] Llave **Limited access** con permiso **Read/Write/Delete** **solo** en ese bucket → `S3_ACCESS_KEY`/`S3_SECRET_KEY`.
+  Spaces solo ofrece *Read* o *Read/Write/Delete* por bucket (no hay "escritura sin borrado"); board-api no borra
+  objetos (S2-SEC-09: la política de MinIO ya no tiene `DeleteObject`). Verificar que permite `HeadBucket` (board-api lo usa al arrancar). R: J.
+- [ ] **Versionado** activado en el bucket de adjuntos (en Spaces solo por API): permite recuperar un objeto borrado o sobrescrito. R: J.
+```bash
+M$ aws s3api put-bucket-versioning --endpoint-url https://<región>.digitaloceanspaces.com \
+     --bucket condos-attachments-prod --versioning-configuration Status=Enabled      # llave de ADMINISTRACIÓN, desde el Mac
+M$ aws s3api get-bucket-versioning --endpoint-url https://<región>.digitaloceanspaces.com --bucket condos-attachments-prod   # "Enabled"
+```
 - [ ] `.env`: `OBJECT_STORAGE=spaces`, `S3_ENDPOINT=https://<región>.digitaloceanspaces.com` (sin bucket), `S3_REGION=<región>`, `S3_BUCKET`. R: DO.
 - [ ] Evidencia: la llave no lista otros buckets y el bucket no es público. R: SEC.
 ```bash
@@ -134,8 +142,19 @@ Impacto en código (S2-04, cliente `io.minio:minio` 8.5.10): compatible con Spac
 Si se elige MinIO en prod: `OBJECT_STORAGE=minio` + `MINIO_IMAGE`/`MINIO_MC_IMAGE` por digest (Chainguard) y respaldo en §7 igual.
 
 ## 7. Backups cifrados a Spaces y restauración probada
-- [ ] Bucket **separado** `condos-backups-prod` (privado) + llave Limited access **solo** a ese bucket y **solo de escritura** (sin List/Delete). `backup.sh` ya no borra nada desde el servidor (S2-SEC-01). R: J.
-- [ ] **Retención y anti-borrado** en el bucket de backups (S2-SEC-01): lifecycle rule que expira objetos de `prod/` a los **14 días** y **versionado** activado (o Object Lock en modo *compliance* con retención de 14 días si el proveedor lo ofrece); así un servidor comprometido no puede eliminar respaldos. La llave con borrado/administración del bucket vive **solo** en el Mac/gestor de contraseñas. Evidencia: captura de la regla y `aws s3api get-bucket-lifecycle-configuration`/`get-bucket-versioning` (o `s3cmd info`). R: J/SEC.
+- [ ] Bucket **separado** `condos-backups-prod` (privado). Llaves *Limited access* **solo** sobre ese bucket. Spaces solo
+  permite *Read* o *Read/Write/Delete* por bucket: no existe "solo escritura" ni *bucket policies* con llaves limitadas. R: J.
+
+  | Llave | Dónde vive | Permiso en Spaces | Uso |
+  |---|---|---|---|
+  | `condos-backups-droplet` | `/opt/condos/secrets/spaces.env` (root, 600) | **Read/Write/Delete** (lo mínimo que permite escribir) | `backup.sh` sube; **no borra** nada |
+  | `condos-backups-m2-ro` | Llavero de la Mac mini M2 | **Read** | `pull-backups.sh` descarga la copia externa (§7b) |
+  | Llave de administración | Gestor de contraseñas de Jorge | Total | Lifecycle, versionado y rotaciones; **nunca** en el droplet |
+- [ ] **Retención en Spaces:** lifecycle rule que expira `prod/` a los **14 días** (la aplica DO, no el droplet) y **versionado**
+  activado. Riesgo residual aceptado en D6: la llave del droplet puede borrar objetos (y probablemente sus versiones); lo cubre
+  la **copia externa por pull** de §7b, que el droplet no puede alcanzar. Evidencia con la llave de administración desde el Mac:
+  `aws s3api get-bucket-lifecycle-configuration` y `aws s3api get-bucket-versioning` con `--endpoint-url https://<región>.digitaloceanspaces.com`. R: J/SEC.
+- [ ] `backup.sh` sube también `<archivo>.tar.age.sha256` (suma del archivo cifrado) que verifica la copia externa. R: DO.
 - [ ] Usuario de Mongo **solo de respaldo** (`MONGO_BACKUP_USER`, roles `backup` + `clusterMonitor`, S2-SEC-10): lo crea `deploy/mongo/initdb/02-backup-user.js` en la base nueva; `backup.sh` ya no usa el root ni pasa contraseñas por argv. R: DO.
 - [ ] Par de llaves `age`: la **privada** se queda en el Mac (y en el gestor de contraseñas); al servidor solo va la pública. R: J.
 ```bash
@@ -145,7 +164,7 @@ S# cat > /opt/condos/secrets/spaces.env <<'EOF'      # chmod 600
 SPACES_ENDPOINT=<región>.digitaloceanspaces.com
 SPACES_BUCKET=condos-backups-prod
 SPACES_PREFIX=prod
-SPACES_KEY=<llave limitada al bucket de backups>
+SPACES_KEY=<llave condos-backups-droplet (Read/Write/Delete solo en condos-backups-prod)>
 SPACES_SECRET=<secreto>
 BACKUP_PING_URL=<URL de healthchecks.io u otro dead man's switch con alerta por correo>
 EOF
@@ -164,8 +183,69 @@ S# /opt/condos/deploy/restore.sh --verify /var/tmp/<archivo>.tar.age --identity 
 ```
 - [ ] **Login con datos restaurados**: en el droplet de ensayo (§9) `restore.sh --apply ... --yes-overwrite-production` y login del superadmin → 200. R: QA.
 
+## 7b. Copia externa en la Mac mini M2 (D6, cierra S2-SEC-01)
+Segunda copia **por pull** desde fuera del droplet, con una llave de **solo lectura**. Si el servidor se compromete y borra o
+sobrescribe los objetos de Spaces, la copia local no cambia: `rclone copy --immutable`, sin `--delete`, con verificación
+SHA-256 y retención local propia (30 días) que **no poda** si los backups dejan de llegar.
+Archivos: `deploy/offsite/pull-backups.sh` y `deploy/offsite/com.condomina.pull-backups.plist` (launchd).
+- [ ] Llave `condos-backups-m2-ro` (*Limited access*, **Read**, solo `condos-backups-prod`). R: J.
+- [ ] Instalación en la M2 (macOS, Apple Silicon; FileVault activado). Los comandos van en la Terminal de la M2. R: J.
+```bash
+brew install rclone age
+mkdir -p ~/bin ~/.config/condomina ~/Library/Logs/condomina ~/Library/LaunchAgents
+install -m 700 deploy/offsite/pull-backups.sh ~/bin/condomina-pull-backups.sh
+# ~/.config/condomina/offsite.conf (chmod 600), una CLAVE=valor por línea:
+#   SPACES_ENDPOINT=<región>.digitaloceanspaces.com
+#   SPACES_BUCKET=condos-backups-prod
+#   SPACES_PREFIX=prod
+#   SPACES_KEY_ID=<id de condos-backups-m2-ro>
+#   LOCAL_DIR=$HOME/CondominaBackups
+#   RETENTION_DAYS=30
+#   MIN_KEEP=7
+#   MAX_AGE_HOURS=26
+#   AGE_VERIFY=1
+chmod 600 ~/.config/condomina/offsite.conf
+security add-generic-password -U -s condomina-spaces-ro -a "<id de condos-backups-m2-ro>" -w      # pide el secreto
+# Opcional (AGE_VERIFY=1): la llave privada age en el Llavero, para el descifrado de prueba en streaming.
+security add-generic-password -U -s condomina-age -a age -w "$(grep AGE-SECRET-KEY ~/condos-backup.agekey)"
+~/bin/condomina-pull-backups.sh; echo "rc=$?"            # 0 = descargado, sumas OK y backup de menos de 26 h
+sed "s#__HOME__#$HOME#g" deploy/offsite/com.condomina.pull-backups.plist > ~/Library/LaunchAgents/com.condomina.pull-backups.plist
+plutil -lint ~/Library/LaunchAgents/com.condomina.pull-backups.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.condomina.pull-backups.plist
+launchctl kickstart -k gui/$(id -u)/com.condomina.pull-backups
+cat ~/Library/Logs/condomina/pull-backups.status
+```
+  Corre a diario a las **03:30 CDMX** (el backup del droplet es a las 03:20 UTC = 21:20 CDMX del día anterior). Es un
+  *LaunchAgent*: la sesión de Jorge debe estar iniciada en la M2 (Llavero y notificaciones).
+  Códigos: `0` OK · `1` falló la descarga · `2` backup más reciente con más de 26 h (o ninguno) · `3` no se pudo descifrar ·
+  `4` suma incorrecta (archivo en `quarantine/`) · `78` configuración. Todos los ≠ 0 muestran una notificación de macOS.
+- [ ] **La llave de la M2 no puede escribir** (debe fallar con AccessDenied). R: SEC.
+```bash
+RCLONE_CONFIG_RO_TYPE=s3 RCLONE_CONFIG_RO_PROVIDER=DigitalOcean RCLONE_CONFIG_RO_ENDPOINT=<región>.digitaloceanspaces.com \
+RCLONE_CONFIG_RO_ACCESS_KEY_ID=<id> RCLONE_CONFIG_RO_SECRET_ACCESS_KEY="$(security find-generic-password -s condomina-spaces-ro -w)" \
+  rclone copyto /etc/hosts ro:condos-backups-prod/prod/escritura-prohibida.txt; echo "rc=$?"        # rc != 0
+```
+- [ ] **Alertas probadas:** con `MAX_AGE_HOURS=1` en el conf, `~/bin/condomina-pull-backups.sh --check-only` → notificación
+  "el backup más reciente tiene N h" y rc=2. Restaurar el valor. R: QA.
+- [ ] **Restauración desde la M2** (sin tocar el droplet): `restore.sh --verify` con el archivo DESCARGADO, usando Podman. R: QA/J.
+```bash
+podman machine start
+ls -t ~/CondominaBackups/files/condos-*.tar.age | head -1
+CONTAINER_ENGINE=podman deploy/restore.sh --verify ~/CondominaBackups/files/<archivo>.tar.age --identity ~/condos-backup.agekey
+#  "VERIFICACIÓN OK (conteos y montos de charges idénticos) en NN s"
+```
+  Evidencia: la salida completa y `pull-backups.status` de 3 días seguidos.
+
 ## 8. Borde: Traefik, TLS, headers, CORS y superficie
 - [ ] DNS de prueba: en el Mac, `/etc/hosts` con `<IP> api.condosadmin.site condosadmin.site` para validar antes del corte (§10). R: DO.
+- [ ] **Traefik en la última 3.x fijada por digest** (S2-SEC-05): `traefik:v3.8.2@sha256:2726607832a1f9475c4b011547ccc27bba3d29bca70841696e46fd3f3cdaf267`,
+  descargada y probada el 2026-12-15 con `deploy/traefik/dynamic.yml` (404 de `/internal` y Swagger, headers, `sniStrict`).
+  Antes del go-live, revisar si hay un parche 3.8.x más nuevo; si lo hay, actualizar **tag y digest juntos**
+  (`docker buildx imagetools inspect traefik:v3.8.x`), correr `compose-smoke` y anotar la versión. R: DO. Versión en prod: ________
+- [ ] Traefik rechaza rutas con caracteres codificados (`encodedCharacters.*=false`) y borra cabeceras alias (`aliasHeadersStrategy=delete`). R: SEC.
+```bash
+M$ curl -s -o /dev/null -w '%{http_code}\n' --path-as-is https://api.condosadmin.site/condos/api/auth/internal%2Faccounts   # 400
+```
 - [ ] Headers y TLS (pegar salidas). R: SEC.
 ```bash
 M$ curl -sI https://api.condosadmin.site/condos/api/auth/ping | grep -Ei 'strict-transport|x-content-type|x-frame|referrer|permissions|content-security|^server'
