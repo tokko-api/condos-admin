@@ -28,10 +28,16 @@ env:
   IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/condos
 
 jobs:
+  # S2-01: matriz de JDK. El check obligatorio de branch protection es "Maven verify (17)";
+  # 21 valida la portabilidad del build (bytecode sigue siendo 17 por <release>).
   build-test:
-    name: Maven verify
+    name: Maven verify (${{ matrix.java }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        java: ["17", "21"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -40,7 +46,7 @@ jobs:
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
-          java-version: ${{ env.JAVA_VERSION }}
+          java-version: ${{ matrix.java }}
           cache: maven
 
       - name: Build + tests (todo el reactor)
@@ -50,7 +56,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: surefire-reports
+          name: surefire-reports-jdk${{ matrix.java }}
           path: "**/target/surefire-reports/*"
           if-no-files-found: ignore
           retention-days: 7

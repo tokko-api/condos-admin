@@ -24,6 +24,9 @@
         <java.version>17</java.version>
         <spring-boot.version>3.3.3</spring-boot.version>
         <jjwt.version>0.11.5</jjwt.version>
+        <!-- S2-01: Lombok es solo de compilación (annotation processor). 1.18.42 soporta JDK 17-25.
+             Se fija aquí porque con el BOM importado (sin starter-parent) no se puede sobrescribir lombok.version. -->
+        <lombok.version>1.18.42</lombok.version>
         <!-- importante para @PathVariable sin nombre -->
         <maven.compiler.parameters>true</maven.compiler.parameters>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -38,6 +41,12 @@
                 <type>pom</type>
                 <scope>import</scope>
             </dependency>
+            <!-- S2-01: misma versión para la dependencia y para el annotation processor -->
+            <dependency>
+                <groupId>org.projectlombok</groupId>
+                <artifactId>lombok</artifactId>
+                <version>${lombok.version}</version>
+            </dependency>
         </dependencies>
     </dependencyManagement>
 
@@ -49,9 +58,17 @@
                     <artifactId>maven-compiler-plugin</artifactId>
                     <version>3.11.0</version>
                     <configuration>
-                        <source>${java.version}</source>
-                        <target>${java.version}</target>
+                        <!-- S2-01: bytecode 17 con cualquier JDK 17-25 (release también fija la API del JDK) -->
+                        <release>${java.version}</release>
                         <parameters>${maven.compiler.parameters}</parameters>
+                        <!-- JDK 23+ ya no ejecuta annotation processors implícitos: Lombok se declara explícito -->
+                        <annotationProcessorPaths>
+                            <path>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok</artifactId>
+                                <version>${lombok.version}</version>
+                            </path>
+                        </annotationProcessorPaths>
                     </configuration>
                 </plugin>
                 <plugin>
