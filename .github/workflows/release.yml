@@ -2,7 +2,7 @@
 #
 # Al empujar un tag vX.Y.Z[-rcN]:
 #   1. resolve  : valida el tag (regex de Seguridad), exige que el commit esté en main (ahí ya
-#                 pasó "Maven verify" + "Gitleaks" y backend-ci publicó sha-<7>), exige que las
+#                 pasó "Maven verify (17)" + "Gitleaks" y backend-ci publicó sha-<7>), exige que las
 #                 5 imágenes sha-<7> existan y que vX.Y.Z NO exista (nunca se sobrescribe).
 #   2. promote  : environment `production` (aprobación de Jorge). Re-etiqueta sha-<7> -> vX.Y.Z
 #                 SIN recompilar y verifica que el digest sea EXACTAMENTE el que pasó CI.

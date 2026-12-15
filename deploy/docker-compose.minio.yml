@@ -60,6 +60,8 @@ services:
         condition: service_started
 
   board-api:
+    environment:
+      MINIO_PATH_STYLE: "true"
     depends_on:
       minio-init:
         condition: service_completed_successfully

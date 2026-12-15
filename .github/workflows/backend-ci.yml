@@ -1,7 +1,7 @@
 # CI de backend (S1-08 / DEV-01). Origen: team/devops-proposals/backend-ci.yml
 # Repo: tokko-api/condos-admin (Maven multi-módulo, Java 17, Spring Boot 3.3.x)
 #
-# Jobs obligatorios (branch protection en main): "Maven verify" y "Gitleaks" (binario, solo commits nuevos).
+# Jobs obligatorios (branch protection en main): "Maven verify (17)" y "Gitleaks" (binario, solo commits nuevos).
 # Todas las actions van fijadas por SHA completo (S1-11 / S1-SEC-05); Dependabot las actualiza.
 # Imagen + Trivy no bloquea. La publicación en GHCR SÍ bloquea desde S2-07 (deploy por imagen).
 # compose-smoke vive en compose-smoke.yml y la promoción a vX.Y.Z en release.yml.

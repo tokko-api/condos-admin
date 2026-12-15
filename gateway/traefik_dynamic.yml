@@ -47,7 +47,7 @@ http:
     #     certResolver: le
     # ====== APIs (todas bajo api.condosadmin.site) ======
     r-auth:
-      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/auth`)) && !PathRegexp(`(^|/)internal(/|$)`) && !PathRegexp(`/(v3/api-docs|swagger-ui)`)"
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/auth`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-auth
       entryPoints: ["websecure"]
       middlewares: ["cors-chain"]
@@ -55,7 +55,7 @@ http:
         certResolver: le
 
     r-tenant:
-      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/tenant`) || PathPrefix(`/condos/api/admin/tenant`)) && !PathRegexp(`(^|/)internal(/|$)`) && !PathRegexp(`/(v3/api-docs|swagger-ui)`)"
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/tenant`) || PathPrefix(`/condos/api/admin/tenant`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-tenant
       entryPoints: ["websecure"]
       middlewares: ["cors-chain"]
@@ -63,7 +63,7 @@ http:
         certResolver: le
 
     r-user:
-      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/user`) || PathPrefix(`/condos/api/admin/user`)) && !PathRegexp(`(^|/)internal(/|$)`) && !PathRegexp(`/(v3/api-docs|swagger-ui)`)"
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/user`) || PathPrefix(`/condos/api/admin/user`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-user
       entryPoints: ["websecure"]
       middlewares: ["cors-chain"]
@@ -72,7 +72,7 @@ http:
 
 
     r-board:
-      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/board`) || PathPrefix(`/condos/api/files`)) && !PathRegexp(`(^|/)internal(/|$)`) && !PathRegexp(`/(v3/api-docs|swagger-ui)`)"
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/board`) || PathPrefix(`/condos/api/files`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-board
       entryPoints: ["websecure"]
       middlewares: ["cors-chain"]
@@ -80,7 +80,7 @@ http:
         certResolver: le
 
     r-billing:
-      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/billing`)) && !PathRegexp(`(^|/)internal(/|$)`) && !PathRegexp(`/(v3/api-docs|swagger-ui)`)"
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/billing`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-billing
       entryPoints: ["websecure"]
       middlewares: ["cors-chain"]

@@ -37,8 +37,8 @@ x-java-env: &java-env
   JWT_SECRET: ${JWT_SECRET:?JWT_SECRET es obligatorio}
   JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
   JAVA_OPTS: "-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError -Duser.timezone=UTC"
-  # CORS: una sola capa (Spring). Requiere que shared-lib lea esta variable
-  # (pendiente Dev/SEC-24; hasta entonces el smoke de GO-LIVE lo verifica).
+  # CORS: una sola capa (Spring, shared-lib CorsConfig lee esta variable desde S2-02b;
+  # rechaza comodines y orígenes sin http(s)://). Traefik no agrega cabeceras CORS.
   APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
   LOG_LEVEL: INFO
   APP_LOG_LEVEL: INFO
@@ -209,6 +209,8 @@ services:
       MINIO_BUCKET: ${S3_BUCKET:?S3_BUCKET es obligatorio}
       MINIO_SERVICE_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY es obligatorio (llave limitada al bucket)}
       MINIO_SERVICE_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY es obligatorio}
+      # S2-04: false = virtual-host (DO Spaces/AWS); el overlay de MinIO lo pone en true (path-style).
+      MINIO_PATH_STYLE: ${S3_PATH_STYLE:-false}
       # Alias para imágenes previas a S2-02: reciben la llave ACOTADA, nunca un root.
       MINIO_ROOT_USER: ${S3_ACCESS_KEY:?S3_ACCESS_KEY es obligatorio}
       MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?S3_SECRET_KEY es obligatorio}

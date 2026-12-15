@@ -2,8 +2,9 @@
 # minio-init (S2-02 parte OPS / SEC-17). One-shot e idempotente.
 # - Crea el bucket de adjuntos (privado, sin acceso anónimo).
 # - Crea/actualiza el usuario de servicio de board-api con una política limitada a
-#   s3:GetObject/PutObject/DeleteObject sobre arn:aws:s3:::<bucket>/* (sin ListBucket,
-#   sin admin, sin otros buckets).
+#   s3:GetObject/PutObject/DeleteObject sobre arn:aws:s3:::<bucket>/* y s3:ListBucket SOLO
+#   sobre arn:aws:s3:::<bucket> (lo exige el HEAD bucket con el que board-api verifica al
+#   arrancar; sin admin, sin otros buckets). Script único para dev, CI y prod con MinIO.
 # Es el ÚNICO lugar donde se usa el root de MinIO. No imprime secretos.
 set -eu
 
@@ -14,6 +15,9 @@ POLICY="condos-attachments-rw"
 case "$BUCKET" in
   *[!a-z0-9.-]*|"") echo "minio-init: nombre de bucket inválido" >&2; exit 1 ;;
 esac
+if [ "${#MINIO_SERVICE_SECRET_KEY}" -lt 24 ]; then
+  echo "minio-init: MINIO_SERVICE_SECRET_KEY debe tener al menos 24 caracteres" >&2; exit 1
+fi
 if [ "$MINIO_SERVICE_ACCESS_KEY" = "$MINIO_ROOT_USER" ]; then
   echo "minio-init: el usuario de servicio no puede ser el root" >&2; exit 1
 fi
@@ -42,6 +46,11 @@ cat > "$policy_file" <<EOF
       "Effect": "Allow",
       "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
       "Resource": ["arn:aws:s3:::${BUCKET}/*"]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket"],
+      "Resource": ["arn:aws:s3:::${BUCKET}"]
     }
   ]
 }

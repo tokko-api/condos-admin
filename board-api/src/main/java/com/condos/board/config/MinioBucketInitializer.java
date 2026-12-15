@@ -11,7 +11,7 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * S2-02 / SEC-17: board-api ya NO crea el bucket (su usuario de servicio no tiene permisos de admin).
- * El bucket, el usuario de servicio y su política los crea {@code scripts/minio/minio-init.sh}
+ * El bucket, el usuario de servicio y su política los crea {@code deploy/minio/init.sh}
  * (servicio one-shot {@code minio-init} del compose, con el root). Aquí solo se verifica que el bucket
  * existe; si no, board-api no arranca.
  */
@@ -34,7 +34,7 @@ public class MinioBucketInitializer {
         boolean exists = minio.bucketExists(BucketExistsArgs.builder().bucket(bucket).build());
         if (!exists) {
             throw new IllegalStateException("El bucket de MinIO '" + bucket
-                    + "' no existe: ejecuta minio-init (scripts/minio/minio-init.sh) antes de arrancar board-api");
+                    + "' no existe: ejecuta minio-init (deploy/minio/init.sh) antes de arrancar board-api");
         }
         log.info("MinIO bucket '{}' verificado.", bucket);
     }
