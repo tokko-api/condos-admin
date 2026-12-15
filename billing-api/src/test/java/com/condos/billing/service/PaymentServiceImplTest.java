@@ -9,7 +9,12 @@ import com.condos.billing.model.ReconciliationStatus;
 import com.condos.billing.repository.ChargeRepository;
 import com.condos.billing.repository.PaymentRepository;
 import org.junit.jupiter.api.BeforeEach;
+import org.bson.Document;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -23,6 +28,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
 
 class PaymentServiceImplTest {
@@ -30,15 +36,36 @@ class PaymentServiceImplTest {
     PaymentRepository paymentRepo;
     ChargeRepository chargeRepo;
     CreditService credits;
+    MongoTemplate mongo;
     PaymentServiceImpl service;
+    private final Object mongoLock = new Object();
 
     @BeforeEach
     void setUp() {
         paymentRepo = mock(PaymentRepository.class);
         chargeRepo = mock(ChargeRepository.class);
         credits = mock(CreditService.class);
-        service = new PaymentServiceImpl(paymentRepo, chargeRepo, credits);
+        mongo = mock(MongoTemplate.class);
+        service = new PaymentServiceImpl(paymentRepo, chargeRepo, credits, mongo);
         when(paymentRepo.save(any(Payment.class))).thenAnswer(inv -> inv.getArgument(0));
+        // Fake atómico de findAndModify: aplica $set solo si el pago sigue PENDING/null.
+        when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(Payment.class)))
+                .thenAnswer(inv -> {
+                    Query q = inv.getArgument(0);
+                    Update u = inv.getArgument(1);
+                    String id = String.valueOf(q.getQueryObject().get("id"));
+                    synchronized (mongoLock) {
+                        Payment p = paymentRepo.findById(id).orElse(null);
+                        if (p == null || (p.getReconciliationStatus() != null
+                                && p.getReconciliationStatus() != ReconciliationStatus.PENDING)) {
+                            return null;
+                        }
+                        Document set = (Document) u.getUpdateObject().get("$set");
+                        p.setReconciliationStatus(ReconciliationStatus.valueOf((String) set.get("reconciliationStatus")));
+                        p.setReconciledBy((String) set.get("reconciledBy"));
+                        return p;
+                    }
+                });
     }
 
     static Payment pending(String id, String orgId, BigDecimal amount, List<String> chargeIds) {
@@ -95,7 +122,7 @@ class PaymentServiceImplTest {
 
         verify(chargeRepo, times(1)).save(any(Charge.class));
         verify(credits, times(1)).addCredit(any(), any(), any(), any());
-        verify(paymentRepo, times(1)).save(p);
+        verify(mongo, times(1)).findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(Payment.class));
     }
 
     @Test
@@ -109,7 +136,7 @@ class PaymentServiceImplTest {
                 .satisfies(e -> assertThat(status(e)).isEqualTo(HttpStatus.CONFLICT.value()));
         assertThat(p.getReconciliationStatus()).isEqualTo(ReconciliationStatus.RECONCILED);
         verify(paymentRepo, never()).save(any());
-        verifyNoInteractions(credits);
+        verifyNoInteractions(credits, mongo);
     }
 
     @Test
@@ -183,5 +210,50 @@ class PaymentServiceImplTest {
 
     private static String eqStr(String v) {
         return org.mockito.ArgumentMatchers.eq(v);
+    }
+
+    // ---------- S1-10 / S1-SEC-04: concurrencia ----------
+
+    @Test
+    void concurrentReconcilesOnlyOneWinsOtherIs409() throws Exception {
+        charge("c1", "1250.50", Instant.parse("2026-12-10T00:00:00Z"));
+        var p = pending("p1", "A", new BigDecimal("1500.00"), List.of("c1"));
+        // Ambos hilos leen el pago en PENDING antes de que cualquiera lo reclame
+        // (solo en la PRIMERA lectura de cada hilo; el fake de findAndModify también lee).
+        var bothRead = new java.util.concurrent.CyclicBarrier(2);
+        ThreadLocal<Boolean> firstRead = ThreadLocal.withInitial(() -> true);
+        when(paymentRepo.findById("p1")).thenAnswer(inv -> {
+            if (Thread.currentThread().getName().startsWith("reconciler-") && firstRead.get()) {
+                firstRead.set(false);
+                bothRead.await(2, java.util.concurrent.TimeUnit.SECONDS);
+            }
+            return Optional.of(p);
+        });
+
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(2, new java.util.concurrent.ThreadFactory() {
+            final java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
+            public Thread newThread(Runnable r) { return new Thread(r, "reconciler-" + n.incrementAndGet()); }
+        });
+        try {
+            java.util.concurrent.Callable<String> task = () -> {
+                try {
+                    service.reconcile("p1", true, "admin");
+                    return "OK";
+                } catch (ResponseStatusException e) {
+                    return String.valueOf(e.getStatusCode().value());
+                }
+            };
+            var f1 = pool.submit(task);
+            var f2 = pool.submit(task);
+            var results = List.of(f1.get(5, java.util.concurrent.TimeUnit.SECONDS),
+                    f2.get(5, java.util.concurrent.TimeUnit.SECONDS));
+
+            assertThat(results).containsExactlyInAnyOrder("OK", "409");
+            verify(chargeRepo, times(1)).save(any(Charge.class));
+            verify(credits, times(1)).addCredit(any(), any(), any(), any());
+            assertThat(p.getReconciliationStatus()).isEqualTo(ReconciliationStatus.RECONCILED);
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

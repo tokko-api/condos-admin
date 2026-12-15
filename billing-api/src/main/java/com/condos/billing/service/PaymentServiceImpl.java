@@ -9,6 +9,11 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -29,6 +34,7 @@ public class PaymentServiceImpl implements PaymentService {
     private final PaymentRepository payments;
     private final ChargeRepository charges;
     private final CreditService credits;
+    private final MongoTemplate mongo;
 
     @Override
     public Payment create(String orgId, String boardId, String unitId, List<String> chargeIds,
@@ -59,14 +65,15 @@ public class PaymentServiceImpl implements PaymentService {
         // S1-05 / QA-B1: idempotencia. Solo se procesan pagos PENDING; la
         // verificación ocurre ANTES de cualquier escritura (Payment, Charge, UnitCredit).
         // La reversión de un pago conciliado es una historia aparte (backlog).
-        // Riesgo residual: dos conciliaciones simultáneas (QA-B2, @Version) fuera de alcance.
         ensurePending(p);
 
-        p.setReconciliationStatus(approve ? ReconciliationStatus.RECONCILED : ReconciliationStatus.REJECTED);
-        p.setReconciledBy(reconciledBy);
-        p.setReconciledAt(Instant.now());
-        p.setUpdatedAt(Instant.now());
-        payments.save(p);
+        // S1-10 / S1-SEC-04: "reclamo" atómico del pago. Un único findAndModify
+        // con criterio reconciliationStatus ∈ {PENDING, null}: si dos
+        // conciliaciones corren a la vez, solo una encuentra el documento en
+        // PENDING; la otra recibe null → 409 y no toca cargos ni saldo a favor.
+        // (Se evita @Version: los documentos existentes no tienen ese campo y
+        // Spring Data los trataría como nuevos al guardarlos.)
+        p = claim(id, approve, reconciledBy);
 
         // Un pago conciliado se reparte entre los cargos que cubre (los más
         // próximos a vencer primero), sin exceder nunca lo que cada cargo
@@ -158,6 +165,25 @@ public class PaymentServiceImpl implements PaymentService {
         return status != null
                 ? payments.findByOrgIdAndBoardIdAndReconciliationStatus(orgId, boardId, status, pageable)
                 : payments.findByOrgIdAndBoardId(orgId, boardId, pageable);
+    }
+
+    /** S1-10: transición atómica PENDING → RECONCILED/REJECTED; 409 si otro proceso ganó. */
+    private Payment claim(String id, boolean approve, String reconciledBy) {
+        Instant now = Instant.now();
+        Query q = new Query(Criteria.where("id").is(id).orOperator(
+                Criteria.where("reconciliationStatus").is(ReconciliationStatus.PENDING.name()),
+                Criteria.where("reconciliationStatus").is(null)));
+        Update u = new Update()
+                .set("reconciliationStatus",
+                        (approve ? ReconciliationStatus.RECONCILED : ReconciliationStatus.REJECTED).name())
+                .set("reconciledBy", reconciledBy)
+                .set("reconciledAt", now)
+                .set("updatedAt", now);
+        Payment claimed = mongo.findAndModify(q, u, FindAndModifyOptions.options().returnNew(true), Payment.class);
+        if (claimed == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "El pago ya fue procesado por otra operación");
+        }
+        return claimed;
     }
 
     /** S1-05: lanza 409 si el pago ya fue conciliado o rechazado. */
