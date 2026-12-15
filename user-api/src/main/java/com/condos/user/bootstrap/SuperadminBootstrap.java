@@ -28,10 +28,14 @@ import java.util.Set;
  *   <li>Sin variables → no hace nada (INFO).</li>
  *   <li>Contraseña débil (&lt; 12, changeme/change-me, igual al email) → el servicio NO arranca.</li>
  *   <li>Ya existe algún perfil SUPERADMIN → no hace nada (idempotente por rol, no por email).</li>
- *   <li>Busca la cuenta en auth-api; si no existe la provisiona; si existe NO cambia su contraseña.</li>
+ *   <li>Busca la cuenta en auth-api; si no existe la provisiona. Si YA existe, S2-11 (S2-SEC-08): el servicio
+ *       NO arranca (no se adopta una cuenta con contraseña elegida por otra persona), salvo que se pida
+ *       explícitamente con {@code BOOTSTRAP_ADOPT_EXISTING=true} (p. ej. para completar un bootstrap que se
+ *       cayó entre la cuenta y el perfil). Nunca se cambia su contraseña.</li>
  *   <li>Crea el perfil con {@code _id = accountId} y una única asignación SUPERADMIN en la org técnica.</li>
  * </ol>
- * Si cae entre 4 y 5, el siguiente arranque encuentra la cuenta y completa el perfil (sin segunda cuenta).
+ * Si cae entre 4 y 5, el siguiente arranque falla con un mensaje que indica verificar la cuenta y repetir con
+ * {@code BOOTSTRAP_ADOPT_EXISTING=true}; así completa el perfil sin crear una segunda cuenta.
  * Si auth-api no responde en ~60 s, user-api arranca igual y deja {@code log.error}.
  * Nunca se loguea la contraseña; el email va enmascarado.
  */
@@ -51,16 +55,24 @@ public class SuperadminBootstrap implements ApplicationRunner {
     private final String email;
     private final String password;
     private final long[] backoffMillis;
+    private final boolean adoptExisting;
 
     public SuperadminBootstrap(UserProfileRepository repo, AuthApiClient authApi,
                                @Value("${bootstrap.superadmin.email:}") String email,
-                               @Value("${bootstrap.superadmin.password:}") String password) {
+                               @Value("${bootstrap.superadmin.password:}") String password,
+                               @Value("${bootstrap.superadmin.adopt-existing:false}") boolean adoptExisting) {
         // backoff acumulado ≈ 62 s
-        this(repo, authApi, email, password, new long[]{1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 17_000});
+        this(repo, authApi, email, password, new long[]{1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 17_000}, adoptExisting);
     }
 
     SuperadminBootstrap(UserProfileRepository repo, AuthApiClient authApi,
                         String email, String password, long[] backoffMillis) {
+        this(repo, authApi, email, password, backoffMillis, false);
+    }
+
+    SuperadminBootstrap(UserProfileRepository repo, AuthApiClient authApi,
+                        String email, String password, long[] backoffMillis, boolean adoptExisting) {
+        this.adoptExisting = adoptExisting;
         this.repo = repo;
         this.authApi = authApi;
         this.email = email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
@@ -112,10 +124,18 @@ public class SuperadminBootstrap implements ApplicationRunner {
             try {
                 Optional<String> existing = authApi.lookupAccountIdByEmail(email);
                 if (existing.isPresent()) {
-                    log.info("Bootstrap de superadmin: la cuenta ya existe en auth-api; no se cambia su contraseña");
+                    if (!adoptExisting) {
+                        throw new ExistingAccountException();
+                    }
+                    log.warn("Bootstrap de superadmin: se ADOPTA la cuenta existente de {} (BOOTSTRAP_ADOPT_EXISTING=true); "
+                            + "no se cambia su contraseña", mask(email));
                     return existing;
                 }
                 return Optional.of(authApi.provisionAccount(email, password));
+            } catch (ExistingAccountException ex) {
+                throw new IllegalStateException("BOOTSTRAP_SUPERADMIN_EMAIL ya tiene una cuenta en auth-api y no hay ningún "
+                        + "SUPERADMIN: no se adopta automáticamente. Usa otro email, o verifica que la cuenta es tuya "
+                        + "(p. ej. un bootstrap interrumpido) y arranca una vez con BOOTSTRAP_ADOPT_EXISTING=true");
             } catch (RuntimeException ex) {
                 last = ex;
                 if (attempt < backoffMillis.length) {
@@ -128,6 +148,13 @@ public class SuperadminBootstrap implements ApplicationRunner {
         log.error("Bootstrap de superadmin: auth-api no respondió; user-api arranca sin crear el superadmin "
                 + "(se reintentará en el próximo arranque): {}", last == null ? "" : last.getClass().getSimpleName());
         return Optional.empty();
+    }
+
+    /** Señal interna (no se reintenta): la cuenta ya existe y no se pidió adoptarla. */
+    private static final class ExistingAccountException extends RuntimeException {
+        ExistingAccountException() {
+            super(null, null, false, false);
+        }
     }
 
     private static void sleep(long ms) {

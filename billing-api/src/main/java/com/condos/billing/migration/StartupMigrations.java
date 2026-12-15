@@ -65,7 +65,7 @@ public class StartupMigrations implements SmartInitializingSingleton {
     /**
      * S2-06 / QA-B8: índice único anti-duplicado de cargos REGULARES (protege job y botón manual).
      * Si existe el viejo ({@code sparse}, sin partialFilterExpression) se reemplaza. Si hay duplicados,
-     * la creación falla y el servicio no arranca: hay que correr la auditoría (en prod la base está vacía, D3).
+     * la creación falla y el servicio no arranca: hay que depurar los duplicados (en prod la base está vacía, D3).
      */
     void ensureRegularChargeUniqueIndex() {
         var coll = mongo.getCollection("charges");
@@ -88,7 +88,8 @@ public class StartupMigrations implements SmartInitializingSingleton {
             log.info("Migración S2-06: índice {} creado (unique, partial type=REGULAR)", UQ_REGULAR);
         } catch (com.mongodb.MongoException ex) {
             throw new IllegalStateException("No se pudo crear " + UQ_REGULAR + " (¿cargos REGULAR duplicados?). "
-                    + "Corre la auditoría scripts/audit/arq09-audit antes de arrancar billing.", ex);
+                    + "Elimina los duplicados de charges (unitId, feeScheduleId, period, type=REGULAR) antes de arrancar billing "
+                    + "(en prod la base es nueva, D3).", ex);
         }
     }
 

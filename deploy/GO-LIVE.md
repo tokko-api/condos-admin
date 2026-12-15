@@ -49,7 +49,8 @@ S$ docker --version && docker compose version
 - [ ] Llave **dedicada** de deploy en el Mac (ed25519 con passphrase) y forzar el comando. R: J.
 ```bash
 M$ ssh-keygen -t ed25519 -a 100 -f ~/.ssh/condos_deploy -C "deploy-condos-$(date +%Y%m)"
-M$ ssh jorge@<IP> "echo 'restrict,command=\"/opt/condos/deploy/dispatch.sh\" $(cat ~/.ssh/condos_deploy.pub)' | sudo tee /home/deploy/.ssh/authorized_keys >/dev/null"
+M$ ssh jorge@<IP> "echo 'restrict,command=\"/opt/condos/deploy/dispatch.sh\" $(cat ~/.ssh/condos_deploy.pub)' | sudo tee /etc/ssh/authorized_keys/deploy >/dev/null"
+S$ stat -c '%a %U %n' /etc/ssh/authorized_keys/deploy      # 644 root (S2-SEC-07: deploy no puede modificarla)
 M$ ssh-keyscan -t ed25519 <IP> > /tmp/kh && ssh-keygen -lf /tmp/kh      # compara la huella con:
 S$ sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub                 # (huella vista DESDE la consola de DO)
 M$ cat /tmp/kh >> ~/.ssh/known_hosts                                     # known_hosts fijado (StrictHostKeyChecking)
@@ -92,6 +93,7 @@ Mongo/MinIO —hex evita caracteres que rompen URIs—, `openssl rand -base64 48
 `replicaSet=rs0&authSource=condos`. Mailgun: **API key nueva** de envío restringida al dominio y **revocar** la anterior.
 - [ ] Evidencia (sin mostrar valores). R: DO.
 ```bash
+S# chown root:root .env && chmod 600 .env                               # S2-SEC-07: deploy.sh rechaza otro dueño
 S# stat -c '%a %U %n' .env secrets/mongo-keyfile                       # 600 root / 400 root
 S# grep -cE '<|changeme|change-me|minioadmin|dsfgsdfg|ASDFJ|SDFGM' .env  # 0
 S# awk -F= '/^(JWT_SECRET|INTERNAL_.*_SECRET)=/{print $1, length($2)}' .env   # JWT >= 44, internos 64
@@ -99,6 +101,9 @@ S# API_TAG=v0.2.0 WEB_TAG=v0.2.0 docker compose -p condos --env-file .env -f dep
 ```
 
 ## 5. Base de datos (D3: vacía) y replica set
+> **Auditoría ARQ-09 (`scripts/audit/arq09-audit`): FUERA de alcance por D3** (decisión del PO, 2026-12-15). La base de
+> prod es **vacía** y no se migran datos, así que no hay `orgId` ni membresías legados que auditar. Si algún día se migra una
+> org (D3 opción c), el script vuelve al backlog como requisito previo de esa migración.
 - [ ] Volúmenes **nuevos** (droplet nuevo: `docker volume ls` sin `condos_mongo_data` antes del primer deploy). R: DO.
 - [ ] Tras el primer deploy (§9): replica set con keyfile y auth, usuario de app limitado, sin puerto publicado. R: DO.
 ```bash
@@ -117,7 +122,7 @@ MinIO archivó su edición comunitaria (sin imágenes nuevas; `quay.io/minio` re
 **Recomendación DevOps:** en prod usar **Spaces** (S3 compatible, fuera del droplet, cifrado en reposo, sin parches
 propios). MinIO queda en dev/CI con la imagen de Chainguard fijada por digest (overlay `docker-compose.minio.yml`).
 - [ ] Bucket **privado** dedicado `condos-attachments-prod` (File Listing: Restricted; sin CDN). R: J.
-- [ ] Llave **Limited access**: Read/Write/Delete **solo** en ese bucket → `S3_ACCESS_KEY`/`S3_SECRET_KEY`. R: J.
+- [ ] Llave **Limited access**: **Read/Write** (sin Delete, S2-SEC-09) **solo** en ese bucket → `S3_ACCESS_KEY`/`S3_SECRET_KEY`. Verificar que permite `HeadBucket` (board-api lo usa al arrancar). R: J.
 - [ ] `.env`: `OBJECT_STORAGE=spaces`, `S3_ENDPOINT=https://<región>.digitaloceanspaces.com` (sin bucket), `S3_REGION=<región>`, `S3_BUCKET`. R: DO.
 - [ ] Evidencia: la llave no lista otros buckets y el bucket no es público. R: SEC.
 ```bash
@@ -129,7 +134,9 @@ Impacto en código (S2-04, cliente `io.minio:minio` 8.5.10): compatible con Spac
 Si se elige MinIO en prod: `OBJECT_STORAGE=minio` + `MINIO_IMAGE`/`MINIO_MC_IMAGE` por digest (Chainguard) y respaldo en §7 igual.
 
 ## 7. Backups cifrados a Spaces y restauración probada
-- [ ] Bucket **separado** `condos-backups-prod` (privado) + llave Limited access **solo** a ese bucket. R: J.
+- [ ] Bucket **separado** `condos-backups-prod` (privado) + llave Limited access **solo** a ese bucket y **solo de escritura** (sin List/Delete). `backup.sh` ya no borra nada desde el servidor (S2-SEC-01). R: J.
+- [ ] **Retención y anti-borrado** en el bucket de backups (S2-SEC-01): lifecycle rule que expira objetos de `prod/` a los **14 días** y **versionado** activado (o Object Lock en modo *compliance* con retención de 14 días si el proveedor lo ofrece); así un servidor comprometido no puede eliminar respaldos. La llave con borrado/administración del bucket vive **solo** en el Mac/gestor de contraseñas. Evidencia: captura de la regla y `aws s3api get-bucket-lifecycle-configuration`/`get-bucket-versioning` (o `s3cmd info`). R: J/SEC.
+- [ ] Usuario de Mongo **solo de respaldo** (`MONGO_BACKUP_USER`, roles `backup` + `clusterMonitor`, S2-SEC-10): lo crea `deploy/mongo/initdb/02-backup-user.js` en la base nueva; `backup.sh` ya no usa el root ni pasa contraseñas por argv. R: DO.
 - [ ] Par de llaves `age`: la **privada** se queda en el Mac (y en el gestor de contraseñas); al servidor solo va la pública. R: J.
 ```bash
 M$ age-keygen -o ~/condos-backup.agekey       # guardar también en el gestor de contraseñas; NO subirla

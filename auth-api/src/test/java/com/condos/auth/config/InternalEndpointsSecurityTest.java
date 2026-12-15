@@ -45,6 +45,9 @@ class InternalEndpointsSecurityTest {
 
         @GetMapping("/condos/api/auth/ping")
         String ping() { return "pong"; }
+
+        @GetMapping("/v3/api-docs")
+        String docs() { return "docs"; }
     }
 
     @Autowired WebApplicationContext wac;
@@ -83,5 +86,10 @@ class InternalEndpointsSecurityTest {
     @Test
     void publicEndpointsUnchanged() throws Exception {
         mvc.perform(get("/condos/api/auth/ping")).andExpect(status().isOk());
+    }
+
+    @Test
+    void swaggerOpenOutsideProd() throws Exception {
+        mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()); // springdoc activo por defecto (dev)
     }
 }

@@ -8,7 +8,7 @@
 # 2. Conteos por colección de `condos` (counts.json) para comparar en la restauración.
 # 3. mc mirror del bucket de adjuntos (Spaces o MinIO, según OBJECT_STORAGE) -> tar.gz.
 # 4. Empaqueta y CIFRA con age (llave PÚBLICA en el servidor; la privada vive FUERA).
-# 5. Sube a Spaces (credenciales limitadas a un bucket) y borra remotos > RETENTION_DAYS.
+# 5. Sube a Spaces (llave limitada a un bucket, SIN permiso de borrado; retención por lifecycle rule).
 # 6. Escribe /var/lib/condos/backup-status y avisa a BACKUP_PING_URL (dead man's switch:
 #    si el cron no corre o falla, el servicio de ping alerta por correo).
 # Nunca imprime secretos. Ningún archivo sin cifrar sale del droplet ni queda en disco.
@@ -59,27 +59,32 @@ command -v age >/dev/null || { log "age no está instalado (apt install age)"; f
 MC_IMAGE="$(env_get MC_IMAGE)"
 [[ "$MC_IMAGE" == *@sha256:* ]] || { log "MC_IMAGE debe ir fijada por digest"; false; }
 
-# Las variables MONGO_INITDB_ROOT_* ya están DENTRO del contenedor: no pasan por el host.
+# Las variables MONGO_BACKUP_* ya están DENTRO del contenedor: no pasan por el host.
 mongo_exec() { dc exec -T mongo "$@"; }
 # `exec` no necesita API_TAG/WEB_TAG reales, pero compose interpola todo el archivo.
 export API_TAG=v0.0.0 WEB_TAG=v0.0.0
 
-log "1/6 mongodump --oplog"
-mongo_exec sh -c 'mongodump --quiet --oplog --archive --gzip -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin' \
+log "1/6 mongodump --oplog (usuario de respaldo, no root)"
+# S2-11 (S2-SEC-10): usuario MONGO_BACKUP_USER (roles backup + clusterMonitor). La contraseña no va en argv:
+# mongodump/mongorestore la leen de un --config temporal (0600, dentro del contenedor) y mongosh de una URI
+# armada en el propio script de mongosh desde process.env.
+MONGO_CFG='umask 077; f=$(mktemp); p=$(printf "%s" "$MONGO_BACKUP_PASSWORD" | sed "s/[\\\"]/\\\\&/g"); printf "password: \"%s\"\n" "$p" > "$f"; trap "rm -f $f" EXIT;'
+mongo_exec sh -c "$MONGO_CFG"' mongodump --quiet --oplog --archive --gzip --config "$f" -u "$MONGO_BACKUP_USER" --authenticationDatabase admin' \
   > "$WORK/mongo.archive.gz"
 [[ -s "$WORK/mongo.archive.gz" ]] || { log "dump vacío"; false; }
-mongo_exec sh -c 'mongorestore --quiet --dryRun --archive --gzip -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin' \
+mongo_exec sh -c "$MONGO_CFG"' mongorestore --quiet --dryRun --archive --gzip --config "$f" -u "$MONGO_BACKUP_USER" --authenticationDatabase admin' \
   < "$WORK/mongo.archive.gz"
 
 log "2/6 conteos por colección"
-mongo_exec sh -c 'mongosh --quiet --norc -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "
-  const d = db.getSiblingDB(\"condos\"); const o = {};
+mongo_exec mongosh --quiet --norc --nodb --eval "
+  const uri = 'mongodb://' + encodeURIComponent(process.env.MONGO_BACKUP_USER) + ':' + encodeURIComponent(process.env.MONGO_BACKUP_PASSWORD) + '@localhost:27017/admin?directConnection=true';
+  const d = connect(uri).getSiblingDB('condos'); const o = {};
   d.getCollectionNames().sort().forEach(c => { o[c] = d.getCollection(c).countDocuments({}); });
-  const h = require(\"crypto\").createHash(\"sha256\");
-  d.getCollection(\"charges\").find({}, {amount: 1, paidAmount: 1}).sort({_id: 1})
-    .forEach(x => h.update(String(x._id) + \"|\" + String(x.amount) + \"|\" + String(x.paidAmount) + \"\\n\"));
-  o._chargesDigest = h.digest(\"hex\");
-  print(JSON.stringify(o));"' > "$WORK/counts.json"
+  const h = require('crypto').createHash('sha256');
+  d.getCollection('charges').find({}, {amount: 1, paidAmount: 1}).sort({_id: 1})
+    .forEach(x => h.update(String(x._id) + '|' + String(x.amount) + '|' + String(x.paidAmount) + '\\n'));
+  o._chargesDigest = h.digest('hex');
+  print(JSON.stringify(o));" > "$WORK/counts.json"
 
 log "3/6 copia de adjuntos ($(object_storage))"
 mkdir -p "$WORK/objects"
@@ -105,7 +110,7 @@ tar -C "$WORK" -cf - mongo.archive.gz objects.tar.gz counts.json SHA256SUMS \
 rm -f "$WORK/mongo.archive.gz" "$WORK/objects.tar.gz"
 SIZE="$(du -h "$WORK/${NAME}.tar.age" | cut -f1)"
 
-log "5/6 subida a Spaces y retención de ${RETENTION_DAYS} días"
+log "5/6 subida a Spaces (la retención la aplica la lifecycle rule del bucket)"
 S_ENDPOINT="$(spaces_get SPACES_ENDPOINT)"; S_BUCKET="$(spaces_get SPACES_BUCKET)"
 S_PREFIX="$(spaces_get SPACES_PREFIX)"; S_PREFIX="${S_PREFIX:-prod}"
 S_KEY="$(spaces_get SPACES_KEY)"; S_SECRET="$(spaces_get SPACES_SECRET)"
@@ -114,8 +119,9 @@ DST_ENV="$(mc_envfile spaces https "$S_KEY" "$S_SECRET" "$S_ENDPOINT")"
 # Red por defecto (con salida a internet), no la interna.
 docker run --rm --env-file "$DST_ENV" \
   -v "$WORK/${NAME}.tar.age:/backup/${NAME}.tar.age:ro" "$MC_IMAGE" cp --quiet "/backup/${NAME}.tar.age" "spaces/${S_BUCKET}/${S_PREFIX}/${NAME}.tar.age"
-docker run --rm --env-file "$DST_ENV" \
-  "$MC_IMAGE" rm --quiet --recursive --force --older-than "${RETENTION_DAYS}d" "spaces/${S_BUCKET}/${S_PREFIX}/" || log "AVISO: no se pudo aplicar la retención remota"
+# S2-11 (S2-SEC-01): NO se borra nada desde el servidor. La llave del droplet es solo de escritura y la
+# retención de RETENTION_DAYS (14) la aplica una lifecycle rule del bucket (+ versionado/Object Lock, GO-LIVE §7):
+# un servidor comprometido no puede eliminar los respaldos.
 unset S_KEY S_SECRET
 
 log "6/6 estado"

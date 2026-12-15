@@ -41,10 +41,13 @@ echo "   -> define la contraseña de sudo de $ADMIN_USER con: passwd $ADMIN_USER
 if ! id deploy >/dev/null 2>&1; then
   adduser --disabled-password --gecos "" deploy
 fi
-install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
-touch /home/deploy/.ssh/authorized_keys
-chown deploy:deploy /home/deploy/.ssh/authorized_keys
-chmod 600 /home/deploy/.ssh/authorized_keys
+# S2-11 (S2-SEC-07): la llave de `deploy` vive en /etc/ssh/authorized_keys/deploy, de root y 644:
+# `deploy` NO puede modificarla aunque escapara del command= forzado (ver AuthorizedKeysFile abajo).
+install -d -m 755 -o root -g root /etc/ssh/authorized_keys
+touch /etc/ssh/authorized_keys/deploy
+chown root:root /etc/ssh/authorized_keys/deploy
+chmod 644 /etc/ssh/authorized_keys/deploy
+rm -f /home/deploy/.ssh/authorized_keys
 # `deploy` NO está en el grupo docker (equivale a root). Solo puede ejecutar estos scripts:
 cat > /etc/sudoers.d/condos-deploy <<'EOF'
 # S2-07: el usuario deploy solo ejecuta los scripts de despliegue (dueño root, no editables).
@@ -69,6 +72,8 @@ AllowTcpForwarding no
 AllowUsers ${ADMIN_USER} deploy
 Match User ${ADMIN_USER}
     AllowTcpForwarding local
+Match User deploy
+    AuthorizedKeysFile /etc/ssh/authorized_keys/%u
 EOF
 sshd -t
 systemctl reload ssh

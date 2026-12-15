@@ -86,6 +86,15 @@
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>
                     <version>${spring-boot.version}</version>
+                    <!-- S2-11 (S2-SEC-03): Lombok es solo de compilación; fuera de BOOT-INF/lib -->
+                    <configuration>
+                        <excludes>
+                            <exclude>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok</artifactId>
+                            </exclude>
+                        </excludes>
+                    </configuration>
                 </plugin>
                 <!-- S2-03 (A2): clases *IT (Testcontainers) en verify. Sin Docker o sin la imagen quedan SKIPPED;
                      en CI un paso falla si hay IT omitidos o 0 IT (un IT omitido nunca da verde). -->

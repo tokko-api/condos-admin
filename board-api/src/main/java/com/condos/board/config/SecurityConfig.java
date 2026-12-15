@@ -43,7 +43,8 @@ public class SecurityConfig {
 
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()   // ⬅️ preflight CORS
-                        .requestMatchers("/health", "/actuator/health", "/actuator/**").permitAll()
+                        // S2-11 (S2-SEC-04): solo health; el resto de /actuator queda autenticado (y en prod no se expone)
+                        .requestMatchers("/health", "/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
 
                         // S2-06 / A5: internos solo con X-Internal-Secret válido (regla explícita, sin permitAll)

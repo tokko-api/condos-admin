@@ -45,6 +45,8 @@ bootstrap:
   superadmin:
     email: ${BOOTSTRAP_SUPERADMIN_EMAIL:}
     password: ${BOOTSTRAP_SUPERADMIN_PASSWORD:}
+    # S2-11 (S2-SEC-08): por defecto NO se adopta una cuenta existente (el servicio no arranca)
+    adopt-existing: ${BOOTSTRAP_ADOPT_EXISTING:false}
 
 app:
   errors:

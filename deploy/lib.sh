@@ -36,7 +36,8 @@ check_env_file() {
   perm="$(stat -c '%a' "$ENV_FILE")"
   owner="$(stat -c '%U' "$ENV_FILE")"
   [[ "$perm" == "600" || "$perm" == "400" ]] || die "$ENV_FILE debe tener chmod 600 (tiene $perm)"
-  [[ "$owner" == "root" || "$owner" == "deploy" ]] || die "$ENV_FILE debe ser de root o deploy (es de $owner)"
+  # S2-11 (S2-SEC-07): solo root (root:root 600). `deploy` no puede editar lo que root interpola.
+  [[ "$owner" == "root" ]] || die "$ENV_FILE debe ser de root:root (es de $owner)"
   case "$(object_storage)" in
     spaces) ;;
     minio)

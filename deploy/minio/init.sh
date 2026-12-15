@@ -2,7 +2,7 @@
 # minio-init (S2-02 parte OPS / SEC-17). One-shot e idempotente.
 # - Crea el bucket de adjuntos (privado, sin acceso anónimo).
 # - Crea/actualiza el usuario de servicio de board-api con una política limitada a
-#   s3:GetObject/PutObject/DeleteObject sobre arn:aws:s3:::<bucket>/* y s3:ListBucket SOLO
+#   s3:GetObject/PutObject (sin DeleteObject, S2-11) sobre arn:aws:s3:::<bucket>/* y s3:ListBucket SOLO
 #   sobre arn:aws:s3:::<bucket> (lo exige el HEAD bucket con el que board-api verifica al
 #   arrancar; sin admin, sin otros buckets). Script único para dev, CI y prod con MinIO.
 # Es el ÚNICO lugar donde se usa el root de MinIO. No imprime secretos.
@@ -37,6 +37,7 @@ done
 mc mb --ignore-existing "root/${BUCKET}"
 mc anonymous set none "root/${BUCKET}"
 
+# S2-11 (S2-SEC-09): sin s3:DeleteObject: board-api nunca borra objetos; uno comprometido tampoco podrá.
 policy_file="$(mktemp)"
 cat > "$policy_file" <<EOF
 {
@@ -44,7 +45,7 @@ cat > "$policy_file" <<EOF
   "Statement": [
     {
       "Effect": "Allow",
-      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Action": ["s3:GetObject", "s3:PutObject"],
       "Resource": ["arn:aws:s3:::${BUCKET}/*"]
     },
     {

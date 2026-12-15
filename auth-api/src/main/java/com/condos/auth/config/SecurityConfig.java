@@ -26,7 +26,8 @@ public class SecurityConfig {
 
     @Bean
     SecurityFilterChain api(HttpSecurity http,
-                            @Value("${internal.auth-user.secret:}") String internalSecret) throws Exception {
+                            @Value("${internal.auth-user.secret:}") String internalSecret,
+                            @Value("${springdoc.api-docs.enabled:true}") boolean apiDocsEnabled) throws Exception {
         // S2-02 / A5: falla al arrancar si INTERNAL_AUTH_USER_SECRET falta o tiene < 24 bytes.
         var internalFilter = InternalSecretFilter.of("INTERNAL_AUTH_USER_SECRET", internalSecret);
         http
@@ -47,12 +48,14 @@ public class SecurityConfig {
                         .requestMatchers("/internal/**").hasAuthority(InternalSecretFilter.AUTHORITY)
                         .requestMatchers("/condos/api/*/internal/**").denyAll()
                         .requestMatchers("/actuator/health").permitAll()
+                        // S2-11 (S2-SEC-04): Swagger solo si springdoc está activo; en prod
+                        // (application-prod.yml lo apaga) queda denegado también en Spring, no solo en Traefik.
                         .requestMatchers(
                                 "/swagger-ui.html",
                                 "/swagger-ui/**",
                                 "/v3/api-docs",
                                 "/v3/api-docs/**"
-                        ).permitAll()
+                        ).access((authn, ctx) -> new org.springframework.security.authorization.AuthorizationDecision(apiDocsEnabled))
                         .requestMatchers(HttpMethod.PATCH, "/condos/api/auth/users/**").permitAll()
                         .anyRequest().authenticated()
                 )

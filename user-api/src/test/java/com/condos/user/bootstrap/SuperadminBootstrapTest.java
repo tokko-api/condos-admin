@@ -91,10 +91,24 @@ class SuperadminBootstrapTest {
     }
 
     @Test
-    void crashBetweenAccountAndProfileIsCompletedOnRestartWithoutSecondAccount() {
-        // QA-S2-02h: la cuenta ya existe en auth-api pero no hay perfil
+    void existingAccountIsNotAdoptedByDefault_S2SEC08() {
+        // S2-11: una cuenta ya existente (contraseña elegida por otra persona) NO se convierte en superadmin
         accounts.put("owner@example.mx", "acc-prev");
-        assertThat(boot(EMAIL, PWD).bootstrap()).isTrue();
+        assertThatThrownBy(() -> boot(EMAIL, PWD).bootstrap())
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("BOOTSTRAP_ADOPT_EXISTING")
+                .hasMessageNotContaining(PWD);
+        verify(auth, never()).provisionAccount(any(), any());
+        verify(auth, times(1)).lookupAccountIdByEmail(any()); // no se reintenta: es una decisión, no una falla de red
+        assertThat(profiles).isEmpty();
+    }
+
+    @Test
+    void crashBetweenAccountAndProfileIsCompletedWithExplicitAdopt() {
+        // QA-S2-02h: la cuenta ya existe en auth-api pero no hay perfil → con adopción explícita se completa
+        accounts.put("owner@example.mx", "acc-prev");
+        var b = new SuperadminBootstrap(repo, auth, EMAIL, PWD, new long[]{0, 0}, true);
+        assertThat(b.bootstrap()).isTrue();
         verify(auth, never()).provisionAccount(any(), any()); // tampoco cambia su contraseña
         assertThat(profiles).containsOnlyKeys("acc-prev");
     }

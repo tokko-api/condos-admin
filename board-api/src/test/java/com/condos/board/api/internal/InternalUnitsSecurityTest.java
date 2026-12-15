@@ -100,4 +100,11 @@ class InternalUnitsSecurityTest {
         mvc.perform(get("/internal/boards/not-an-id/units").header("X-Internal-Secret", SECRET))
                 .andExpect(status().isBadRequest());
     }
+
+    /** S2-11 (S2-SEC-04): /actuator/** (salvo health) ya no es permitAll. */
+    @Test
+    void actuatorOtherThanHealthRequiresAuth() throws Exception {
+        mvc.perform(get("/actuator/env")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/actuator/health")).andExpect(status().is(org.hamcrest.Matchers.not(401)));
+    }
 }

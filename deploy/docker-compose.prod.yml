@@ -48,7 +48,9 @@ services:
   # Traefik: único contenedor con puertos publicados (80/443).
   # -------------------------------------------------------------------
   traefik:
-    image: traefik:v3.1
+    # S2-11 (S2-SEC-05): fijada por digest. Subir al último parche 3.x en cuanto se pueda descargar
+    # (en este entorno Docker Hub respondió 429 para v3.6): actualizar tag Y digest juntos.
+    image: traefik:v3.1@sha256:74d72c7a1345984f186bddbabcc462b2128d0d8054177dc84afaeac4db1f0f56
     restart: unless-stopped
     logging: *logging
     security_opt:
@@ -97,7 +99,8 @@ services:
   # nodo es PRIMARY (los servicios no arrancan antes).
   # -------------------------------------------------------------------
   mongo:
-    image: mongo:7.0
+    # S2-11 (S2-SEC-05): fijada por digest (índice multi-arquitectura de mongo:7.0).
+    image: mongo:7.0@sha256:3210401160ca092340cc794e2c26a428032b9b7b17cefc96a7e347d894bb1e02
     restart: unless-stopped
     logging: *logging
     mem_limit: 1g
@@ -115,6 +118,9 @@ services:
       MONGO_INITDB_DATABASE: condos
       APP_MONGO_USER: ${APP_MONGO_USER:?APP_MONGO_USER es obligatorio}
       APP_MONGO_PASSWORD: ${APP_MONGO_PASSWORD:?APP_MONGO_PASSWORD es obligatorio}
+      # S2-11 (S2-SEC-10): usuario de respaldo (roles backup + clusterMonitor), lo usa backup.sh en vez del root.
+      MONGO_BACKUP_USER: ${MONGO_BACKUP_USER:?MONGO_BACKUP_USER es obligatorio}
+      MONGO_BACKUP_PASSWORD: ${MONGO_BACKUP_PASSWORD:?MONGO_BACKUP_PASSWORD es obligatorio}
     secrets:
       - mongo-keyfile
     volumes:

@@ -15,3 +15,8 @@
 /*/src/main/java/**/config/SecurityConfig.java   @jolvera70
 /*/src/main/java/**/config/JwtAuthFilter.java    @jolvera70
 /auth-api/src/main/java/com/condos/auth/api/AuthController.java  @jolvera70
+
+# S2-11 (S2-SEC-06): despliegue (scripts que corren como root en prod), compose y Traefik
+/deploy/                                    @jolvera70
+/docker-compose*.yml                        @jolvera70
+/gateway/                                   @jolvera70
