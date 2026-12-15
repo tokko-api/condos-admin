@@ -2,6 +2,7 @@ package com.condos.billing.model;
 
 import lombok.*;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.annotation.Version;
 import org.springframework.data.mongodb.core.index.CompoundIndex;
 import org.springframework.data.mongodb.core.index.CompoundIndexes;
 import org.springframework.data.mongodb.core.index.Indexed;
@@ -9,6 +10,8 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Un cargo (cuota regular o extraordinaria) generado para una unidad específica. */
 @Getter @Setter
@@ -49,15 +52,43 @@ public class Charge {
     @Builder.Default
     private BigDecimal paidAmount = BigDecimal.ZERO;
 
+    /**
+     * S2-03 (ARQ-01): abonos de pagos conciliados; {@code paymentId} es la llave de idempotencia.
+     * {@code paidAmount} solo se escribe junto con esta lista ({@code paidAmount = Σ amount}).
+     */
+    @Builder.Default
+    private List<ChargeAllocation> allocations = new ArrayList<>();
+
+    /**
+     * S2-03 (ARQ-01): bloqueo optimista. Los documentos previos reciben {@code version = 0} en
+     * {@code StartupMigrations} antes de abrir el puerto (si no, Spring Data los insertaría como nuevos).
+     */
+    @Version
+    private Long version;
+
     private AssemblyRef assemblyRef; // solo para EXTRAORDINARY
 
     private Instant createdAt;
     private Instant updatedAt;
 
+    /** true si el pago ya abonó a este cargo (llave de idempotencia). */
+    public boolean hasAllocationFor(String paymentId) {
+        return allocations != null && allocations.stream().anyMatch(a -> paymentId.equals(a.getPaymentId()));
+    }
+
+    /** @deprecated S2-05 lo reemplaza por la variante con {@code now} del BusinessCalendar. */
+    @Deprecated
     public static Charge newCharge(String orgId, String boardId, String unitId, String feeScheduleId,
                                     ChargeType type, String concept, BigDecimal amount, String period,
                                     Instant dueDate, AssemblyRef assemblyRef) {
-        Instant now = Instant.now();
+        return newCharge(orgId, boardId, unitId, feeScheduleId, type, concept, amount, period, dueDate,
+                assemblyRef, Instant.now());
+    }
+
+    /** S2-03: el reloj lo da el llamador (BusinessCalendar); los modelos no leen la hora del sistema. */
+    public static Charge newCharge(String orgId, String boardId, String unitId, String feeScheduleId,
+                                    ChargeType type, String concept, BigDecimal amount, String period,
+                                    Instant dueDate, AssemblyRef assemblyRef, Instant now) {
         return Charge.builder()
                 .orgId(orgId)
                 .boardId(boardId)
@@ -70,6 +101,7 @@ public class Charge {
                 .dueDate(dueDate)
                 .status(ChargeStatus.PENDING)
                 .paidAmount(BigDecimal.ZERO)
+                .allocations(new ArrayList<>())
                 .assemblyRef(assemblyRef)
                 .createdAt(now)
                 .updatedAt(now)

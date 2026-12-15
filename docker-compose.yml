@@ -51,17 +51,24 @@ services:
       MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE:-condos}
       APP_MONGO_USER: ${APP_MONGO_USER:?APP_MONGO_USER is required}
       APP_MONGO_PASSWORD: ${APP_MONGO_PASSWORD:?APP_MONGO_PASSWORD is required}
+    # S2-03 (A1): replica set de un nodo (transacciones en billing-api; billing NO arranca sin rs).
+    # El keyfile NO se versiona: openssl rand -base64 756 > secrets/mongo-keyfile &&
+    #   chmod 400 secrets/mongo-keyfile && sudo chown 999:999 secrets/mongo-keyfile
+    # Coordinación: el spike de DevOps (S2-07, rs0 + keyfile + mongo_init, también Podman) manda sobre esto.
+    command: ["--replSet", "rs0", "--keyFile", "/run/secrets/mongo-keyfile", "--bind_ip_all"]
     volumes:
       - mongo_data:/data/db:Z
       - ./mongo_init:/docker-entrypoint-initdb.d:ro,Z
+      - ./secrets/mongo-keyfile:/run/secrets/mongo-keyfile:ro,Z
     networks:
       - default
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
-      interval: 30s
+      # Inicializa el replica set de forma idempotente (rs.status() o rs.initiate()) y responde ok.
+      test: ["CMD-SHELL", "mongosh --quiet -u \"$$MONGO_INITDB_ROOT_USERNAME\" -p \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval \"try { rs.status().ok } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongo:27017'}]}).ok }\" | grep -q 1"]
+      interval: 10s
       timeout: 10s
-      retries: 3
-      start_period: 20s
+      retries: 12
+      start_period: 30s
 
   # ===========================================
   # MinIO - Object Storage

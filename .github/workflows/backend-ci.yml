@@ -52,12 +52,30 @@ jobs:
       - name: Build + tests (todo el reactor)
         run: mvn -B -ntp verify
 
+      # S2-03 (A2): los IT de Testcontainers quedan SKIPPED sin Docker; en CI eso no puede dar verde.
+      - name: Guarda de IT (falla si hay IT omitidos o ninguno)
+        run: |
+          set -euo pipefail
+          shopt -s globstar nullglob
+          files=(**/target/failsafe-reports/TEST-*IT.xml)
+          if [ ${#files[@]} -eq 0 ]; then echo "::error::No se ejecutó ningún IT"; exit 1; fi
+          total=0; skipped=0
+          for f in "${files[@]}"; do
+            t=$(grep -o '<testsuite[^>]*' "$f" | head -1 | sed -n 's/.* tests="\([0-9]*\)".*/\1/p')
+            s=$(grep -o '<testsuite[^>]*' "$f" | head -1 | sed -n 's/.* skipped="\([0-9]*\)".*/\1/p')
+            total=$((total + ${t:-0})); skipped=$((skipped + ${s:-0}))
+          done
+          echo "IT ejecutados: ${total}, omitidos: ${skipped}"
+          if [ "$total" -eq 0 ] || [ "$skipped" -gt 0 ]; then echo "::error::IT omitidos (${skipped}) o 0 IT"; exit 1; fi
+
       - name: Publicar reportes de tests
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: surefire-reports-jdk${{ matrix.java }}
-          path: "**/target/surefire-reports/*"
+          path: |
+            **/target/surefire-reports/*
+            **/target/failsafe-reports/*
           if-no-files-found: ignore
           retention-days: 7
 

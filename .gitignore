@@ -5,6 +5,8 @@
 .env.*
 !.env.example
 *.env
+# S2-03: keyfile del replica set de Mongo (se genera en cada máquina)
+secrets/
 
 # ===========================================
 # Build Outputs
