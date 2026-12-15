@@ -1,5 +1,8 @@
 package com.condos.billing.service;
 
+import com.condos.billing.model.Charge;
+import com.condos.billing.model.ChargeStatus;
+import com.condos.billing.model.ChargeType;
 import com.condos.billing.model.Payment;
 import com.condos.billing.model.PaymentMethod;
 import com.condos.billing.model.ReconciliationStatus;
@@ -7,12 +10,18 @@ import com.condos.billing.repository.ChargeRepository;
 import com.condos.billing.repository.PaymentRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -53,5 +62,126 @@ class PaymentServiceImplTest {
         assertThat(rows).extracting(r -> r.status()).containsExactly("OK", "ERROR");
         assertThat(pb.getReconciliationStatus()).isEqualTo(ReconciliationStatus.PENDING);
         verify(paymentRepo, never()).save(pb);
+    }
+
+    // ---------- S1-05 / QA-B1: conciliación idempotente ----------
+
+    private final Map<String, Charge> store = new HashMap<>();
+
+    private Charge charge(String id, String amount, Instant due) {
+        Charge c = Charge.newCharge("A", "A1", "A1-1", "fs", ChargeType.REGULAR, "Cuota",
+                new BigDecimal(amount), "2026-12", due, null);
+        c.setId(id);
+        store.put(id, c);
+        when(chargeRepo.findById(id)).thenAnswer(inv -> Optional.ofNullable(store.get(id)));
+        return c;
+    }
+
+    private static int status(Throwable t) {
+        return ((ResponseStatusException) t).getStatusCode().value();
+    }
+
+    @Test
+    void qa01_reconcileTwiceIs409AndAppliesOnlyOnce() {
+        charge("c1", "1250.50", Instant.parse("2026-12-10T00:00:00Z"));
+        var p = pending("p1", "A", new BigDecimal("1500.00"), List.of("c1"));
+        when(paymentRepo.findById("p1")).thenReturn(Optional.of(p));
+
+        service.reconcile("p1", true, "admin");
+        assertThatThrownBy(() -> service.reconcile("p1", true, "admin"))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(e -> assertThat(status(e)).isEqualTo(HttpStatus.CONFLICT.value()))
+                .hasMessageContaining("ya fue conciliado");
+
+        verify(chargeRepo, times(1)).save(any(Charge.class));
+        verify(credits, times(1)).addCredit(any(), any(), any(), any());
+        verify(paymentRepo, times(1)).save(p);
+    }
+
+    @Test
+    void qa02_rejectingReconciledPaymentIs409AndStateUnchanged() {
+        var p = pending("p1", "A", new BigDecimal("10.00"), List.of());
+        p.setReconciliationStatus(ReconciliationStatus.RECONCILED);
+        when(paymentRepo.findById("p1")).thenReturn(Optional.of(p));
+
+        assertThatThrownBy(() -> service.reconcile("p1", false, "admin"))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(e -> assertThat(status(e)).isEqualTo(HttpStatus.CONFLICT.value()));
+        assertThat(p.getReconciliationStatus()).isEqualTo(ReconciliationStatus.RECONCILED);
+        verify(paymentRepo, never()).save(any());
+        verifyNoInteractions(credits);
+    }
+
+    @Test
+    void approvingRejectedPaymentIs409() {
+        var p = pending("p1", "A", new BigDecimal("10.00"), List.of());
+        p.setReconciliationStatus(ReconciliationStatus.REJECTED);
+        when(paymentRepo.findById("p1")).thenReturn(Optional.of(p));
+
+        assertThatThrownBy(() -> service.reconcile("p1", true, "admin"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("ya fue rechazado");
+        verify(paymentRepo, never()).save(any());
+        verify(chargeRepo, never()).save(any());
+    }
+
+    @Test
+    void qa04_paymentSpreadsOldestDueFirst() {
+        var older = charge("c1", "750.00", Instant.parse("2026-11-10T00:00:00Z"));
+        var newer = charge("c2", "750.00", Instant.parse("2026-12-10T00:00:00Z"));
+        var p = pending("p1", "A", new BigDecimal("1000.00"), List.of("c2", "c1"));
+        when(paymentRepo.findById("p1")).thenReturn(Optional.of(p));
+
+        service.reconcile("p1", true, "admin");
+
+        assertThat(older.getStatus()).isEqualTo(ChargeStatus.PAID);
+        assertThat(older.getPaidAmount()).isEqualByComparingTo("750.00");
+        assertThat(newer.getStatus()).isEqualTo(ChargeStatus.PARTIALLY_PAID);
+        assertThat(newer.getPaidAmount()).isEqualByComparingTo("250.00");
+        verifyNoInteractions(credits);
+    }
+
+    @Test
+    void qa03_overpaymentBecomesCredit() {
+        var c = charge("c1", "1250.50", Instant.parse("2026-12-10T00:00:00Z"));
+        var p = pending("p1", "A", new BigDecimal("1500.00"), List.of("c1"));
+        when(paymentRepo.findById("p1")).thenReturn(Optional.of(p));
+
+        service.reconcile("p1", true, "admin");
+
+        assertThat(c.getStatus()).isEqualTo(ChargeStatus.PAID);
+        verify(credits).addCredit(eqStr("A"), eqStr("A1"), eqStr("A1-1"),
+                org.mockito.ArgumentMatchers.argThat(b -> b.compareTo(new BigDecimal("249.50")) == 0));
+    }
+
+    @Test
+    void bulkReconcileReportsAlreadyReconciledAsErrorRow() {
+        var p1 = pending("p1", "A", new BigDecimal("10.00"), List.of());
+        var p2 = pending("p2", "A", new BigDecimal("10.00"), List.of());
+        p2.setReconciliationStatus(ReconciliationStatus.RECONCILED);
+        when(paymentRepo.findById("p1")).thenReturn(Optional.of(p1));
+        when(paymentRepo.findById("p2")).thenReturn(Optional.of(p2));
+
+        var rows = service.bulkReconcile("A", List.of("p1", "p2"), true, "admin");
+
+        assertThat(rows).extracting(r -> r.status()).containsExactly("OK", "ERROR");
+        assertThat(rows.get(1).message()).isEqualTo("El pago ya fue conciliado");
+        verify(paymentRepo, never()).save(p2);
+    }
+
+    @Test
+    void bulkReconcileUnexpectedErrorIsGeneric() {
+        when(paymentRepo.findById("px")).thenThrow(new IllegalStateException("mongo internals"));
+
+        var rows = service.bulkReconcile("A", List.of("px"), true, "admin");
+
+        assertThat(rows).singleElement().satisfies(r -> {
+            assertThat(r.status()).isEqualTo("ERROR");
+            assertThat(r.message()).doesNotContain("mongo");
+        });
+    }
+
+    private static String eqStr(String v) {
+        return org.mockito.ArgumentMatchers.eq(v);
     }
 }

@@ -5,6 +5,7 @@ import com.condos.billing.model.*;
 import com.condos.billing.repository.ChargeRepository;
 import com.condos.billing.repository.PaymentRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class PaymentServiceImpl implements PaymentService {
@@ -53,6 +55,12 @@ public class PaymentServiceImpl implements PaymentService {
     public Payment reconcile(String id, boolean approve, String reconciledBy) {
         Payment p = payments.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "payment not found: " + id));
+
+        // S1-05 / QA-B1: idempotencia. Solo se procesan pagos PENDING; la
+        // verificación ocurre ANTES de cualquier escritura (Payment, Charge, UnitCredit).
+        // La reversión de un pago conciliado es una historia aparte (backlog).
+        // Riesgo residual: dos conciliaciones simultáneas (QA-B2, @Version) fuera de alcance.
+        ensurePending(p);
 
         p.setReconciliationStatus(approve ? ReconciliationStatus.RECONCILED : ReconciliationStatus.REJECTED);
         p.setReconciledBy(reconciledBy);
@@ -118,10 +126,19 @@ public class PaymentServiceImpl implements PaymentService {
                     results.add(BulkResultRow.error(id, "El pago no pertenece a esta organización"));
                     continue;
                 }
+                if (!isPending(p)) {
+                    results.add(BulkResultRow.error(id, alreadyProcessedMessage(p)));
+                    continue;
+                }
                 reconcile(id, approve, reconciledBy);
                 results.add(BulkResultRow.ok(id, approve ? "Conciliado" : "Rechazado", id, null));
+            } catch (ResponseStatusException e) {
+                // error de negocio controlado (409, 404…): su mensaje es seguro de mostrar
+                results.add(BulkResultRow.error(id, e.getReason()));
             } catch (Exception e) {
-                results.add(BulkResultRow.error(id, e.getMessage()));
+                // QA-B17: todo catch-all loguea con stacktrace y responde un mensaje genérico
+                log.error("Unhandled exception", e);
+                results.add(BulkResultRow.error(id, "Error inesperado al procesar el pago"));
             }
         }
         return results;
@@ -141,6 +158,24 @@ public class PaymentServiceImpl implements PaymentService {
         return status != null
                 ? payments.findByOrgIdAndBoardIdAndReconciliationStatus(orgId, boardId, status, pageable)
                 : payments.findByOrgIdAndBoardId(orgId, boardId, pageable);
+    }
+
+    /** S1-05: lanza 409 si el pago ya fue conciliado o rechazado. */
+    private static void ensurePending(Payment p) {
+        if (!isPending(p)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, alreadyProcessedMessage(p));
+        }
+    }
+
+    /** null se trata como PENDING (documentos legados sin estado). */
+    private static boolean isPending(Payment p) {
+        return p.getReconciliationStatus() == null || p.getReconciliationStatus() == ReconciliationStatus.PENDING;
+    }
+
+    private static String alreadyProcessedMessage(Payment p) {
+        return p.getReconciliationStatus() == ReconciliationStatus.REJECTED
+                ? "El pago ya fue rechazado"
+                : "El pago ya fue conciliado";
     }
 
     private String defaultSort(String sortBy) {
