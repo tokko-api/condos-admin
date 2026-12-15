@@ -136,6 +136,8 @@ public class FileStorageService {
         if (jwtAuth.isSuperadmin(auth)) {
             return purpose != FilePurpose.PAYMENT_RECEIPT || unitBelongsToOrg(unitId, orgId);
         }
+        // S2-10: el orgId del request solo es un selector; sin asignación en esa org no se sube nada.
+        if (!isMemberOfOrg(auth, orgId)) return false;
         return switch (purpose) {
             case PAYMENT_RECEIPT -> unitBelongsToOrg(unitId, orgId)
                     && (jwtAuth.hasRoleInOrg(auth, orgId, STAFF) || jwtAuth.isResidentOfUnit(auth, unitId));
@@ -163,6 +165,9 @@ public class FileStorageService {
     boolean canRead(Authentication auth, FileKey key) {
         if (jwtAuth.isSuperadmin(auth)) return true;
         String org = key.orgId();
+        // S2-10: autorización por PREFIJO de key para TODOS los propósitos: sin una asignación en la org
+        // de la key (orgs/{orgId}/...) no se lee nada, antes de evaluar la regla del propósito.
+        if (!isMemberOfOrg(auth, org)) return false;
         return switch (key.purpose()) {
             case PAYMENT_RECEIPT -> unitBelongsToOrg(key.unitId(), org)
                     && (jwtAuth.hasRoleInOrg(auth, org, STAFF) || jwtAuth.isResidentOfUnit(auth, key.unitId()));
@@ -245,6 +250,10 @@ public class FileStorageService {
     public record StoredObject(String key, String contentType, long size) {}
 
     // ===================== utilidades =====================
+
+    private boolean isMemberOfOrg(Authentication auth, String orgId) {
+        return jwtAuth.hasRoleInOrg(auth, orgId, MEMBERS);
+    }
 
     private boolean unitBelongsToOrg(String unitId, String orgId) {
         if (!FileKey.isObjectId(unitId)) return false;

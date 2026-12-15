@@ -300,4 +300,45 @@ class FileStorageServiceTest {
                 "orgs/" + A + "/task-attachment/0b7c1a52-3c1e-4b8a-9f5e-1a2b3c4d5e6f.png", A))
                 .satisfies(e -> assertThat(status(e)).isEqualTo(400)); // no emitida / no existe
     }
+
+    // ---------- S2-10 / QA-S2-B3: prefijo de key por propósito (propio OK, otra org 403) ----------
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "payment-receipt", "expense-receipt", "announcement", "charge-act", "task-attachment"})
+    void readByPurposeOwnOrgOkOtherOrg403(String purpose) {
+        var admA = user("adm", A, "ADMINISTRADOR");
+        String key = uploadAs(admA, A, purpose, "payment-receipt".equals(purpose) ? U1 : null);
+
+        assertThat(get(admA, key).getStatus()).isEqualTo(200);
+        for (String role : List.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO", "CONDOMINO")) {
+            assertThatThrownBy(() -> get(user("x", B, role), key)).as("%s de B → %s de A", role, purpose)
+                    .isInstanceOf(FileAccessDeniedException.class);
+        }
+        // un residente de A que vive en la unidad del comprobante pero cuyo JWT es solo de B tampoco
+        assertThatThrownBy(() -> get(user("res1", B, "CONDOMINO"), key)).isInstanceOf(FileAccessDeniedException.class);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "payment-receipt", "expense-receipt", "announcement", "charge-act", "task-attachment"})
+    void uploadByPurposeToOtherOrgIs403(String purpose) {
+        var admB = user("admB", B, "ADMINISTRADOR");
+        assertThatThrownBy(() -> uploadAs(admB, A, purpose, "payment-receipt".equals(purpose) ? U1 : null))
+                .satisfies(e -> assertThat(status(e)).isEqualTo(403));
+        // residente de U1 pero sin asignación en A
+        assertThatThrownBy(() -> uploadAs(user("res1", B, "CONDOMINO"), A, purpose, "payment-receipt".equals(purpose) ? U1 : null))
+                .satisfies(e -> assertThat(status(e)).isEqualTo(403));
+    }
+
+    @Test
+    void membersOfOwnOrgReadSharedPurposes() {
+        var admA = user("adm", A, "ADMINISTRADOR");
+        for (String purpose : List.of("announcement", "charge-act", "task-attachment")) {
+            String key = uploadAs(admA, A, purpose, null);
+            for (String role : List.of("SUPERVISOR", "OPERATIVO", "CONDOMINO")) {
+                assertThat(get(user("m", A, role), key).getStatus()).as("%s de A → %s", role, purpose).isEqualTo(200);
+            }
+        }
+    }
 }

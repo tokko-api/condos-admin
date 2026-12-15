@@ -48,6 +48,11 @@ class FileStorageMinioIT {
 
     static final String A = "aaaaaaaaaaaaaaaaaaaaaaaa";
     static final String B = "bbbbbbbbbbbbbbbbbbbbbbbb";
+
+    /** S2-09 (QA-S2-B2): org propia por test para no depender del orden (el bucket es compartido). */
+    static String freshOrg() {
+        return new org.bson.types.ObjectId().toHexString();
+    }
     static final String U1 = "111111111111111111111111";
     static final String BUCKET = "condos-attachments";
 
@@ -117,13 +122,14 @@ class FileStorageMinioIT {
 
     @Test
     void oversizeIs413AndNothingWritten() {
-        var adm = user("adm", A, "ADMINISTRADOR");
-        assertThatThrownBy(() -> service.upload(adm, A, "expense-receipt", null, null,
+        String org = freshOrg();
+        var adm = user("adm", org, "ADMINISTRADOR");
+        assertThatThrownBy(() -> service.upload(adm, org, "expense-receipt", null, null,
                 new MockMultipartFile("file", "big.pdf", "application/pdf", pdf((int) FileStorageService.MAX_BYTES + 1))))
                 .satisfies(e -> assertThat(((ResponseStatusException) e).getStatusCode().value()).isEqualTo(413));
         // no hay objetos expense-receipt en el bucket
         var it = client.listObjects(io.minio.ListObjectsArgs.builder().bucket(BUCKET)
-                .prefix("orgs/" + A + "/expense-receipt/").build()).iterator();
+                .prefix("orgs/" + org + "/").build()).iterator();
         assertThat(it.hasNext()).isFalse();
     }
 
@@ -137,6 +143,23 @@ class FileStorageMinioIT {
                 .isInstanceOf(FileAccessDeniedException.class);
         String missingA = "orgs/" + A + "/expense-receipt/0b7c1a52-3c1e-4b8a-9f5e-1a2b3c4d5e6f.pdf";
         assertThatThrownBy(() -> service.download(user("adm", A, "ADMINISTRADOR"), missingA, new MockHttpServletResponse()))
+                .isInstanceOf(FileAccessDeniedException.class);
+    }
+
+    /** S2-10 / QA-S2-B3 con almacenamiento real: cada propósito, propia org 200 y otra org 403. */
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {
+            "payment-receipt", "expense-receipt", "announcement", "charge-act", "task-attachment"})
+    void everyPurposeIsIsolatedByOrg(String purpose) throws Exception {
+        var adm = user("adm", A, "ADMINISTRADOR");
+        var r = service.upload(adm, A, purpose, "payment-receipt".equals(purpose) ? U1 : null, null,
+                new MockMultipartFile("file", "a.pdf", "application/pdf", pdf(64)));
+        var ok = new MockHttpServletResponse();
+        service.download(adm, r.key(), ok);
+        assertThat(ok.getStatus()).isEqualTo(200);
+        assertThatThrownBy(() -> service.download(user("other", B, "CONDOMINO"), r.key(), new MockHttpServletResponse()))
+                .isInstanceOf(FileAccessDeniedException.class);
+        assertThatThrownBy(() -> service.download(user("other", B, "ADMINISTRADOR"), r.key(), new MockHttpServletResponse()))
                 .isInstanceOf(FileAccessDeniedException.class);
     }
 }
