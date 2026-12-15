@@ -25,12 +25,13 @@ public class AccountStatementService {
     private final CreditService credits;
 
     /** Estado de cuenta on-the-fly de una unidad: agrega charges + payments (RN-PAG-05). */
-    public AccountStatementResponse forUnit(String unitId) {
+    public AccountStatementResponse forUnit(String orgId, String unitId) {
+        // S1-04 / QA-B10: se filtra por orgId además de unitId.
         List<Charge> charges = chargeRepo
-                .findByUnitId(unitId, PageRequest.of(0, 500, Sort.by(Sort.Direction.ASC, "dueDate")))
+                .findByOrgIdAndUnitId(orgId, unitId, PageRequest.of(0, 500, Sort.by(Sort.Direction.ASC, "dueDate")))
                 .getContent();
         List<Payment> payments = paymentRepo
-                .findByUnitId(unitId, PageRequest.of(0, 500, Sort.by(Sort.Direction.ASC, "createdAt")))
+                .findByOrgIdAndUnitId(orgId, unitId, PageRequest.of(0, 500, Sort.by(Sort.Direction.ASC, "createdAt")))
                 .getContent();
 
         BigDecimal totalCharged = charges.stream()

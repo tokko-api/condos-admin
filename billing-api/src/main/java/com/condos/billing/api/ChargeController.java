@@ -26,8 +26,7 @@ public class ChargeController {
 
     @PostMapping("/charges/generate")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})
+        @jwtAuth.canAccessBoard(authentication, #orgId, #req.boardId(), {'ADMINISTRADOR','SUPERVISOR'})
     """)
     public List<ChargeResponse> generate(@RequestParam String orgId,
                                           @Valid @RequestBody GenerateChargesRequest req,
@@ -38,8 +37,7 @@ public class ChargeController {
 
     @PostMapping("/charges/extraordinary")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})
+        @jwtAuth.canAccessBoard(authentication, #orgId, #req.boardId(), {'ADMINISTRADOR','SUPERVISOR'})
     """)
     public List<ChargeResponse> extraordinary(@RequestParam String orgId,
                                                @Valid @RequestBody CreateExtraordinaryChargeRequest req,
@@ -50,8 +48,8 @@ public class ChargeController {
 
     @GetMapping("/charges")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+        (#unitId == null and #boardId == null) or
+        (#unitId != null ? @jwtAuth.canAccessUnit(authentication, #orgId, #unitId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) : @jwtAuth.canAccessBoard(authentication, #orgId, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}))
     """)
     public Page<ChargeResponse> list(@RequestParam String orgId,
                                       @RequestParam(required = false) String unitId,
@@ -65,8 +63,8 @@ public class ChargeController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debes indicar unitId o boardId");
         }
         var result = unitId != null
-                ? charges.listByUnit(unitId, status, page, size, sortBy, dir)
-                : charges.listByBoard(boardId, status, page, size, sortBy, dir);
+                ? charges.listByUnit(orgId, unitId, status, page, size, sortBy, dir)
+                : charges.listByBoard(orgId, boardId, status, page, size, sortBy, dir);
         return result.map(ChargeResponse::from);
     }
 

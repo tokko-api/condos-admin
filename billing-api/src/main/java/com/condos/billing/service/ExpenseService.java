@@ -18,7 +18,7 @@ public interface ExpenseService {
 
     Optional<Expense> get(String id);
 
-    Page<Expense> listByBoard(String boardId, String period, boolean includeCancelled,
+    Page<Expense> listByBoard(String orgId, String boardId, String period, boolean includeCancelled,
                                int page, int size, String sortBy, Sort.Direction dir);
 
     Expense cancel(String id);

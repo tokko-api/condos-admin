@@ -22,28 +22,22 @@ public class AccountStatementController {
 
     private final AccountStatementService statements;
 
-    // NOTA: no podemos validar aquí que unitId pertenezca a orgId (esa data
-    // vive en board-api), así que por ahora solo se valida que el usuario
-    // tenga rol en el orgId indicado. Ver limitación de auth servicio-a-servicio
-    // documentada en BoardApiClient.
     @GetMapping("/account-statement")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
-        @jwtAuth.isOwnUnit(authentication, #unitId)
+        @jwtAuth.canAccessUnit(authentication, #orgId, #unitId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.isOwnUnit(authentication, #orgId, #unitId)
     """)
     public AccountStatementResponse forUnit(@RequestParam String orgId, @RequestParam String unitId) {
-        return statements.forUnit(unitId);
+        return statements.forUnit(orgId, unitId);
     }
 
     @GetMapping(value = "/account-statement/export/csv", produces = "text/csv; charset=UTF-8")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
-        @jwtAuth.isOwnUnit(authentication, #unitId)
+        @jwtAuth.canAccessUnit(authentication, #orgId, #unitId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.isOwnUnit(authentication, #orgId, #unitId)
     """)
     public ResponseEntity<ByteArrayResource> exportCsv(@RequestParam String orgId, @RequestParam String unitId) {
-        var st = statements.forUnit(unitId);
+        var st = statements.forUnit(orgId, unitId);
         byte[] bytes = statements.toCsv(st).getBytes(StandardCharsets.UTF_8);
         String filename = ("estado-cuenta-" + unitId + ".csv").replaceAll("[^A-Za-z0-9._-]", "_");
         return ResponseEntity.ok()

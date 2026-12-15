@@ -42,9 +42,8 @@ public class BillingStatsController {
      */
     @GetMapping("/collection-by-board/mine")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
-        @jwtAuth.isResidentOfBoard(authentication, #boardId)
+        @jwtAuth.canAccessBoard(authentication, #orgId, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.isResidentOfBoard(authentication, #orgId, #boardId)
     """)
     public BoardCollectionRes collectionForMyBoard(
             @RequestParam String orgId,
@@ -74,8 +73,9 @@ public class BillingStatsController {
     /** Desglose de egresos por categoría para una colonia (boardId) en un periodo. */
     @GetMapping("/expenses-by-category")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})
+        (#boardId == null and (@jwtAuth.isSuperadmin(authentication) or
+            @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'}))) or
+        (#boardId != null and @jwtAuth.canAccessBoard(authentication, #orgId, #boardId, {'ADMINISTRADOR','SUPERVISOR'}))
     """)
     public List<ExpenseCategoryBreakdownRes> expensesByCategory(
             @RequestParam String orgId,

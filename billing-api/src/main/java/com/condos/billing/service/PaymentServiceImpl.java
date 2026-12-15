@@ -128,19 +128,19 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
-    public Page<Payment> listByUnit(String unitId, ReconciliationStatus status, int page, int size, String sortBy, Sort.Direction dir) {
+    public Page<Payment> listByUnit(String orgId, String unitId, ReconciliationStatus status, int page, int size, String sortBy, Sort.Direction dir) {
         var pageable = PageRequest.of(page, size, Sort.by(dir, defaultSort(sortBy)));
         return status != null
-                ? payments.findByUnitIdAndReconciliationStatus(unitId, status, pageable)
-                : payments.findByUnitId(unitId, pageable);
+                ? payments.findByOrgIdAndUnitIdAndReconciliationStatus(orgId, unitId, status, pageable)
+                : payments.findByOrgIdAndUnitId(orgId, unitId, pageable);
     }
 
     @Override
-    public Page<Payment> listByBoard(String boardId, ReconciliationStatus status, int page, int size, String sortBy, Sort.Direction dir) {
+    public Page<Payment> listByBoard(String orgId, String boardId, ReconciliationStatus status, int page, int size, String sortBy, Sort.Direction dir) {
         var pageable = PageRequest.of(page, size, Sort.by(dir, defaultSort(sortBy)));
         return status != null
-                ? payments.findByBoardIdAndReconciliationStatus(boardId, status, pageable)
-                : payments.findByBoardId(boardId, pageable);
+                ? payments.findByOrgIdAndBoardIdAndReconciliationStatus(orgId, boardId, status, pageable)
+                : payments.findByOrgIdAndBoardId(orgId, boardId, pageable);
     }
 
     private String defaultSort(String sortBy) {

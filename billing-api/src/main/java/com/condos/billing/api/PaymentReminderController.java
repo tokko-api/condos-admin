@@ -19,8 +19,7 @@ public class PaymentReminderController {
 
     @PostMapping("/units/{unitId}/payment-reminder")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+        @jwtAuth.canAccessUnit(authentication, #orgId, #unitId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
     """)
     public Map<String, Object> send(@RequestParam String orgId, @PathVariable String unitId, HttpServletRequest http) {
         reminders.sendReminder(unitId, bearerToken(http));

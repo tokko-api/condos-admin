@@ -28,8 +28,8 @@ public class PaymentController {
     @PostMapping("/boards/{boardId}/payments")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+        @jwtAuth.canAccessBoard(authentication, #orgId, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) and
+        @jwtAuth.canAccessUnit(authentication, #orgId, #req.unitId(), {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
     """)
     public PaymentResponse create(@PathVariable String boardId,
                                    @RequestParam String orgId,
@@ -41,8 +41,8 @@ public class PaymentController {
 
     @GetMapping("/payments")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+        (#unitId == null and #boardId == null) or
+        (#unitId != null ? @jwtAuth.canAccessUnit(authentication, #orgId, #unitId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) : @jwtAuth.canAccessBoard(authentication, #orgId, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}))
     """)
     public Page<PaymentResponse> list(@RequestParam String orgId,
                                        @RequestParam(required = false) String unitId,
@@ -56,8 +56,8 @@ public class PaymentController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debes indicar unitId o boardId");
         }
         var result = unitId != null
-                ? payments.listByUnit(unitId, reconciliationStatus, page, size, sortBy, dir)
-                : payments.listByBoard(boardId, reconciliationStatus, page, size, sortBy, dir);
+                ? payments.listByUnit(orgId, unitId, reconciliationStatus, page, size, sortBy, dir)
+                : payments.listByBoard(orgId, boardId, reconciliationStatus, page, size, sortBy, dir);
         return result.map(PaymentResponse::from);
     }
 
@@ -92,8 +92,7 @@ public class PaymentController {
     /** Importar pagos en lote desde Excel/CSV, ya parseado por el frontend (opción B del flujo masivo). */
     @PostMapping("/boards/{boardId}/payments/bulk-import")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})
+        @jwtAuth.canAccessBoard(authentication, #orgId, #boardId, {'ADMINISTRADOR','SUPERVISOR'})
     """)
     public List<BulkResultRow> bulkImportPayments(@PathVariable String boardId,
                                                    @RequestParam String orgId,

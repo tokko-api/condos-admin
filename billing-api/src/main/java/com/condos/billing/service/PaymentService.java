@@ -23,7 +23,7 @@ public interface PaymentService {
     /** Concilia/rechaza varios pagos en lote, validando que cada uno pertenezca a orgId. Nunca lanza: reporta error por fila. */
     List<BulkResultRow> bulkReconcile(String orgId, List<String> paymentIds, boolean approve, String reconciledBy);
 
-    Page<Payment> listByUnit(String unitId, ReconciliationStatus status, int page, int size, String sortBy, Sort.Direction dir);
+    Page<Payment> listByUnit(String orgId, String unitId, ReconciliationStatus status, int page, int size, String sortBy, Sort.Direction dir);
 
-    Page<Payment> listByBoard(String boardId, ReconciliationStatus status, int page, int size, String sortBy, Sort.Direction dir);
+    Page<Payment> listByBoard(String orgId, String boardId, ReconciliationStatus status, int page, int size, String sortBy, Sort.Direction dir);
 }

@@ -54,9 +54,9 @@ public class FeeScheduleServiceImpl implements FeeScheduleService {
     }
 
     @Override
-    public Page<FeeSchedule> list(String boardId, int page, int size, String sortBy, Sort.Direction dir) {
+    public Page<FeeSchedule> list(String orgId, String boardId, int page, int size, String sortBy, Sort.Direction dir) {
         var pageable = PageRequest.of(page, size, Sort.by(dir, sortBy == null || sortBy.isBlank() ? "createdAt" : sortBy));
-        return repo.findByBoardId(boardId, pageable);
+        return repo.findByOrgIdAndBoardId(orgId, boardId, pageable);
     }
 
     private ResponseStatusException notFound(String id) {

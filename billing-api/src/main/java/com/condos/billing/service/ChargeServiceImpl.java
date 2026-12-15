@@ -30,7 +30,8 @@ public class ChargeServiceImpl implements ChargeService {
 
     @Override
     public List<Charge> generateForPeriod(String orgId, String boardId, String period, String bearerToken) {
-        List<FeeSchedule> active = schedules.findByBoardIdAndActiveTrue(boardId);
+        // S1-04 / QA-B10: solo cuotas del board DENTRO de la org autorizada.
+        List<FeeSchedule> active = schedules.findByOrgIdAndBoardIdAndActiveTrue(orgId, boardId);
         if (active.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "No hay cuotas activas (FeeSchedule) configuradas para boardId=" + boardId);
@@ -69,10 +70,15 @@ public class ChargeServiceImpl implements ChargeService {
 
     @Override
     public List<Charge> createExtraordinary(String orgId, CreateExtraordinaryChargeRequest req, String bearerToken) {
+        List<String> boardUnitIds = boardApiClient.listActiveUnitIds(req.boardId(), bearerToken)
+                .stream().map(BoardApiClient.UnitRef::id).toList();
         List<String> unitIds = req.unitIds();
         if (unitIds == null || unitIds.isEmpty()) {
-            unitIds = boardApiClient.listActiveUnitIds(req.boardId(), bearerToken)
-                    .stream().map(BoardApiClient.UnitRef::id).toList();
+            unitIds = boardUnitIds;
+        } else if (!boardUnitIds.containsAll(unitIds)) {
+            // S1-04: no se permiten unidades de otro board/org en una cuota extraordinaria.
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Alguna unidad no pertenece a la colonia indicada");
         }
         if (unitIds.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -106,19 +112,19 @@ public class ChargeServiceImpl implements ChargeService {
     }
 
     @Override
-    public Page<Charge> listByUnit(String unitId, ChargeStatus status, int page, int size, String sortBy, Sort.Direction dir) {
+    public Page<Charge> listByUnit(String orgId, String unitId, ChargeStatus status, int page, int size, String sortBy, Sort.Direction dir) {
         var pageable = PageRequest.of(page, size, Sort.by(dir, defaultSort(sortBy)));
         return status != null
-                ? charges.findByUnitIdAndStatus(unitId, status, pageable)
-                : charges.findByUnitId(unitId, pageable);
+                ? charges.findByOrgIdAndUnitIdAndStatus(orgId, unitId, status, pageable)
+                : charges.findByOrgIdAndUnitId(orgId, unitId, pageable);
     }
 
     @Override
-    public Page<Charge> listByBoard(String boardId, ChargeStatus status, int page, int size, String sortBy, Sort.Direction dir) {
+    public Page<Charge> listByBoard(String orgId, String boardId, ChargeStatus status, int page, int size, String sortBy, Sort.Direction dir) {
         var pageable = PageRequest.of(page, size, Sort.by(dir, defaultSort(sortBy)));
         return status != null
-                ? charges.findByBoardIdAndStatus(boardId, status, pageable)
-                : charges.findByBoardId(boardId, pageable);
+                ? charges.findByOrgIdAndBoardIdAndStatus(orgId, boardId, status, pageable)
+                : charges.findByOrgIdAndBoardId(orgId, boardId, pageable);
     }
 
     private String defaultSort(String sortBy) {

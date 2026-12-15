@@ -7,9 +7,10 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.repository.MongoRepository;
 
 public interface PaymentRepository extends MongoRepository<Payment, String> {
-    Page<Payment> findByUnitId(String unitId, Pageable pageable);
-    Page<Payment> findByUnitIdAndReconciliationStatus(String unitId, ReconciliationStatus status, Pageable pageable);
+    // S1-04: toda consulta de listado lleva orgId como criterio
+    Page<Payment> findByOrgIdAndUnitId(String orgId, String unitId, Pageable pageable);
+    Page<Payment> findByOrgIdAndUnitIdAndReconciliationStatus(String orgId, String unitId, ReconciliationStatus status, Pageable pageable);
 
-    Page<Payment> findByBoardId(String boardId, Pageable pageable);
-    Page<Payment> findByBoardIdAndReconciliationStatus(String boardId, ReconciliationStatus status, Pageable pageable);
+    Page<Payment> findByOrgIdAndBoardId(String orgId, String boardId, Pageable pageable);
+    Page<Payment> findByOrgIdAndBoardIdAndReconciliationStatus(String orgId, String boardId, ReconciliationStatus status, Pageable pageable);
 }

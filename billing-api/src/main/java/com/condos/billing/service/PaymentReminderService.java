@@ -34,7 +34,7 @@ public class PaymentReminderService {
                     "No se encontró un correo registrado para el condómino de esta unidad.");
         }
 
-        var st = statements.forUnit(unitId);
+        var st = statements.forUnit(unit.orgId(), unitId); // S1-04: orgId real de la unidad (board-api)
         if (st.balance() == null || st.balance().signum() <= 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Esta unidad no tiene saldo pendiente.");
         }

@@ -52,7 +52,7 @@ public class PaymentBulkImportService {
                 }
 
                 List<Charge> pending = chargeService
-                        .listByUnit(unit.get().id(), ChargeStatus.PENDING, 0, 200, "dueDate", Sort.Direction.ASC)
+                        .listByUnit(orgId, unit.get().id(), ChargeStatus.PENDING, 0, 200, "dueDate", Sort.Direction.ASC)
                         .getContent();
 
                 if (pending.isEmpty()) {

@@ -23,8 +23,7 @@ public class ExpenseController {
     @PostMapping("/boards/{boardId}/expenses")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+        @jwtAuth.canAccessBoard(authentication, #orgId, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
     """)
     public ExpenseResponse create(@PathVariable String boardId,
                                    @RequestParam String orgId,
@@ -38,8 +37,7 @@ public class ExpenseController {
 
     @GetMapping("/boards/{boardId}/expenses")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+        @jwtAuth.canAccessBoard(authentication, #orgId, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
     """)
     public Page<ExpenseResponse> listByBoard(@PathVariable String boardId,
                                               @RequestParam String orgId,
@@ -49,7 +47,7 @@ public class ExpenseController {
                                               @RequestParam(defaultValue = "50") int size,
                                               @RequestParam(defaultValue = "expenseDate") String sortBy,
                                               @RequestParam(defaultValue = "DESC") Sort.Direction dir) {
-        return expenses.listByBoard(boardId, period, includeCancelled, page, size, sortBy, dir)
+        return expenses.listByBoard(orgId, boardId, period, includeCancelled, page, size, sortBy, dir)
                 .map(ExpenseResponse::from);
     }
 

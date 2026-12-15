@@ -16,10 +16,24 @@ import java.util.List;
  * servicio en vez de reenviar el del usuario.
  */
 public interface BoardApiClient {
-    record UnitRef(String id, String identifier, String residentUserId) {}
+    /** S1-04: incluye boardId y orgId (board-api ya los expone en UnitResponse). */
+    record UnitRef(String id, String identifier, String residentUserId, String boardId, String orgId) {}
+
+    /** S1-04: referencia mínima de un board para validar pertenencia a la org. */
+    record BoardRef(String id, String orgId) {}
 
     List<UnitRef> listActiveUnitIds(String boardId, String bearerToken);
 
     /** Resuelve una unidad puntual (usado para validar ownership de un condomino). */
     UnitRef getUnit(String unitId, String bearerToken);
+
+    /**
+     * S1-04: resuelve un board en GET /boards/{id}. Devuelve null si board-api
+     * responde 403/404; lanza excepción si board-api no responde (el llamador
+     * debe negar: fail-closed).
+     */
+    BoardRef getBoard(String boardId, String bearerToken);
+
+    /** S1-04: unidades del usuario del token (GET /units/mine). Lanza excepción si board-api falla. */
+    List<UnitRef> listMyUnits(String bearerToken);
 }
