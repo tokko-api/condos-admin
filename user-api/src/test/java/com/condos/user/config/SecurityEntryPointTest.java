@@ -31,10 +31,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @org.springframework.test.context.TestPropertySource(properties = {
         "app.security.jwt.secret=" + SecurityEntryPointTest.SECRET,
         "app.security.jwt.issuer=condos-test",
-        "app.security.jwt.expires-minutes=5"})
+        "app.security.jwt.expires-minutes=5",
+        "internal.auth-user.secret=" + SecurityEntryPointTest.INTERNAL})
 class SecurityEntryPointTest {
 
     static final String SECRET = "test-secret-test-secret-test-secret-123456";
+    static final String INTERNAL = "internal-test-secret-0123456789";
 
     @Configuration
     @EnableWebMvc
@@ -51,6 +53,12 @@ class SecurityEntryPointTest {
     static class Probe {
         @GetMapping("/condos/api/probe")
         String probe() { return "ok"; }
+
+        @GetMapping("/internal/users/probe")
+        String internal() { return "internal"; }
+
+        @GetMapping("/condos/api/user/internal/users/probe")
+        String legacyInternal() { return "legacy"; }
     }
 
     static JwtService jwt(long expMinutes) {
@@ -95,5 +103,31 @@ class SecurityEntryPointTest {
     void validTokenPasses() throws Exception {
         mvc.perform(get("/condos/api/probe").header("Authorization", "Bearer " + token(5L)))
                 .andExpect(status().isOk());
+    }
+
+    // ===== S2-02 / A5 / SEC-07: internos con X-Internal-Secret =====
+
+    @Test
+    void internalWithoutHeaderIs401() throws Exception {
+        mvc.perform(get("/internal/users/probe")).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void internalWithWrongHeaderIs401EvenWithValidJwt() throws Exception {
+        mvc.perform(get("/internal/users/probe").header("X-Internal-Secret", "x" + INTERNAL.substring(1))
+                        .header("Authorization", "Bearer " + token(5L)))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void internalWithCorrectHeaderPasses() throws Exception {
+        mvc.perform(get("/internal/users/probe").header("X-Internal-Secret", INTERNAL))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void internalUnderPublicPrefixIsDeniedEvenWithJwt() throws Exception {
+        mvc.perform(get("/condos/api/user/internal/users/probe").header("Authorization", "Bearer " + token(5L)))
+                .andExpect(status().isForbidden());
     }
 }

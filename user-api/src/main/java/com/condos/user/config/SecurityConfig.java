@@ -1,6 +1,8 @@
 package com.condos.user.config;
 
+import com.condos.shared.security.InternalSecretFilter;
 import com.condos.shared.security.JwtService;
+import org.springframework.beans.factory.annotation.Value;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jws;
 import org.springframework.context.annotation.Bean;
@@ -42,7 +44,10 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http, JwtService jwt) throws Exception {
+    public SecurityFilterChain filterChain(HttpSecurity http, JwtService jwt,
+                                           @Value("${internal.auth-user.secret:}") String internalSecret) throws Exception {
+        // S2-02 / A5: falla al arrancar si INTERNAL_AUTH_USER_SECRET falta o tiene < 24 bytes.
+        var internalFilter = InternalSecretFilter.of("INTERNAL_AUTH_USER_SECRET", internalSecret);
         http.csrf(csrf -> csrf.disable());
         http.cors(Customizer.withDefaults());
         // S1-16 / S1-SEC-15: token ausente/expirado → 401 (como board y billing), no 403.
@@ -51,11 +56,14 @@ public class SecurityConfig {
         http.authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 .requestMatchers("/actuator/health").permitAll()   // healthcheck de Docker (igual que las otras APIs)
-                .requestMatchers("/internal/**").permitAll()
-                .requestMatchers("/condos/api/user/internal/**").permitAll()// libre para auth-api
+                // S2-02 / A5 / SEC-07: internos solo con X-Internal-Secret válido (InternalSecretFilter)
+                .requestMatchers("/internal/**").hasAuthority(InternalSecretFilter.AUTHORITY)
+                .requestMatchers("/condos/api/*/internal/**").denyAll()
                 .anyRequest().authenticated()                  // el resto con JWT
         );
 
+        // El filtro interno va primero; el de JWT solo actúa si hay "Authorization: Bearer".
+        http.addFilterBefore(internalFilter, UsernamePasswordAuthenticationFilter.class);
         http.addFilterBefore(new OncePerRequestFilter() {
             @Override
             protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain fc)

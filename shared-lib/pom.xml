@@ -83,6 +83,19 @@
             <artifactId>slf4j-api</artifactId>
         </dependency>
 
+        <!-- S2-02: @PostConstruct de JwtService (valida JWT_SECRET al arrancar); versión del BOM -->
+        <dependency>
+            <groupId>jakarta.annotation</groupId>
+            <artifactId>jakarta.annotation-api</artifactId>
+        </dependency>
+
+        <!-- S2-02: tests del InternalSecretFilter (scope test, versión del BOM) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+
         <!-- JSON (si usas records/DTO serializados) -->
         <dependency>
             <groupId>com.fasterxml.jackson.core</groupId>

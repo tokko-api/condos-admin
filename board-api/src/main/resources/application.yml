@@ -46,10 +46,12 @@ app:
       expires-minutes: ${JWT_EXPIRES_MINUTES:240}
 
 # MinIO Object Storage Configuration
+# S2-02 / SEC-17: board-api usa un USUARIO DE SERVICIO (política limitada al bucket), nunca el root.
+# Sin valores por defecto: si faltan, board-api no arranca. Lo crea scripts/minio/minio-init.sh.
 minio:
   endpoint: ${MINIO_ENDPOINT:http://minio:9000}
-  accessKey: ${MINIO_ROOT_USER:minioadmin}
-  secretKey: ${MINIO_ROOT_PASSWORD:minioadmin}
+  accessKey: ${MINIO_SERVICE_ACCESS_KEY}
+  secretKey: ${MINIO_SERVICE_SECRET_KEY}
   bucket: ${MINIO_BUCKET:condos-attachments}
   region: ${MINIO_REGION:us-east-1}
   presignMinutes: ${MINIO_PRESIGN_MINUTES:10}
@@ -60,12 +62,3 @@ public:
     base: ${PUBLIC_API_BASE:https://api.condosadmin.site}
   minio:
     base: ${PUBLIC_MINIO_BASE:https://api.condosadmin.site/minio}
-
-# Storage Configuration
-storage:
-  bucket: ${MINIO_BUCKET:condos-attachments}
-  externalEndpoint: ${PUBLIC_API_BASE:https://api.condosadmin.site}
-  region: ${MINIO_REGION:us-east-1}
-  accessKey: ${MINIO_ROOT_USER:minioadmin}
-  secretKey: ${MINIO_ROOT_PASSWORD:minioadmin}
-  expiresSeconds: ${STORAGE_PRESIGN_SECONDS:600}

@@ -32,8 +32,19 @@ logging:
 
 auth:
   api:
-    base-url: ${AUTH_API_URL:http://auth-api:8080/condos/api/auth}
-    secret: ${INTERNAL_API_SECRET:change-me-in-production}
+    # S2-02 / A5: internos de auth-api en la raíz /internal/auth/** (red de Docker)
+    internal-url: ${AUTH_API_INTERNAL_URL:http://auth-api:8080}
+
+# S2-02 / A5: secreto del par auth-api <-> user-api, SIN valor por defecto (>= 24 bytes o no arranca).
+internal:
+  auth-user:
+    secret: ${INTERNAL_AUTH_USER_SECRET}
+
+# S2-02: bootstrap del superadmin (solo perfiles != local). Vacías = no hace nada.
+bootstrap:
+  superadmin:
+    email: ${BOOTSTRAP_SUPERADMIN_EMAIL:}
+    password: ${BOOTSTRAP_SUPERADMIN_PASSWORD:}
 
 app:
   errors:

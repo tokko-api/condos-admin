@@ -1,6 +1,9 @@
 package com.condos.auth.config;
 
+import com.condos.shared.security.InternalSecretFilter;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -22,7 +25,10 @@ import java.util.List;
 public class SecurityConfig {
 
     @Bean
-    SecurityFilterChain api(HttpSecurity http) throws Exception {
+    SecurityFilterChain api(HttpSecurity http,
+                            @Value("${internal.auth-user.secret:}") String internalSecret) throws Exception {
+        // S2-02 / A5: falla al arrancar si INTERNAL_AUTH_USER_SECRET falta o tiene < 24 bytes.
+        var internalFilter = InternalSecretFilter.of("INTERNAL_AUTH_USER_SECRET", internalSecret);
         http
                 .csrf(csrf -> csrf.disable())
                 .cors(Customizer.withDefaults())
@@ -36,8 +42,10 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/condos/api/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/condos/api/auth/ping").permitAll()
                         .requestMatchers(HttpMethod.GET,  "/condos/api/auth/me").permitAll()
-                        .requestMatchers("/condos/api/auth/internal/**").permitAll()
-                        .requestMatchers("/internal/**").permitAll()
+                        // S2-02 / A5: internos solo con X-Internal-Secret válido (lo valida el filtro);
+                        // un interno bajo el prefijo público queda denegado por defensa en profundidad.
+                        .requestMatchers("/internal/**").hasAuthority(InternalSecretFilter.AUTHORITY)
+                        .requestMatchers("/condos/api/*/internal/**").denyAll()
                         .requestMatchers("/actuator/health").permitAll()
                         .requestMatchers(
                                 "/swagger-ui.html",
@@ -47,7 +55,8 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers(HttpMethod.PATCH, "/condos/api/auth/users/**").permitAll()
                         .anyRequest().authenticated()
-                );
+                )
+                .addFilterBefore(internalFilter, UsernamePasswordAuthenticationFilter.class);
         // Nota: auth-api no necesita validar JWT de terceros; /auth/me sí parsea JWT con JwtService.
         return http.build();
     }

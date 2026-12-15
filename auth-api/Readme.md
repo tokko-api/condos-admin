@@ -25,8 +25,8 @@ Valida credenciales contra `AuthAccountRepository`, obtiene asignaciones desde `
 curl -X POST http://localhost:8080/condos/api/auth/login \
   -H "Content-Type: application/json" \
   -d '{
-        "email": "admin@condos.com",
-        "password": "Secret123",
+        "email": "<tu-email>",
+        "password": "<tu-contraseña>",
         "orgId": "68d340950811675bf30352fc"
       }'
 ```   

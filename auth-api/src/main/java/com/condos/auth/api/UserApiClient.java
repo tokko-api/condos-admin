@@ -22,9 +22,10 @@ public class UserApiClient {
     private final WebClient http;
     private final String internalSecret;
 
-    // SUGERENCIA: configura user.api.url = http://localhost:8081/condos/api/user
-    public UserApiClient(@Value("${user.api.url}") String baseUrl,
-                         @Value("${user.api.secret:}") String internalSecret,
+    // S2-02 / A5: los internos de user-api viven en la raíz (/internal/users/**), por la red de Docker:
+    // user.api.internal-url = http://user-api:8080. El secreto es obligatorio (INTERNAL_AUTH_USER_SECRET).
+    public UserApiClient(@Value("${user.api.internal-url}") String baseUrl,
+                         @Value("${internal.auth-user.secret:}") String internalSecret,
                          WebClient.Builder builder) {
         this.http = builder.baseUrl(baseUrl).build();
         this.internalSecret = internalSecret;
@@ -37,16 +38,11 @@ public class UserApiClient {
 
         return http.get()
                 .uri(uri -> uri
-                        // Si baseUrl = http://.../condos/api/user
-                        // el path queda: /internal/users/by-email/{email}/assignments
+                        // baseUrl = http://user-api:8080 → /internal/users/by-email/{email}/assignments
                         .path("/internal/users/by-email/{email}/assignments")
                         .build(email))
                 .accept(MediaType.APPLICATION_JSON)
-                .headers(h -> {
-                    if (!internalSecret.isBlank()) {
-                        h.add("X-Internal-Secret", internalSecret);
-                    }
-                })
+                .header("X-Internal-Secret", internalSecret)
                 .retrieve()
                 // Propaga 4xx con cuerpo para logging
                 .onStatus(HttpStatusCode::is4xxClientError, rsp ->
@@ -71,7 +67,7 @@ public class UserApiClient {
         return http.get()
                 .uri(uri -> uri.path("/internal/users/{id}/assignments").build(userId))
                 .accept(MediaType.APPLICATION_JSON)
-                .headers(h -> { if (!internalSecret.isBlank()) h.add("X-Internal-Secret", internalSecret); })
+                .header("X-Internal-Secret", internalSecret)
                 .retrieve()
                 .onStatus(HttpStatusCode::is4xxClientError, rsp ->
                         rsp.bodyToMono(String.class)

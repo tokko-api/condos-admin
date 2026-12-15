@@ -7,7 +7,8 @@ services:
     container_name: condos-traefik
     restart: unless-stopped
     command:
-      - "--api.dashboard=true"
+      # S2-02 / A5: dashboard apagado (este compose monta traefik_dynamic.yml, la config de prod).
+      - "--api.dashboard=false"
       # Entrypoints
       - "--entrypoints.web.address=:80"
       - "--entrypoints.websecure.address=:443"
@@ -75,8 +76,9 @@ services:
     # Si necesitas la consola admin (9001) puntualmente, usa un túnel SSH:
     #   ssh -L 9001:localhost:9001 usuario@tu-droplet
     environment:
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-dsfgsdfg34513}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-dsfgsdfg34513}
+      # S2-02: sin valores por defecto (los anteriores están comprometidos en el historial de git).
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
     volumes:
       - minio_data:/data
     networks:
@@ -87,6 +89,32 @@ services:
       timeout: 10s
       retries: 3
       start_period: 10s
+
+  # ===========================================
+  # MinIO init (one-shot) - S2-02 / SEC-17
+  # Con el root crea (idempotente) el bucket, la política limitada al bucket y el usuario de
+  # servicio de board-api. El root SOLO se usa aquí.
+  # TODO DevOps (S2-07): fijar la imagen por digest.
+  # ===========================================
+  minio-init:
+    image: quay.io/minio/mc:latest
+    container_name: ${PROJECT_NAME:-condos}-minio-init
+    restart: "no"
+    entrypoint: ["/bin/sh", "/scripts/minio-init.sh"]
+    environment:
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
+      MINIO_SERVICE_ACCESS_KEY: ${MINIO_SERVICE_ACCESS_KEY:?MINIO_SERVICE_ACCESS_KEY is required}
+      MINIO_SERVICE_SECRET_KEY: ${MINIO_SERVICE_SECRET_KEY:?MINIO_SERVICE_SECRET_KEY is required}
+      MINIO_BUCKET: ${MINIO_BUCKET:-condos-attachments}
+    volumes:
+      - ./scripts/minio/minio-init.sh:/scripts/minio-init.sh:ro,Z
+    networks:
+      - default
+    depends_on:
+      minio:
+        condition: service_healthy
 
   # ===========================================
   # Auth API - Authentication Service
@@ -102,8 +130,9 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
-      # Debe coincidir con el que usa user-api para llamar a /internal/accounts
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-change-me}
+      # S2-02 / A5: secreto del par auth-api <-> user-api (>= 24 bytes, sin default).
+      INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET is required}
+      USER_API_INTERNAL_URL: http://user-api:8080
     networks:
       - default
     healthcheck:
@@ -156,7 +185,11 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
-      INTERNAL_API_SECRET: ${INTERNAL_API_SECRET:-change-me}
+      INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET is required}
+      AUTH_API_INTERNAL_URL: http://auth-api:8080
+      # S2-02: bootstrap del superadmin (opcional; vacías = no hace nada). Borrarlas tras el primer login.
+      BOOTSTRAP_SUPERADMIN_EMAIL: ${BOOTSTRAP_SUPERADMIN_EMAIL:-}
+      BOOTSTRAP_SUPERADMIN_PASSWORD: ${BOOTSTRAP_SUPERADMIN_PASSWORD:-}
     networks:
       - default
     healthcheck:
@@ -167,6 +200,8 @@ services:
       start_period: 30s
     depends_on:
       mongo:
+        condition: service_healthy
+      auth-api:
         condition: service_healthy
 
   # ===========================================
@@ -183,8 +218,9 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
-      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-dsfgsdfg34513}
-      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-dsfgsdfg34513}
+      # S2-02 / SEC-17: usuario de servicio (no el root), creado por minio-init.
+      MINIO_SERVICE_ACCESS_KEY: ${MINIO_SERVICE_ACCESS_KEY:?MINIO_SERVICE_ACCESS_KEY is required}
+      MINIO_SERVICE_SECRET_KEY: ${MINIO_SERVICE_SECRET_KEY:?MINIO_SERVICE_SECRET_KEY is required}
     networks:
       - default
     healthcheck:
@@ -196,8 +232,8 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
 
   billing-api:
     build:
