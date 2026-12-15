@@ -38,7 +38,9 @@ class JwtAuthTest {
             "ADMINISTRADOR, ADMINISTRADOR, false",
             "ADMINISTRADOR, SUPERADMIN,    false",
             "SUPERVISOR,    CONDOMINO,     true",
-            "SUPERVISOR,    OPERATIVO,     false",
+            "SUPERVISOR,    OPERATIVO,     true",
+            "SUPERVISOR,    SUPERVISOR,    false",
+            "SUPERVISOR,    ADMINISTRADOR, false",
             "OPERATIVO,     CONDOMINO,     false",
             "CONDOMINO,     CONDOMINO,     false"
     })

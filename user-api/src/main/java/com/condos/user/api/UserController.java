@@ -34,7 +34,7 @@ public class UserController {
     ) or
     (
       @jwtAuth.hasRoleInOrg(authentication, #req.orgId, {'SUPERVISOR'})
-      and #req.role?.name() == 'CONDOMINO'
+      and (#req.role?.name() == 'OPERATIVO' or #req.role?.name() == 'CONDOMINO')
     )
 """)
     public UserSummary create(org.springframework.security.core.Authentication authentication,

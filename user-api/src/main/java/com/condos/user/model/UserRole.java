@@ -13,7 +13,9 @@ public enum UserRole {
             return target == SUPERVISOR || target == OPERATIVO || target == CONDOMINO;
         }
         if (actor == SUPERVISOR) {
-            return target == CONDOMINO;
+            // S1-12 (decisión de producto a): SUPERVISOR gestiona OPERATIVOS y CONDÓMINOS,
+            // nunca administradores ni otros supervisores.
+            return target == OPERATIVO || target == CONDOMINO;
         }
         return false;
     }
