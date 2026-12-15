@@ -207,7 +207,9 @@ install -m 700 deploy/offsite/pull-backups.sh ~/bin/condomina-pull-backups.sh
 chmod 600 ~/.config/condomina/offsite.conf
 security add-generic-password -U -s condomina-spaces-ro -a "<id de condos-backups-m2-ro>" -w      # pide el secreto
 # Opcional (AGE_VERIFY=1): la llave privada age en el Llavero, para el descifrado de prueba en streaming.
-security add-generic-password -U -s condomina-age -a age -w "$(grep AGE-SECRET-KEY ~/condos-backup.agekey)"
+# S2-SEC-12: la llave privada NUNCA por argv (visible en `ps`). `-w` sin valor la pide: pega la línea
+# AGE-SECRET-KEY-… de ~/condos-backup.agekey en el prompt.
+security add-generic-password -U -s condomina-age -a age -w      # pide la llave privada
 ~/bin/condomina-pull-backups.sh; echo "rc=$?"            # 0 = descargado, sumas OK y backup de menos de 26 h
 sed "s#__HOME__#$HOME#g" deploy/offsite/com.condomina.pull-backups.plist > ~/Library/LaunchAgents/com.condomina.pull-backups.plist
 plutil -lint ~/Library/LaunchAgents/com.condomina.pull-backups.plist
