@@ -1,0 +1,137 @@
+# CI de backend (S1-08 / DEV-01). Origen: team/devops-proposals/backend-ci.yml
+# Repo: tokko-api/condos-admin (Maven multi-módulo, Java 17, Spring Boot 3.3.x)
+#
+# Jobs obligatorios (branch protection en main): "Maven verify" y "Gitleaks".
+# Imagen + Trivy y la publicación en GHCR NO bloquean en este sprint
+# (el deploy por imagen es DEV-16).
+name: backend-ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Mínimo privilegio por defecto; cada job amplía solo lo que necesita.
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: "17"
+  MAVEN_OPTS: "-Xmx2g"
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/condos
+
+jobs:
+  build-test:
+    name: Maven verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Build + tests (todo el reactor)
+        run: mvn -B -ntp verify
+
+      - name: Publicar reportes de tests
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: surefire-reports
+          path: "**/target/surefire-reports/*"
+          if-no-files-found: ignore
+          retention-days: 7
+
+  secrets-scan:
+    name: Gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # No bloqueante: construye la imagen de cada servicio y la escanea con Trivy.
+  docker:
+    name: Imagen ${{ matrix.service }}
+    needs: build-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [auth-api, tenant-api, user-api, board-api, billing-api]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.service }}/Dockerfile
+          load: true
+          push: false
+          tags: ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          provenance: false
+
+      - name: Trivy (CRITICAL/HIGH con fix disponible, solo reporta)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+
+  # Publicación en GHCR: solo en push a main, único job con packages: write. No bloqueante.
+  publish:
+    name: Publicar ${{ matrix.service }} (GHCR)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build-test, secrets-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [auth-api, tenant-api, user-api, board-api, billing-api]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.service }}/Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:main
+          cache-from: type=gha,scope=${{ matrix.service }}
+          provenance: false
