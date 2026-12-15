@@ -36,7 +36,7 @@ services:
   # MongoDB - Database
   # ===========================================
   mongo:
-    image: mongo:7
+    image: mongo:7.0
     container_name: ${PROJECT_NAME:-condos}-mongo
     restart: unless-stopped
     # NOTA DE SEGURIDAD: NO publicar el puerto de Mongo al host.
@@ -45,36 +45,52 @@ services:
     # lo contrario. Los servicios lo consumen por la red interna (mongo:27017).
     # Si necesitas acceso puntual para debug, usa un túnel SSH en vez de exponer el puerto:
     #   ssh -L 27017:localhost:27017 usuario@tu-droplet
+    #
+    # Sprint 2 (A1): replica set de 1 nodo (rs0) con keyFile, igual que prod y CI.
+    # Antes del primer `up`:  mkdir -p secrets && openssl rand -base64 756 > secrets/mongo-keyfile
+    #                         && chmod 400 secrets/mongo-keyfile      (secrets/ está en .gitignore)
+    # La URI debe llevar ?replicaSet=rs0&authSource=condos (ver .env.example).
+    # Mismo mecanismo que deploy/docker-compose.prod.yml (ver deploy/spike/mongo-rs-spike.sh).
+    entrypoint:
+      - bash
+      - -c
+      - 'install -m 400 -o 999 -g 999 /run/secrets/mongo-keyfile /tmp/mongo-keyfile && exec docker-entrypoint.sh "$$@"'
+      - mongo-entrypoint
+    command: ["mongod", "--replSet", "rs0", "--keyFile", "/tmp/mongo-keyfile", "--bind_ip_all"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?MONGO_INITDB_ROOT_USERNAME is required}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?MONGO_INITDB_ROOT_PASSWORD is required}
       MONGO_INITDB_DATABASE: ${MONGO_INITDB_DATABASE:-condos}
       APP_MONGO_USER: ${APP_MONGO_USER:?APP_MONGO_USER is required}
       APP_MONGO_PASSWORD: ${APP_MONGO_PASSWORD:?APP_MONGO_PASSWORD is required}
-    # S2-03 (A1): replica set de un nodo (transacciones en billing-api; billing NO arranca sin rs).
-    # El keyfile NO se versiona: openssl rand -base64 756 > secrets/mongo-keyfile &&
-    #   chmod 400 secrets/mongo-keyfile && sudo chown 999:999 secrets/mongo-keyfile
-    # Coordinación: el spike de DevOps (S2-07, rs0 + keyfile + mongo_init, también Podman) manda sobre esto.
-    command: ["--replSet", "rs0", "--keyFile", "/run/secrets/mongo-keyfile", "--bind_ip_all"]
+    secrets:
+      - mongo-keyfile
     volumes:
       - mongo_data:/data/db:Z
       - ./mongo_init:/docker-entrypoint-initdb.d:ro,Z
-      - ./secrets/mongo-keyfile:/run/secrets/mongo-keyfile:ro,Z
+      - ./deploy/mongo/rs-init.js:/opt/condos/rs-init.js:ro,Z
     networks:
       - default
     healthcheck:
-      # Inicializa el replica set de forma idempotente (rs.status() o rs.initiate()) y responde ok.
-      test: ["CMD-SHELL", "mongosh --quiet -u \"$$MONGO_INITDB_ROOT_USERNAME\" -p \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval \"try { rs.status().ok } catch (e) { rs.initiate({_id: 'rs0', members: [{_id: 0, host: 'mongo:27017'}]}).ok }\" | grep -q 1"]
+      # Inicia rs0 de forma idempotente y solo da verde como PRIMARY.
+      test:
+        - CMD-SHELL
+        - 'mongosh --quiet --norc -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin /opt/condos/rs-init.js'
       interval: 10s
-      timeout: 10s
+      timeout: 15s
       retries: 12
-      start_period: 30s
+      start_period: 40s
 
   # ===========================================
   # MinIO - Object Storage
   # ===========================================
   minio:
-    image: quay.io/minio/minio:latest
+    # MinIO archivó la edición comunitaria: quay.io/minio rechaza pulls anónimos (2026-09-24)
+    # y no hay imágenes nuevas. Se usa Chainguard (gratis). Fija el digest en .env:
+    #   MINIO_IMAGE=cgr.dev/chainguard/minio@sha256:<digest>
+    image: ${MINIO_IMAGE:-cgr.dev/chainguard/minio:latest}
+    # La imagen corre como 65532 y el volumen es de root (en Podman rootless = tu usuario).
+    user: "0:0"
     container_name: ${PROJECT_NAME:-condos}-attachments
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -90,38 +106,36 @@ services:
       - minio_data:/data
     networks:
       - default
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 10s
+    # Sin healthcheck: la imagen de Chainguard no trae shell, curl ni mc (board-api reintenta
+    # al conectar; en prod/CI la salud la valida minio-init con `mc ready`).
 
   # ===========================================
   # MinIO init (one-shot) - S2-02 / SEC-17
-  # Con el root crea (idempotente) el bucket, la política limitada al bucket y el usuario de
-  # servicio de board-api. El root SOLO se usa aquí.
-  # TODO DevOps (S2-07): fijar la imagen por digest.
+  # Con el root crea (idempotente) el bucket privado, la política limitada al bucket y el
+  # usuario de servicio de board-api. El root SOLO se usa aquí. Mismo script que el overlay
+  # de prod/CI (deploy/docker-compose.minio.yml). Incluye la espera `mc ready` (la imagen de
+  # MinIO de Chainguard no tiene healthcheck).
+  # Imagen: Chainguard minio-client (trae /bin/sh). Fíjala por digest en .env:
+  #   MINIO_MC_IMAGE=cgr.dev/chainguard/minio-client@sha256:<digest de :latest-dev>
   # ===========================================
   minio-init:
-    image: quay.io/minio/mc:latest
+    image: ${MINIO_MC_IMAGE:-cgr.dev/chainguard/minio-client:latest-dev}
     container_name: ${PROJECT_NAME:-condos}-minio-init
     restart: "no"
-    entrypoint: ["/bin/sh", "/scripts/minio-init.sh"]
+    entrypoint: ["/bin/sh", "/opt/condos/minio-init.sh"]
     environment:
-      MINIO_ENDPOINT: http://minio:9000
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER is required}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD is required}
       MINIO_SERVICE_ACCESS_KEY: ${MINIO_SERVICE_ACCESS_KEY:?MINIO_SERVICE_ACCESS_KEY is required}
       MINIO_SERVICE_SECRET_KEY: ${MINIO_SERVICE_SECRET_KEY:?MINIO_SERVICE_SECRET_KEY is required}
       MINIO_BUCKET: ${MINIO_BUCKET:-condos-attachments}
     volumes:
-      - ./scripts/minio/minio-init.sh:/scripts/minio-init.sh:ro,Z
+      - ./deploy/minio/init.sh:/opt/condos/minio-init.sh:ro,Z
     networks:
       - default
     depends_on:
       minio:
-        condition: service_healthy
+        condition: service_started
 
   # ===========================================
   # Auth API - Authentication Service
@@ -319,6 +333,10 @@ networks:
 # ===========================================
 # Volumes (Named volumes for data persistence)
 # ===========================================
+secrets:
+  mongo-keyfile:
+    file: ./secrets/mongo-keyfile
+
 volumes:
   mongo_data:
     driver: local

@@ -45,6 +45,9 @@ Thumbs.db
 volumes/
 minio-data/
 acme.json
+secrets/
+mongo-keyfile
+*.age
 
 # ===========================================
 # Logs & Temporary Files
@@ -98,3 +101,6 @@ coverage/
 docker-compose.override.yml
 .env
 acme.json
+secrets/
+mongo-keyfile
+*.age

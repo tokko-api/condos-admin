@@ -3,8 +3,8 @@
 #
 # Jobs obligatorios (branch protection en main): "Maven verify" y "Gitleaks" (binario, solo commits nuevos).
 # Todas las actions van fijadas por SHA completo (S1-11 / S1-SEC-05); Dependabot las actualiza.
-# Imagen + Trivy y la publicación en GHCR NO bloquean en este sprint
-# (el deploy por imagen es DEV-16).
+# Imagen + Trivy no bloquea. La publicación en GHCR SÍ bloquea desde S2-07 (deploy por imagen).
+# compose-smoke vive en compose-smoke.yml y la promoción a vX.Y.Z en release.yml.
 name: backend-ci
 
 on:
@@ -176,14 +176,16 @@ jobs:
           ignore-unfixed: true
           exit-code: "0"
 
-  # Publicación en GHCR: solo en push a main, único job con packages: write. No bloqueante.
+  # Publicación en GHCR (S2-07): solo en push a main, único job con packages: write.
+  # BLOQUEANTE (sin continue-on-error): si no publica, el run queda rojo.
+  # Tags: sha-<7> (inmutable; release.yml lo promueve a vX.Y.Z sin recompilar), <sha> y :main
+  # (:main nunca se usa en prod). Etiqueta OCI con el commit para saber qué corre.
   publish:
     name: Publicar ${{ matrix.service }} (GHCR)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [build-test, secrets-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    continue-on-error: true
     permissions:
       contents: read
       packages: write
@@ -195,6 +197,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - name: Tag corto
+        id: meta
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -207,7 +212,11 @@ jobs:
           file: ${{ matrix.service }}/Dockerfile
           push: true
           tags: |
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:sha-${{ steps.meta.outputs.short }}
             ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
             ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:main
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           # S1-SEC-05: sin cache-from; la caché gha la escriben jobs que corren en PR.
           provenance: false

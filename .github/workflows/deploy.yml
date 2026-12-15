@@ -1,0 +1,89 @@
+# Deploy MANUAL por SSH (S2-07). Repo: tokko-api/condos-admin.
+#
+# Camino principal del relanzamiento (Arquitectura S2-07): desde el Mac de Jorge,
+#   ssh -i ~/.ssh/condos_deploy deploy@<droplet> "deploy v0.2.0 v0.2.0"
+# Este workflow es el MISMO mecanismo desde GitHub y queda APAGADO hasta que Jorge lo active
+# (variable de repo CD_SSH_ENABLED=true) — Arquitectura lo dejó para Sprint 3.
+#
+# Seguridad (S2-07 §2):
+# - Solo workflow_dispatch; environment `production` (required reviewers = Jorge,
+#   deployment branches = tags v*). Secretos SOLO en ese environment:
+#     secret  DEPLOY_SSH_KEY       llave ed25519 DEDICADA (distinta de la del Mac)
+#     var     DEPLOY_HOST          IP o nombre del droplet
+#     var     DEPLOY_KNOWN_HOSTS   línea de known_hosts del droplet (ssh-keyscan verificado a mano)
+# - En el servidor la llave entra con restrict,command="/opt/condos/deploy/dispatch.sh".
+# - StrictHostKeyChecking=yes con known_hosts fijado. Nunca StrictHostKeyChecking=no.
+# - Los inputs se validan con regex y viajan por variables de entorno (sin inyección).
+name: deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "deploy | rollback | status"
+        required: true
+        type: choice
+        options: [status, deploy, rollback]
+        default: status
+      api_tag:
+        description: "Tag de API (vX.Y.Z[-rcN]); solo para deploy"
+        required: false
+        type: string
+      web_tag:
+        description: "Tag de web (vX.Y.Z[-rcN]); solo para deploy"
+        required: false
+        type: string
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ssh:
+    name: ${{ inputs.action }} en producción
+    if: vars.CD_SSH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - name: Validar entradas
+        env:
+          ACTION: ${{ inputs.action }}
+          API_TAG: ${{ inputs.api_tag }}
+          WEB_TAG: ${{ inputs.web_tag }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          set -euo pipefail
+          re='^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$'
+          [[ "$REF_TYPE" == "tag" ]] || { echo "::error::lanzar desde un tag v* (environment production)"; exit 1; }
+          case "$ACTION" in
+            deploy)
+              [[ "$API_TAG" =~ $re && "$WEB_TAG" =~ $re ]] || { echo "::error::tags inválidos"; exit 1; }
+              echo "REMOTE_CMD=deploy ${API_TAG} ${WEB_TAG}" >> "$GITHUB_ENV" ;;
+            rollback|status) echo "REMOTE_CMD=${ACTION}" >> "$GITHUB_ENV" ;;
+            *) echo "::error::acción inválida"; exit 1 ;;
+          esac
+
+      - name: Ejecutar por SSH (comando forzado en el servidor)
+        env:
+          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          HOST: ${{ vars.DEPLOY_HOST }}
+          KNOWN_HOSTS: ${{ vars.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          [[ -n "$SSH_KEY" && -n "$HOST" && -n "$KNOWN_HOSTS" ]] || { echo "::error::faltan DEPLOY_SSH_KEY / DEPLOY_HOST / DEPLOY_KNOWN_HOSTS en el environment"; exit 1; }
+          d="$(mktemp -d)"; trap 'rm -rf "$d"' EXIT
+          umask 077
+          printf '%s\n' "$SSH_KEY" > "$d/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$d/known_hosts"
+          ssh -i "$d/key" \
+            -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$d/known_hosts" \
+            -o BatchMode=yes -o ConnectTimeout=15 \
+            "deploy@${HOST}" "$REMOTE_CMD"

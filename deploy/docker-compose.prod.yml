@@ -1,0 +1,289 @@
+# =====================================================================
+# Condomina — compose de PRODUCCIÓN (S2-07). Archivo AUTÓNOMO: no es un
+# override de ../docker-compose.yml y no contiene ningún `build:`.
+#
+#   docker compose --project-name condos --env-file /opt/condos/.env \
+#     -f /opt/condos/deploy/docker-compose.prod.yml up -d --no-build --wait
+#
+# Lo invoca deploy/deploy.sh (no a mano). API_TAG y WEB_TAG los exporta el
+# script después de validarlos con la regex de Seguridad; no van en el .env.
+# Secretos: TODOS con ${VAR:?} (fallan si faltan). Únicas excepciones con
+# default vacío: BOOTSTRAP_SUPERADMIN_* (se borran del .env tras el primer
+# login, S2-08 punto 4).
+# Objetos: Spaces por defecto; MinIO opcional con docker-compose.minio.yml.
+# Ver deploy/GO-LIVE.md y deploy/env.prod.example.
+# =====================================================================
+name: condos
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
+x-java-service: &java-service
+  restart: unless-stopped
+  logging: *logging
+  mem_limit: 768m
+  security_opt:
+    - no-new-privileges:true
+  networks:
+    - edge
+    - backend
+
+x-java-env: &java-env
+  SPRING_PROFILES_ACTIVE: prod
+  SPRING_DATA_MONGODB_URI: ${SPRING_DATA_MONGODB_URI:?SPRING_DATA_MONGODB_URI es obligatorio (con replicaSet=rs0)}
+  JWT_SECRET: ${JWT_SECRET:?JWT_SECRET es obligatorio}
+  JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
+  JAVA_OPTS: "-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError -Duser.timezone=UTC"
+  # CORS: una sola capa (Spring). Requiere que shared-lib lea esta variable
+  # (pendiente Dev/SEC-24; hasta entonces el smoke de GO-LIVE lo verifica).
+  APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
+  LOG_LEVEL: INFO
+  APP_LOG_LEVEL: INFO
+
+services:
+  # -------------------------------------------------------------------
+  # Traefik: único contenedor con puertos publicados (80/443).
+  # -------------------------------------------------------------------
+  traefik:
+    image: traefik:v3.1
+    restart: unless-stopped
+    logging: *logging
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - "--api.dashboard=false"
+      - "--ping=true"
+      - "--global.sendanonymoususage=false"
+      - "--global.checknewversion=false"
+      - "--log.level=INFO"
+      - "--accesslog=true"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.http.redirections.entrypoint.to=websecure"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      # Headers de seguridad en TODOS los routers del entrypoint TLS.
+      - "--entrypoints.websecure.http.middlewares=security-headers@file"
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--providers.file.watch=false"
+      - "--certificatesresolvers.le.acme.httpchallenge=true"
+      - "--certificatesresolvers.le.acme.httpchallenge.entrypoint=web"
+      - "--certificatesresolvers.le.acme.email=${ACME_EMAIL:?ACME_EMAIL es obligatorio}"
+      - "--certificatesresolvers.le.acme.storage=/letsencrypt/acme.json"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./traefik:/etc/traefik/dynamic:ro
+      - traefik_acme:/letsencrypt
+    networks:
+      - edge
+    healthcheck:
+      test: ["CMD", "traefik", "healthcheck", "--ping"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # -------------------------------------------------------------------
+  # MongoDB 7: replica set de 1 nodo (rs0) con keyFile y auth (A1).
+  # El keyfile se copia a /tmp con dueño 999 y modo 400 antes de arrancar:
+  # funciona igual con Docker (rootful) y con Podman rootless (uid mapeados).
+  # docker-entrypoint.sh quita --keyFile/--replSet en el arranque temporal de
+  # initdb, así que initdb/01-app-user.js corre igual que en standalone.
+  # El healthcheck inicia el RS de forma idempotente y solo da verde si el
+  # nodo es PRIMARY (los servicios no arrancan antes).
+  # -------------------------------------------------------------------
+  mongo:
+    image: mongo:7.0
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 1g
+    security_opt:
+      - no-new-privileges:true
+    entrypoint:
+      - bash
+      - -c
+      - 'install -m 400 -o 999 -g 999 /run/secrets/mongo-keyfile /tmp/mongo-keyfile && exec docker-entrypoint.sh "$$@"'
+      - mongo-entrypoint
+    command: ["mongod", "--replSet", "rs0", "--keyFile", "/tmp/mongo-keyfile", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.4"]
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?MONGO_INITDB_ROOT_USERNAME es obligatorio}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?MONGO_INITDB_ROOT_PASSWORD es obligatorio}
+      MONGO_INITDB_DATABASE: condos
+      APP_MONGO_USER: ${APP_MONGO_USER:?APP_MONGO_USER es obligatorio}
+      APP_MONGO_PASSWORD: ${APP_MONGO_PASSWORD:?APP_MONGO_PASSWORD es obligatorio}
+    secrets:
+      - mongo-keyfile
+    volumes:
+      - mongo_data:/data/db
+      - mongo_config:/data/configdb
+      - ./mongo/initdb:/docker-entrypoint-initdb.d:ro
+      - ./mongo/rs-init.js:/opt/condos/rs-init.js:ro
+    networks:
+      - backend
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - 'mongosh --quiet --norc -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin /opt/condos/rs-init.js'
+      interval: 10s
+      timeout: 15s
+      retries: 12
+      start_period: 40s
+
+  # Almacenamiento de objetos: por defecto DigitalOcean Spaces (S3 compatible, fuera del
+  # droplet; decisión DEVOPS-S2-D5 pendiente de aprobación). Para MinIO autohospedado
+  # (OBJECT_STORAGE=minio en el .env) deploy.sh agrega docker-compose.minio.yml.
+
+  # -------------------------------------------------------------------
+  # Microservicios: imágenes de GHCR por tag inmutable (vX.Y.Z[-rcN]).
+  # -------------------------------------------------------------------
+  auth-api:
+    <<: *java-service
+    image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-auth-api:${API_TAG:?API_TAG lo define deploy.sh}
+    environment:
+      <<: *java-env
+      INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
+      # Alias con el nombre previo a S2-02 (ventana de rollback, A5/S2-07). Mismo valor.
+      INTERNAL_API_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
+      USER_API_INTERNAL_URL: http://user-api:8080
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  user-api:
+    <<: *java-service
+    image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-user-api:${API_TAG:?API_TAG lo define deploy.sh}
+    environment:
+      <<: *java-env
+      INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
+      INTERNAL_API_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
+      AUTH_API_INTERNAL_URL: http://auth-api:8080
+      # Dueño único del bootstrap (A5/S2-02). Vacías = no hace nada.
+      BOOTSTRAP_SUPERADMIN_EMAIL: ${BOOTSTRAP_SUPERADMIN_EMAIL:-}
+      BOOTSTRAP_SUPERADMIN_PASSWORD: ${BOOTSTRAP_SUPERADMIN_PASSWORD:-}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    depends_on:
+      mongo:
+        condition: service_healthy
+      auth-api:
+        condition: service_healthy
+
+  tenant-api:
+    <<: *java-service
+    image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-tenant-api:${API_TAG:?API_TAG lo define deploy.sh}
+    environment:
+      <<: *java-env
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  board-api:
+    <<: *java-service
+    image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-board-api:${API_TAG:?API_TAG lo define deploy.sh}
+    environment:
+      <<: *java-env
+      INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET es obligatorio}
+      # Cliente S3 (SDK de MinIO 8.5) contra Spaces o MinIO. Endpoint SIN el bucket.
+      MINIO_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT es obligatorio (p. ej. https://nyc3.digitaloceanspaces.com)}
+      MINIO_REGION: ${S3_REGION:?S3_REGION es obligatorio (p. ej. nyc3)}
+      MINIO_BUCKET: ${S3_BUCKET:?S3_BUCKET es obligatorio}
+      MINIO_SERVICE_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY es obligatorio (llave limitada al bucket)}
+      MINIO_SERVICE_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY es obligatorio}
+      # Alias para imágenes previas a S2-02: reciben la llave ACOTADA, nunca un root.
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:?S3_ACCESS_KEY es obligatorio}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:?S3_SECRET_KEY es obligatorio}
+      USER_API_URL: http://user-api:8080/condos/api/user
+      PUBLIC_API_BASE: https://api.condosadmin.site
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  billing-api:
+    <<: *java-service
+    image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-billing-api:${API_TAG:?API_TAG lo define deploy.sh}
+    environment:
+      <<: *java-env
+      INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET es obligatorio}
+      BOARD_API_URL: http://board-api:8080/condos/api/board
+      BOARD_API_INTERNAL_URL: http://board-api:8080
+      USER_API_URL: http://user-api:8080/condos/api/user
+      APP_BUSINESS_ZONE: America/Mexico_City
+      MAILGUN_API_KEY: ${MAILGUN_API_KEY:?MAILGUN_API_KEY es obligatorio}
+      MAILGUN_DOMAIN: ${MAILGUN_DOMAIN:?MAILGUN_DOMAIN es obligatorio}
+      MAIL_FROM: ${MAIL_FROM:-noreply@condosadmin.site}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/actuator/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 60s
+    depends_on:
+      mongo:
+        condition: service_healthy
+      board-api:
+        condition: service_healthy
+      user-api:
+        condition: service_healthy
+
+  # -------------------------------------------------------------------
+  # Web (export estático de Expo servido por nginx), repo jolvera70/condos-admin.
+  # -------------------------------------------------------------------
+  frontend:
+    image: ${WEB_IMAGE:-ghcr.io/jolvera70/condos-web}:${WEB_TAG:?WEB_TAG lo define deploy.sh}
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 128m
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - edge
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+secrets:
+  mongo-keyfile:
+    # Ruta ABSOLUTA en el servidor (p. ej. /opt/condos/secrets/mongo-keyfile).
+    file: ${MONGO_KEYFILE:?MONGO_KEYFILE es obligatorio (ruta al keyfile del replica set)}
+
+networks:
+  edge:
+    name: condos_edge
+  backend:
+    name: condos_backend
+    # Sin salida a internet: Mongo y MinIO solo se alcanzan desde la red interna.
+    internal: true
+
+volumes:
+  mongo_data:
+  mongo_config:
+  traefik_acme:

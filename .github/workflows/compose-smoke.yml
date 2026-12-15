@@ -1,0 +1,67 @@
+# compose-smoke (S2-07 / A2). Repo: tokko-api/condos-admin.
+# Construye las 5 imágenes del commit, levanta deploy/docker-compose.prod.yml (+ overlay MinIO
+# de Chainguard) con secretos generados al vuelo y verifica con curl: Traefik bloquea /internal,
+# dashboard y Swagger (404), headers de seguridad, CORS, bootstrap del superadmin, replica set,
+# filtro de secreto interno, usuario de MinIO acotado y que solo Traefik publica puertos.
+# Ver deploy/smoke/compose-smoke.sh (se puede correr igual en local).
+#
+# Obligatorio en main y tags v*. En PR es INFORMATIVO las primeras 2 semanas (ARQ-12):
+# no se agrega a branch protection y el job no pone rojo el PR.
+name: compose-smoke
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: compose-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: compose-smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: ${{ github.event_name == 'pull_request' }}
+    env:
+      IMAGE_PREFIX: local/condos
+      API_TAG: v0.0.0
+      # Opcional: fijar los digests de Chainguard como variables del repo; si no, se resuelve :latest.
+      MINIO_IMAGE: ${{ vars.MINIO_IMAGE }}
+      MINIO_MC_IMAGE: ${{ vars.MINIO_MC_IMAGE }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      # Solo lectura de la caché gha que escribe el job "Imagen <svc>" de backend-ci (sin cache-to).
+      - name: Build auth-api
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with: { context: ., file: auth-api/Dockerfile, load: true, push: false, provenance: false,
+                tags: "local/condos-auth-api:v0.0.0", cache-from: "type=gha,scope=auth-api" }
+      - name: Build user-api
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with: { context: ., file: user-api/Dockerfile, load: true, push: false, provenance: false,
+                tags: "local/condos-user-api:v0.0.0", cache-from: "type=gha,scope=user-api" }
+      - name: Build tenant-api
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with: { context: ., file: tenant-api/Dockerfile, load: true, push: false, provenance: false,
+                tags: "local/condos-tenant-api:v0.0.0", cache-from: "type=gha,scope=tenant-api" }
+      - name: Build board-api
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with: { context: ., file: board-api/Dockerfile, load: true, push: false, provenance: false,
+                tags: "local/condos-board-api:v0.0.0", cache-from: "type=gha,scope=board-api" }
+      - name: Build billing-api
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with: { context: ., file: billing-api/Dockerfile, load: true, push: false, provenance: false,
+                tags: "local/condos-billing-api:v0.0.0", cache-from: "type=gha,scope=billing-api" }
+
+      - name: Smoke del compose de producción
+        run: bash deploy/smoke/compose-smoke.sh
