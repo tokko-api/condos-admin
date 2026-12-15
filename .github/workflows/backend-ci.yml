@@ -1,7 +1,7 @@
 # CI de backend (S1-08 / DEV-01). Origen: team/devops-proposals/backend-ci.yml
 # Repo: tokko-api/condos-admin (Maven multi-módulo, Java 17, Spring Boot 3.3.x)
 #
-# Jobs obligatorios (branch protection en main): "Maven verify" y "Gitleaks".
+# Jobs obligatorios (branch protection en main): "Maven verify" y "Gitleaks" (binario, solo commits nuevos).
 # Todas las actions van fijadas por SHA completo (S1-11 / S1-SEC-05); Dependabot las actualiza.
 # Imagen + Trivy y la publicación en GHCR NO bloquean en este sprint
 # (el deploy por imagen es DEV-16).
@@ -55,20 +55,50 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  # S1-14: binario oficial de gitleaks (MIT), versión fijada y SHA256 verificado.
+  # Escanea solo los commits del PR / push (no el historial completo). Sin GITLEAKS_LICENSE.
   secrets-scan:
     name: Gitleaks
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" # gitleaks_8.30.1_linux_x64.tar.gz
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
+
+      - name: Instalar gitleaks (checksum verificado)
+        run: |
+          set -euo pipefail
+          tgz="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tgz}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+
+      - name: Escanear commits del PR / push
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Obligatorio si el repo pertenece a una organización de GitHub (S1-SEC-06).
-          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            range="${PR_BASE}..${PR_HEAD}"
+          elif [ "$EVENT" = "push" ] && [ -n "${PUSH_BEFORE}" ] && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+            range="${PUSH_BEFORE}..${SHA}"
+          else
+            range="-1 ${SHA}"   # rama nueva o ejecución manual: solo el último commit
+          fi
+          echo "Rango escaneado: ${range}"
+          gitleaks git --no-banner --redact --exit-code 1 --log-opts="${range}" .
 
   # No bloqueante: construye la imagen de cada servicio y la escanea con Trivy.
   docker:
