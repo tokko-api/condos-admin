@@ -1,6 +1,7 @@
 package com.condos.user.api;
 
 import com.condos.user.dto.CreateUserRequest;
+import com.condos.user.model.UserRole;
 import com.condos.user.security.JwtAuth;
 import com.condos.user.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -22,53 +23,68 @@ import static com.condos.user.api.Dtos.*;
 public class UserController {
 
     private final UserService service;
+    private final JwtAuth jwtAuth;
 
     @PostMapping("/users")
     @PreAuthorize("""
     @jwtAuth.isSuperadmin(authentication) or
     (
       @jwtAuth.hasRoleInOrg(authentication, #req.orgId, {'ADMINISTRADOR'})
-      and (#req.role.name() == 'SUPERVISOR' or #req.role.name() == 'OPERATIVO' or #req.role.name() == 'CONDOMINO')
+      and (#req.role?.name() == 'SUPERVISOR' or #req.role?.name() == 'OPERATIVO' or #req.role?.name() == 'CONDOMINO')
     ) or
     (
       @jwtAuth.hasRoleInOrg(authentication, #req.orgId, {'SUPERVISOR'})
-      and #req.role.name() == 'CONDOMINO'
+      and (#req.role?.name() == 'OPERATIVO' or #req.role?.name() == 'CONDOMINO')
     )
 """)
     public UserSummary create(org.springframework.security.core.Authentication authentication,
                               @RequestBody CreateUserRequest req) {
-        // Ya NO necesitas validar strings del rol: viene tipado como enum.
         // La lógica de quién puede crear a quién ya está en @PreAuthorize.
+        // S1-02: SUPERADMIN nunca se asigna por API (ni siquiera otro SUPERADMIN); solo por script (SEC-05).
+        if (req.role() == null || req.role() == UserRole.SUPERADMIN) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid role");
+        }
         return service.create(authentication, req);
     }
 
     @GetMapping("/users")
-    @PreAuthorize("hasRole('ROLE_USER')") // token válido
+    // S1-03 / SEC-03: staff (ADMIN/SUPERVISOR/OPERATIVO) de ESA org, o SUPERADMIN.
+    // Si orgId falta, el método responde 400 a quien no sea SUPERADMIN.
+    @PreAuthorize("""
+    @jwtAuth.isSuperadmin(authentication) or #orgId == null or
+    @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+""")
     public List<UserSummary> list(@RequestParam(required = false) String orgId,
                                   @RequestParam(required = false) String role,
                                   @RequestParam(required = false) String status,
-                                  @RequestParam(required = false) String q) {
-        return service.list(orgId, role, status, q);
+                                  @RequestParam(required = false) String q,
+                                  Authentication authentication) {
+        boolean superadmin = jwtAuth.isSuperadmin(authentication);
+        if (!superadmin && (orgId == null || orgId.isBlank())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "orgId is required");
+        }
+        return service.list(orgId, role, status, q, !superadmin);
     }
 
     @GetMapping("/users/{id}")
-    @PreAuthorize("hasRole('ROLE_USER')")
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canViewUser(authentication, #id)")
     public UserSummary get(@PathVariable String id) {
         return service.get(id);
     }
 
     @PutMapping("/users/{id}")
-    @PreAuthorize("@jwtAuth.canManage(authentication, #orgId, #targetRole)")
-    public UserSummary update(@PathVariable String id, @RequestBody UpdateUserRequest req) {
-        return service.update(id, req);
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManageUser(authentication, #id)")
+    public UserSummary update(@PathVariable String id, @RequestBody UpdateUserRequest req,
+                              Authentication authentication) {
+        return service.update(authentication, id, req);
     }
 
     @RequestMapping(value = "/users/{id}/orgs/{orgId}/role", method = {RequestMethod.PUT, RequestMethod.PATCH})
-    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManage(authentication, #orgId, #req.role())")
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canChangeRole(authentication, #id, #orgId, #req.role())")
     public UserSummary changeRole(@PathVariable String id, @PathVariable String orgId,
                                   @RequestBody ChangeRoleRequest req) {
-        // Validate allowed roles
-        if (!"SUPERADMIN".equals(req.role()) && !"ADMINISTRADOR".equals(req.role())
+        // Validate allowed roles. S1-02: SUPERADMIN ya no es asignable por API.
+        if (!"ADMINISTRADOR".equals(req.role())
                 && !"SUPERVISOR".equals(req.role()) && !"OPERATIVO".equals(req.role())
                 && !"CONDOMINO".equals(req.role())) {
             throw new ResponseStatusException(
@@ -79,7 +95,7 @@ public class UserController {
 
 
     @PatchMapping(value = "/users/{id}/orgs/{orgId}/status")
-    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManage(authentication, #orgId)")
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManageInOrg(authentication, #id, #orgId)")
     public UserSummary changeStatus(@PathVariable String id,
                                     @PathVariable String orgId,
                                     @RequestBody ChangeStatusRequest req,
@@ -88,9 +104,9 @@ public class UserController {
     }
 
     @DeleteMapping("/users/{id}")
-    @PreAuthorize("@jwtAuth.canManage(authentication, #orgId, #targetRole)")
-    public  ResponseEntity<Void> delete(@PathVariable String id) {
-        service.delete(id);
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManageUser(authentication, #id)")
+    public  ResponseEntity<Void> delete(@PathVariable String id, Authentication authentication) {
+        service.delete(authentication, id);
         return ResponseEntity.noContent().build();
     }
 

@@ -21,15 +21,12 @@ public class FeeScheduleController {
 
     private final FeeScheduleService schedules;
 
-    // NOTA: billing-api no tiene acceso a la BD de board-api, así que no puede
-    // resolver boardId -> orgId por su cuenta (ver BoardApiClient). Por eso
-    // orgId se recibe explícito aquí en vez de derivarse del board, hasta que
-    // exista auth servicio-a-servicio real entre microservicios.
+    // S1-04: orgId es solo un selector; canAccessBoard resuelve el board en
+    // board-api y exige que board.orgId == orgId (y rol en esa org).
     @PostMapping("/boards/{boardId}/schedules")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})
+        @jwtAuth.canAccessBoard(authentication, #orgId, #boardId, {'ADMINISTRADOR','SUPERVISOR'})
     """)
     public FeeScheduleResponse create(@PathVariable String boardId,
                                        @RequestParam String orgId,
@@ -42,8 +39,7 @@ public class FeeScheduleController {
 
     @GetMapping("/boards/{boardId}/schedules")
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+        @jwtAuth.canAccessBoard(authentication, #orgId, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
     """)
     public Page<FeeScheduleResponse> list(@PathVariable String boardId,
                                            @RequestParam String orgId,
@@ -51,7 +47,7 @@ public class FeeScheduleController {
                                            @RequestParam(defaultValue = "50") int size,
                                            @RequestParam(defaultValue = "createdAt") String sortBy,
                                            @RequestParam(defaultValue = "DESC") Sort.Direction dir) {
-        return schedules.list(boardId, page, size, sortBy, dir).map(FeeScheduleResponse::from);
+        return schedules.list(orgId, boardId, page, size, sortBy, dir).map(FeeScheduleResponse::from);
     }
 
     @GetMapping("/schedules/{id}")

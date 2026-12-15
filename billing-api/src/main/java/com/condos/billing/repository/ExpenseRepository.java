@@ -10,13 +10,13 @@ import java.util.List;
 
 public interface ExpenseRepository extends MongoRepository<Expense, String> {
 
-    Page<Expense> findByBoardId(String boardId, Pageable pageable);
+    Page<Expense> findByOrgIdAndBoardId(String orgId, String boardId, Pageable pageable);
 
-    Page<Expense> findByBoardIdAndStatus(String boardId, ExpenseStatus status, Pageable pageable);
+    Page<Expense> findByOrgIdAndBoardIdAndStatus(String orgId, String boardId, ExpenseStatus status, Pageable pageable);
 
-    Page<Expense> findByBoardIdAndPeriod(String boardId, String period, Pageable pageable);
+    Page<Expense> findByOrgIdAndBoardIdAndPeriod(String orgId, String boardId, String period, Pageable pageable);
 
-    Page<Expense> findByBoardIdAndPeriodAndStatus(String boardId, String period, ExpenseStatus status, Pageable pageable);
+    Page<Expense> findByOrgIdAndBoardIdAndPeriodAndStatus(String orgId, String boardId, String period, ExpenseStatus status, Pageable pageable);
 
     List<Expense> findByOrgIdAndPeriod(String orgId, String period);
 }

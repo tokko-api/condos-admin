@@ -38,17 +38,17 @@ public class ExpenseServiceImpl implements ExpenseService {
     }
 
     @Override
-    public Page<Expense> listByBoard(String boardId, String period, boolean includeCancelled,
+    public Page<Expense> listByBoard(String orgId, String boardId, String period, boolean includeCancelled,
                                       int page, int size, String sortBy, Sort.Direction dir) {
         var pageable = PageRequest.of(page, size, Sort.by(dir, sortBy));
         if (period != null && !period.isBlank()) {
             return includeCancelled
-                    ? expenses.findByBoardIdAndPeriod(boardId, period, pageable)
-                    : expenses.findByBoardIdAndPeriodAndStatus(boardId, period, ExpenseStatus.ACTIVE, pageable);
+                    ? expenses.findByOrgIdAndBoardIdAndPeriod(orgId, boardId, period, pageable)
+                    : expenses.findByOrgIdAndBoardIdAndPeriodAndStatus(orgId, boardId, period, ExpenseStatus.ACTIVE, pageable);
         }
         return includeCancelled
-                ? expenses.findByBoardId(boardId, pageable)
-                : expenses.findByBoardIdAndStatus(boardId, ExpenseStatus.ACTIVE, pageable);
+                ? expenses.findByOrgIdAndBoardId(orgId, boardId, pageable)
+                : expenses.findByOrgIdAndBoardIdAndStatus(orgId, boardId, ExpenseStatus.ACTIVE, pageable);
     }
 
     @Override

@@ -7,7 +7,9 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.util.UriComponentsBuilder;
@@ -18,7 +20,10 @@ import java.util.List;
 @Service
 public class BoardApiClientImpl implements BoardApiClient {
 
-    private final RestTemplate rest = new RestTemplate();
+    /** S1-04 (cambio mínimo de SEC-16): timeouts de 3 s para no colgar hilos si board-api no responde. */
+    private static final int TIMEOUT_MS = 3000;
+
+    private final RestTemplate rest = new RestTemplate(timeouts());
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Value("${board.api.base-url}")
@@ -43,10 +48,7 @@ public class BoardApiClientImpl implements BoardApiClient {
             List<UnitRef> units = new ArrayList<>();
             if (content.isArray()) {
                 for (JsonNode n : content) {
-                    units.add(new UnitRef(
-                            n.get("id").asText(),
-                            n.get("identifier").asText(),
-                            n.hasNonNull("residentUserId") ? n.get("residentUserId").asText() : null));
+                    units.add(toUnitRef(n));
                 }
             }
             return units;
@@ -68,12 +70,70 @@ public class BoardApiClientImpl implements BoardApiClient {
         try {
             var res = rest.exchange(url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
             JsonNode n = mapper.readTree(res.getBody());
-            return new UnitRef(
-                    n.get("id").asText(),
-                    n.get("identifier").asText(),
-                    n.hasNonNull("residentUserId") ? n.get("residentUserId").asText() : null);
+            return toUnitRef(n);
         } catch (Exception e) {
             return null;
         }
+    }
+
+    @Override
+    public BoardRef getBoard(String boardId, String bearerToken) {
+        String url = UriComponentsBuilder.fromHttpUrl(boardApiBaseUrl)
+                .pathSegment("boards", boardId)
+                .toUriString();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(bearerToken);
+        try {
+            var res = rest.exchange(url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+            JsonNode n = mapper.readTree(res.getBody());
+            return new BoardRef(text(n, "id"), text(n, "orgId"));
+        } catch (HttpClientErrorException.Forbidden | HttpClientErrorException.NotFound e) {
+            return null;
+        } catch (Exception e) {
+            // Sin token en el mensaje. El llamador niega (fail-closed).
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "board-api no disponible para validar el board");
+        }
+    }
+
+    @Override
+    public List<UnitRef> listMyUnits(String bearerToken) {
+        String url = UriComponentsBuilder.fromHttpUrl(boardApiBaseUrl)
+                .pathSegment("units", "mine")
+                .toUriString();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(bearerToken);
+        try {
+            var res = rest.exchange(url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+            JsonNode root = mapper.readTree(res.getBody());
+            List<UnitRef> units = new ArrayList<>();
+            if (root != null && root.isArray()) {
+                for (JsonNode n : root) units.add(toUnitRef(n));
+            }
+            return units;
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "board-api no disponible para resolver las unidades del usuario");
+        }
+    }
+
+    private static UnitRef toUnitRef(JsonNode n) {
+        return new UnitRef(
+                text(n, "id"),
+                text(n, "identifier"),
+                text(n, "residentUserId"),
+                text(n, "boardId"),
+                text(n, "orgId"));
+    }
+
+    private static String text(JsonNode n, String field) {
+        return n != null && n.hasNonNull(field) ? n.get(field).asText() : null;
+    }
+
+    private static SimpleClientHttpRequestFactory timeouts() {
+        var f = new SimpleClientHttpRequestFactory();
+        f.setConnectTimeout(TIMEOUT_MS);
+        f.setReadTimeout(TIMEOUT_MS);
+        return f;
     }
 }

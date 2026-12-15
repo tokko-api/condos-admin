@@ -114,6 +114,9 @@ public class Amenity {
                 && slotDurationMinutes != null && slotDurationMinutes > 0;
     }
 
+    /** Tope defensivo de slots por día (1 por minuto). */
+    private static final int MAX_SLOTS_PER_DAY = 24 * 60;
+
     /** Lista de horas de inicio "HH:mm" generadas entre openTime y closeTime, cada slotDurationMinutes. */
     public List<String> generateSlots() {
         List<String> slots = new ArrayList<>();
@@ -126,9 +129,15 @@ public class Amenity {
         } catch (Exception e) {
             return slots;
         }
-        while (!t.plusMinutes(slotDurationMinutes).isAfter(end)) {
-            slots.add(t.toString());
-            t = t.plusMinutes(slotDurationMinutes);
+        // S1-06 / QA-R1: se itera en minutos del día (long) en lugar de LocalTime.
+        // LocalTime.plusMinutes da la vuelta a medianoche (23:30 + 60 = 00:30), lo
+        // que con closeTime cerca de 24:00 hacía un bucle infinito (DoS).
+        long start = t.toSecondOfDay() / 60;
+        long close = end.toSecondOfDay() / 60;
+        long step = slotDurationMinutes;
+        int maxSlots = (int) Math.min(MAX_SLOTS_PER_DAY, (24L * 60) / step); // tope defensivo
+        for (long m = start; m + step <= close && slots.size() < maxSlots; m += step) {
+            slots.add(LocalTime.ofSecondOfDay(m * 60).toString());
         }
         return slots;
     }

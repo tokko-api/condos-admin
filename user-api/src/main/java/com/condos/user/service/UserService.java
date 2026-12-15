@@ -10,6 +10,9 @@ import com.condos.user.security.JwtAuth;
 import com.condos.user.util.ObjectIds;
 import com.condos.user.util.Passwords;
 import org.bson.types.ObjectId;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -29,16 +32,33 @@ public class UserService {
     private final UserProfileRepository repo;
     private final AuthApiClient authApiClient;
     private final JwtAuth jwtAuth;
+    private final MongoTemplate mongo;
 
-    public UserService(UserProfileRepository repo, AuthApiClient authApiClient, JwtAuth jwtAuth) {
+    public UserService(UserProfileRepository repo, AuthApiClient authApiClient, JwtAuth jwtAuth,
+                       MongoTemplate mongo) {
         this.repo = repo;
         this.authApiClient = authApiClient;
         this.jwtAuth = jwtAuth;
+        this.mongo = mongo;
     }
 
     public UserSummary create(Authentication auth, CreateUserRequest req) {
+        // S1-02: defensa en profundidad (el controller ya lo valida)
+        if (req.role() == null || req.role() == UserRole.SUPERADMIN) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid role");
+        }
+
         // 0) normalizar email
         final String email = req.email() == null ? null : req.email().trim().toLowerCase();
+
+        final boolean superadmin = jwtAuth.isSuperadmin(auth);
+
+        // S1-09 / S1-SEC-01: POST /users ya NO es un upsert sobre cuentas ajenas.
+        // Si el email ya tiene perfil, un no-SUPERADMIN recibe 409 (ni agrega a su
+        // org ni toca rol/estado). Se revisa ANTES de provisionar en auth-api.
+        if (!superadmin && email != null && repo.findByEmail(email).isPresent()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "user already exists");
+        }
 
         // 1) obtener accountId desde auth-api
         final String accountId;
@@ -54,8 +74,12 @@ public class UserService {
                             "auth_account not found for email; set provisionAccount=true or create it first"));
         }
 
-        // 2) upsert del user_profile usando el MISMO id de auth_account
-        UserProfile profile = repo.findById(accountId)
+        // 2) user_profile con el MISMO id de auth_account
+        var found = repo.findById(accountId);
+        if (found.isPresent() && !superadmin) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "user already exists");
+        }
+        UserProfile profile = found
                 .orElseGet(() -> UserProfile.builder()
                         .id(accountId)                  // String
                         .email(email)
@@ -71,8 +95,9 @@ public class UserService {
                 .findFirst();
 
         if (existing.isPresent()) {
-            existing.get().setRole(req.role());               // enum UserRole
-            existing.get().setStatus(UserStatus.ACTIVE);      // enum
+            // S1-09: nunca se sobrescribe una asignación existente desde create;
+            // eso va por changeRole/changeStatus con sus controles (incluido SUPERADMIN).
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "user already assigned to org");
         } else {
             profile.getOrgAssignments().add(UserProfile.OrgAssignment.builder()
                     .orgId(orgObjectId)
@@ -108,51 +133,112 @@ public class UserService {
         return toSummary(up);
     }
 
-    public List<UserSummary> list(String orgIdStr, String roleStr, String statusStr, String q) {
-        var all = (q != null && !q.isBlank())
-                ? repo.findByEmailContainingIgnoreCase(q)
-                : repo.findAll();
-
-        // preparar tipos reales
-        ObjectId tmpOrgId = null;
+    /**
+     * Listado de usuarios.
+     * S1-03 / SEC-03:
+     *  - Con orgId: el filtro por org se hace EN LA CONSULTA de Mongo
+     *    ($elemMatch sobre orgAssignments), y role/status se aplican dentro de
+     *    la asignación de ESA org. q filtra por email (igual que antes).
+     *  - onlyThatOrg=true (no-superadmin): la respuesta solo incluye la
+     *    asignación de la org consultada (no se filtran otras orgs del usuario).
+     *  - Sin orgId: solo lo permite el controller a SUPERADMIN (comportamiento previo).
+     */
+    public List<UserSummary> list(String orgIdStr, String roleStr, String statusStr, String q,
+                                  boolean onlyThatOrg) {
+        ObjectId orgId = null;
         if (orgIdStr != null && !orgIdStr.isBlank()) {
-            try { tmpOrgId = new ObjectId(orgIdStr); }
-            catch (IllegalArgumentException e) {
+            if (!ObjectId.isValid(orgIdStr)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid orgId");
             }
+            orgId = new ObjectId(orgIdStr);
         }
         // role= admite uno o varios roles separados por coma, ej.
         // "role=ADMINISTRADOR,SUPERVISOR,OPERATIVO" (para pickers de
         // asignación de tareas, que no deben ofrecer CONDOMINO).
-        java.util.Set<UserRole> tmpRoles = (roleStr == null || roleStr.isBlank())
-                ? null
-                : java.util.Arrays.stream(roleStr.split(","))
-                        .map(String::trim)
-                        .filter(s -> !s.isEmpty())
-                        .map(UserRole::valueOf)
-                        .collect(java.util.stream.Collectors.toSet());
-        UserStatus tmpStat = (statusStr == null || statusStr.isBlank()) ? null : UserStatus.valueOf(statusStr);
+        final Set<UserRole> roles;
+        final UserStatus status;
+        try {
+            roles = (roleStr == null || roleStr.isBlank())
+                    ? null
+                    : Arrays.stream(roleStr.split(","))
+                            .map(String::trim)
+                            .filter(x -> !x.isEmpty())
+                            .map(UserRole::valueOf)
+                            .collect(Collectors.toSet());
+            status = (statusStr == null || statusStr.isBlank()) ? null : UserStatus.valueOf(statusStr);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid role or status");
+        }
 
-        // copias finales para las lambdas
-        final ObjectId fOrgId = tmpOrgId;
-        final java.util.Set<UserRole> fRoles = tmpRoles;
-        final UserStatus fStatus = tmpStat;
+        if (orgId == null) {
+            // Solo SUPERADMIN llega aquí (lo garantiza UserController): comportamiento previo.
+            var all = (q != null && !q.isBlank())
+                    ? repo.findByEmailContainingIgnoreCase(q)
+                    : repo.findAll();
+            return all.stream()
+                    .filter(u -> roles == null || u.getOrgAssignments().stream().anyMatch(a -> roles.contains(a.getRole())))
+                    .filter(u -> status == null || u.getOrgAssignments().stream().anyMatch(a -> status.equals(a.getStatus())))
+                    .map(this::toSummary)
+                    .toList();
+        }
 
-        return all.stream()
-                .filter(u -> fOrgId == null  || u.getOrgAssignments().stream().anyMatch(a -> fOrgId.equals(a.getOrgId())))
-                .filter(u -> fRoles == null  || u.getOrgAssignments().stream().anyMatch(a -> fRoles.contains(a.getRole())))
-                .filter(u -> fStatus == null || u.getOrgAssignments().stream().anyMatch(a -> fStatus.equals(a.getStatus())))
-                .map(this::toSummary)
+        Criteria assignment = Criteria.where("orgId").is(orgId);
+        if (roles != null) {
+            assignment = assignment.and("role").in(roles.stream().map(Enum::name).toList());
+        }
+        if (status != null) {
+            assignment = assignment.and("status").is(status.name());
+        }
+        Criteria root = Criteria.where("orgAssignments").elemMatch(assignment);
+        if (q != null && !q.isBlank()) {
+            root = root.and("email").regex(java.util.regex.Pattern.quote(q.trim()), "i");
+        }
+
+        final ObjectId fOrgId = orgId;
+        return mongo.find(new Query(root), UserProfile.class).stream()
+                .map(u -> onlyThatOrg ? toSummaryForOrg(u, fOrgId) : toSummary(u))
                 .toList();
     }
-    public UserSummary update(String id, UpdateUserRequest req) {
+
+    /** Resumen con SOLO la asignación de orgId (no expone otras orgs del usuario). */
+    private UserSummary toSummaryForOrg(UserProfile up, ObjectId orgId) {
+        var orgs = up.orgAssignments.stream()
+                .filter(a -> orgId.equals(a.orgId))
+                .map(a -> new UserSummary.Org(
+                        a.orgId.toHexString(),
+                        a.role != null ? a.role.name() : null,
+                        a.status != null ? a.status.name() : null
+                ))
+                .toList();
+        return new UserSummary(up.id, up.fullName, up.email, orgs);
+    }
+
+    /**
+     * S1-09 / S1-SEC-02: el email global solo lo cambia el propio usuario, quien
+     * pueda administrarlo en TODAS sus orgs, o SUPERADMIN. Un email ya usado por
+     * otro perfil → 409 (auth-api resuelve roles por email en el login).
+     */
+    public UserSummary update(Authentication auth, String id, UpdateUserRequest req) {
         var up = repo.findById(id).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
 
         if (req.fullName() != null && !req.fullName().isBlank()) {
             up.fullName = req.fullName().trim();
         }
         if (req.email() != null && !req.email().isBlank()) {
-            up.email = req.email().trim().toLowerCase(Locale.ROOT);
+            String newEmail = req.email().trim().toLowerCase(Locale.ROOT);
+            if (!newEmail.equals(up.email)) {
+                boolean allowed = jwtAuth.isSuperadmin(auth)
+                        || id.equals(auth == null ? null : auth.getName())
+                        || jwtAuth.canManageUserEverywhere(auth, id);
+                if (!allowed) {
+                    throw new org.springframework.security.access.AccessDeniedException("cannot change email");
+                }
+                var other = repo.findByEmail(newEmail);
+                if (other.isPresent() && !id.equals(other.get().id)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "email already in use");
+                }
+                up.email = newEmail;
+            }
         }
 
         repo.save(up);
@@ -160,6 +246,17 @@ public class UserService {
     }
 
     public UserSummary changeRole(String id, String orgId, String role) {
+        // S1-02: validar el rol destino ANTES de tocar nada. SUPERADMIN no es asignable.
+        final UserRole newRole;
+        try {
+            newRole = UserRole.valueOf(role == null ? "" : role.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role");
+        }
+        if (newRole == UserRole.SUPERADMIN) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role");
+        }
+
         var up = repo.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
 
@@ -167,25 +264,17 @@ public class UserService {
         try {
             orgObjectId = new ObjectId(orgId);
         } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid orgId: " + orgId);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid orgId");
         }
 
+        // S1-02: ya NO se crean asignaciones nuevas (antes orElseGet permitía
+        // "meterse" a cualquier org). Si no pertenece a la org → 404.
         var assignment = up.orgAssignments.stream()
                 .filter(x -> orgObjectId.equals(x.orgId))
                 .findFirst()
-                .orElseGet(() -> {
-                    var na = new UserProfile.OrgAssignment();
-                    na.orgId = orgObjectId;
-                    na.status = UserStatus.ACTIVE;
-                    up.orgAssignments.add(na);
-                    return na;
-                });
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not assigned to org"));
 
-        try {
-            assignment.role = UserRole.valueOf(role.trim().toUpperCase());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role: " + role);
-        }
+        assignment.role = newRole;
 
         repo.save(up);
         return toSummary(up);
@@ -256,13 +345,26 @@ public class UserService {
         }
     }
 
-    public void delete(String id) {
-        // Puedes hacer soft-delete marcando INACTIVE en todas sus orgs.
+    /**
+     * S1-09 / S1-SEC-03: soft-delete. SUPERADMIN archiva todas las membresías;
+     * cualquier otro solo las de las orgs donde puede gestionar al usuario.
+     */
+    public void delete(Authentication auth, String id) {
         var up = repo.findById(id).orElse(null);
-        if (up != null) {
-            up.orgAssignments.forEach(a -> a.status = UserStatus.ARCHIVED);
-            repo.save(up);
+        if (up == null) return;
+        boolean superadmin = jwtAuth.isSuperadmin(auth);
+        int archived = 0;
+        for (var a : up.orgAssignments) {
+            if (superadmin || (a.orgId != null && a.role != null
+                    && jwtAuth.canManageAssignment(auth, a.orgId.toHexString(), a.role.name()))) {
+                a.status = UserStatus.ARCHIVED;
+                archived++;
+            }
         }
+        if (archived == 0) {
+            throw new org.springframework.security.access.AccessDeniedException("cannot delete user");
+        }
+        repo.save(up);
     }
 
 

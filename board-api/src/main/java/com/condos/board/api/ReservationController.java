@@ -104,11 +104,12 @@ public class ReservationController {
     }
 
     // ======== CANCELAR (dueño o staff) ========
+    // S1-12 (decisión de producto b): OPERATIVO también puede cancelar reservaciones de su org.
     @PatchMapping("/reservations/{id}/cancel")
     @PreAuthorize("""
         @jwtAuth.isSuperadmin(authentication) or
         @jwtAuth.isRequesterOfReservation(authentication, #id) or
-        @jwtAuth.hasAccessToReservation(authentication, #id, {'ADMINISTRADOR','SUPERVISOR'})
+        @jwtAuth.hasAccessToReservation(authentication, #id, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
     """)
     public ReservationResponse cancel(@PathVariable String id) {
         var r = reservations.cancel(id);

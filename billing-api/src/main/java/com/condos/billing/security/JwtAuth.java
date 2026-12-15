@@ -5,11 +5,13 @@ import com.condos.billing.repository.ExpenseRepository;
 import com.condos.billing.repository.FeeScheduleRepository;
 import com.condos.billing.repository.PaymentRepository;
 import com.condos.billing.service.BoardApiClient;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 
 import java.util.*;
 
+@Slf4j
 @Component("jwtAuth")
 public class JwtAuth {
 
@@ -112,6 +114,40 @@ public class JwtAuth {
         return hasRoleInOrg(auth, e.getOrgId(), rolesReq);
     }
 
+    // ===================== S1-04: pertenencia board/unidad ↔ org =====================
+    //
+    // El parámetro orgId del request solo es un "selector" de organización y
+    // NUNCA se confía en él:
+    //  (a) debe venir en las orgs del JWT con el rol requerido (o ser SUPERADMIN);
+    //  (b) el boardId/unitId se resuelve en board-api y su orgId debe ser igual;
+    //  (c) por (b), lo que se persiste con ese orgId es el orgId real del recurso.
+    // Fail-closed: si board-api responde 403/404, no responde o se agota el
+    // timeout → false (403). El token nunca se loguea.
+
+    /** ¿Rol requerido en orgId y el board pertenece a orgId? */
+    public boolean canAccessBoard(Authentication auth, String orgId, String boardId, Collection<String> rolesReq) {
+        if (orgId == null || boardId == null) return false;
+        if (!isSuperadmin(auth) && !hasRoleInOrg(auth, orgId, rolesReq)) return false;
+        String token = token(auth);
+        if (token == null) return false;
+        try {
+            var board = boardApi.getBoard(boardId, token);
+            return board != null && orgId.equals(board.orgId());
+        } catch (Exception e) {
+            log.warn("No se pudo validar boardId={} contra board-api ({}); se niega el acceso",
+                    boardId, e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    /** ¿Rol requerido en orgId y la unidad pertenece a orgId? */
+    public boolean canAccessUnit(Authentication auth, String orgId, String unitId, Collection<String> rolesReq) {
+        if (orgId == null || unitId == null) return false;
+        if (!isSuperadmin(auth) && !hasRoleInOrg(auth, orgId, rolesReq)) return false;
+        var unit = resolveUnit(auth, unitId);
+        return unit != null && orgId.equals(unit.orgId());
+    }
+
     /**
      * ¿Es el condomino/residente asignado a esta unidad? Resuelve la unidad en
      * board-api reenviando el token del propio usuario (misma limitación de
@@ -119,27 +155,59 @@ public class JwtAuth {
      */
     public boolean isOwnUnit(Authentication auth, String unitId) {
         if (unitId == null || auth == null || !auth.isAuthenticated()) return false;
-        var c = claims(auth);
-        Object token = c.get("token");
-        if (!(token instanceof String bearerToken) || bearerToken.isBlank()) return false;
-
-        var unit = boardApi.getUnit(unitId, bearerToken);
+        var unit = resolveUnit(auth, unitId);
         return unit != null && auth.getName().equals(unit.residentUserId());
+    }
+
+    /** S1-04: residente de la unidad Y la unidad pertenece a orgId (el orgId del request no se confía). */
+    public boolean isOwnUnit(Authentication auth, String orgId, String unitId) {
+        if (orgId == null || unitId == null || auth == null || !auth.isAuthenticated()) return false;
+        var unit = resolveUnit(auth, unitId);
+        return unit != null && auth.getName().equals(unit.residentUserId()) && orgId.equals(unit.orgId());
     }
 
     /**
      * ¿Es residente (condómino con unidad asignada) de este board/colonia?
-     * Igual que isOwnUnit pero cuando solo tenemos el boardId (no un unitId
-     * puntual), p. ej. para que un condómino consulte estadísticas agregadas
-     * de SU colonia sin poder pedir las de otras colonias de la organización.
+     * S1-04: usa GET /units/mine de board-api (un CONDOMINO ya no puede listar
+     * /boards/{id}/units con method security activa).
      */
     public boolean isResidentOfBoard(Authentication auth, String boardId) {
-        if (boardId == null || auth == null || !auth.isAuthenticated()) return false;
-        var c = claims(auth);
-        Object token = c.get("token");
-        if (!(token instanceof String bearerToken) || bearerToken.isBlank()) return false;
+        return isResidentOfBoard(auth, null, boardId);
+    }
 
-        var units = boardApi.listActiveUnitIds(boardId, bearerToken);
-        return units != null && units.stream().anyMatch(u -> auth.getName().equals(u.residentUserId()));
+    /** Igual que el anterior y, si orgId no es null, exige que la unidad sea de esa org. */
+    public boolean isResidentOfBoard(Authentication auth, String orgId, String boardId) {
+        if (boardId == null || auth == null || !auth.isAuthenticated()) return false;
+        String token = token(auth);
+        if (token == null) return false;
+        try {
+            var mine = boardApi.listMyUnits(token);
+            return mine != null && mine.stream().anyMatch(u ->
+                    boardId.equals(u.boardId())
+                            && auth.getName().equals(u.residentUserId())
+                            && (orgId == null || orgId.equals(u.orgId())));
+        } catch (Exception e) {
+            log.warn("No se pudo resolver /units/mine en board-api ({}); se niega el acceso",
+                    e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private BoardApiClient.UnitRef resolveUnit(Authentication auth, String unitId) {
+        String token = token(auth);
+        if (token == null) return null;
+        try {
+            return boardApi.getUnit(unitId, token);
+        } catch (Exception e) {
+            log.warn("No se pudo validar unitId={} contra board-api ({}); se niega el acceso",
+                    unitId, e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private String token(Authentication auth) {
+        if (auth == null || !auth.isAuthenticated()) return null;
+        Object token = claims(auth).get("token");
+        return (token instanceof String t && !t.isBlank()) ? t : null;
     }
 }

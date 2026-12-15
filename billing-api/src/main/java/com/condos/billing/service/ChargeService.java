@@ -18,7 +18,7 @@ public interface ChargeService {
 
     Optional<Charge> get(String id);
 
-    Page<Charge> listByUnit(String unitId, ChargeStatus status, int page, int size, String sortBy, Sort.Direction dir);
+    Page<Charge> listByUnit(String orgId, String unitId, ChargeStatus status, int page, int size, String sortBy, Sort.Direction dir);
 
-    Page<Charge> listByBoard(String boardId, ChargeStatus status, int page, int size, String sortBy, Sort.Direction dir);
+    Page<Charge> listByBoard(String orgId, String boardId, ChargeStatus status, int page, int size, String sortBy, Sort.Direction dir);
 }

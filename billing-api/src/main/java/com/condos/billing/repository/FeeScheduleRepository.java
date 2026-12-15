@@ -8,6 +8,7 @@ import org.springframework.data.mongodb.repository.MongoRepository;
 import java.util.List;
 
 public interface FeeScheduleRepository extends MongoRepository<FeeSchedule, String> {
-    Page<FeeSchedule> findByBoardId(String boardId, Pageable pageable);
-    List<FeeSchedule> findByBoardIdAndActiveTrue(String boardId);
+    // S1-04: consultas con orgId como criterio
+    Page<FeeSchedule> findByOrgIdAndBoardId(String orgId, String boardId, Pageable pageable);
+    List<FeeSchedule> findByOrgIdAndBoardIdAndActiveTrue(String orgId, String boardId);
 }

@@ -1,0 +1,17 @@
+# CODEOWNERS (S1-17 / S1-SEC-13). Cambios en estas rutas requieren revisión del dueño.
+# Para que sea obligatorio: branch protection en main con "Require review from Code Owners".
+# Las reglas posteriores tienen prioridad sobre las anteriores.
+
+# CI/CD, workflows y configuración de GitHub
+/.github/                                   @jolvera70
+
+# Configuración de escaneo de secretos (el workflow usa config fija, pero se protege igual)
+/.gitleaks*                                 @jolvera70
+
+# Autorización por servicio (beans jwtAuth y helpers)
+/*/src/main/java/**/security/**             @jolvera70
+
+# Filtros JWT y SecurityConfig de cada microservicio (incluye emisión del JWT en auth-api)
+/*/src/main/java/**/config/SecurityConfig.java   @jolvera70
+/*/src/main/java/**/config/JwtAuthFilter.java    @jolvera70
+/auth-api/src/main/java/com/condos/auth/api/AuthController.java  @jolvera70

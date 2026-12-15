@@ -139,9 +139,11 @@ public class TaskController {
     }
 
     @GetMapping("/tasks") // <-- NUEVO
+    // S1-12 / R5: SUPERADMIN global (su rol vive en la org 000…, no en #orgId).
     @PreAuthorize("""
+    @jwtAuth.isSuperadmin(authentication) or
     @jwtAuth.hasRoleInOrg(authentication, #orgId,
-      {'OPERATIVO','SUPERVISOR','ADMINISTRADOR','SUPERADMIN','CONDOMINO'})
+      {'OPERATIVO','SUPERVISOR','ADMINISTRADOR','CONDOMINO'})
 """)
     public Page<TaskResponse> listByAssignee(
             @RequestParam String orgId,

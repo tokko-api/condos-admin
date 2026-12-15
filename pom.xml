@@ -59,6 +59,16 @@
                     <artifactId>spring-boot-maven-plugin</artifactId>
                     <version>${spring-boot.version}</version>
                 </plugin>
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-surefire-plugin</artifactId>
+                    <!-- Versión explícita: sin spring-boot-starter-parent, Maven antiguo usaría surefire 2.x (no corre JUnit 5) -->
+                    <version>3.2.5</version>
+                    <configuration>
+                        <!-- S1-07: tests deterministas respecto a la zona horaria -->
+                        <argLine>-Duser.timezone=UTC</argLine>
+                    </configuration>
+                </plugin>
             </plugins>
         </pluginManagement>
     </build>

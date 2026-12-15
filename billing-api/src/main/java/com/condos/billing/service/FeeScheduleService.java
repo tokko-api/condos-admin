@@ -18,5 +18,5 @@ public interface FeeScheduleService {
     FeeSchedule update(String id, String name, BigDecimal amount, String currency, FeeFrequency frequency,
                         Integer dueDayOfPeriod, Boolean active);
 
-    Page<FeeSchedule> list(String boardId, int page, int size, String sortBy, Sort.Direction dir);
+    Page<FeeSchedule> list(String orgId, String boardId, int page, int size, String sortBy, Sort.Direction dir);
 }

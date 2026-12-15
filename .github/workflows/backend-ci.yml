@@ -1,0 +1,189 @@
+# CI de backend (S1-08 / DEV-01). Origen: team/devops-proposals/backend-ci.yml
+# Repo: tokko-api/condos-admin (Maven multi-módulo, Java 17, Spring Boot 3.3.x)
+#
+# Jobs obligatorios (branch protection en main): "Maven verify" y "Gitleaks" (binario, solo commits nuevos).
+# Todas las actions van fijadas por SHA completo (S1-11 / S1-SEC-05); Dependabot las actualiza.
+# Imagen + Trivy y la publicación en GHCR NO bloquean en este sprint
+# (el deploy por imagen es DEV-16).
+name: backend-ci
+
+on:
+  pull_request:
+  push:
+    branches: [main, develop]
+  workflow_dispatch:
+
+concurrency:
+  group: backend-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# Mínimo privilegio por defecto; cada job amplía solo lo que necesita.
+permissions:
+  contents: read
+
+env:
+  JAVA_VERSION: "17"
+  MAVEN_OPTS: "-Xmx2g"
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/condos
+
+jobs:
+  build-test:
+    name: Maven verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+          cache: maven
+
+      - name: Build + tests (todo el reactor)
+        run: mvn -B -ntp verify
+
+      - name: Publicar reportes de tests
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: surefire-reports
+          path: "**/target/surefire-reports/*"
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # S1-14: binario oficial de gitleaks (MIT), versión fijada y SHA256 verificado.
+  # Escanea solo los commits del PR / push (no el historial completo). Sin GITLEAKS_LICENSE.
+  secrets-scan:
+    name: Gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb" # gitleaks_8.30.1_linux_x64.tar.gz
+      # S1-16 / S1-SEC-13: config fija del lado del workflow (config/gitleaks.toml del tag v8.30.1,
+      # verificada por SHA256). Nunca se usan .gitleaks.toml / .gitleaksignore / gitleaks:allow del PR.
+      GITLEAKS_CONFIG_SHA256: "e163e53b9e7e8a8511e77271e2b323ed057759542a6d988258afe3a1fa329caf"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Instalar gitleaks (checksum verificado)
+        run: |
+          set -euo pipefail
+          tgz="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tgz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${tgz}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$RUNNER_TEMP/$tgz" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks/gitleaks.toml" \
+            "https://raw.githubusercontent.com/gitleaks/gitleaks/v${GITLEAKS_VERSION}/config/gitleaks.toml"
+          echo "${GITLEAKS_CONFIG_SHA256}  $RUNNER_TEMP/gitleaks/gitleaks.toml" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gitleaks/noignore"   # carpeta vacía: ignora .gitleaksignore del PR
+          echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+
+      - name: Escanear commits del PR / push
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            range="${PR_BASE}..${PR_HEAD}"
+          elif [ "$EVENT" = "push" ] && [ -n "${PUSH_BEFORE}" ] && [ "${PUSH_BEFORE}" != "0000000000000000000000000000000000000000" ]; then
+            range="${PUSH_BEFORE}..${SHA}"
+          else
+            range="-1 ${SHA}"   # rama nueva o ejecución manual: solo el último commit
+          fi
+          echo "Rango escaneado: ${range}"
+          unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
+          gitleaks git --no-banner --redact --exit-code 1 \
+            --config "$RUNNER_TEMP/gitleaks/gitleaks.toml" \
+            --gitleaks-ignore-path "$RUNNER_TEMP/gitleaks/noignore" \
+            --ignore-gitleaks-allow \
+            --log-opts="${range}" .
+
+  # No bloqueante: construye la imagen de cada servicio y la escanea con Trivy.
+  docker:
+    name: Imagen ${{ matrix.service }}
+    needs: build-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [auth-api, tenant-api, user-api, board-api, billing-api]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ${{ matrix.service }}/Dockerfile
+          load: true
+          push: false
+          tags: ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          provenance: false
+
+      - name: Trivy (CRITICAL/HIGH con fix disponible, solo reporta)
+        uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0 (los tags sin 'v' fueron secuestrados: GHSA-69fq-xp46-6x23)
+        with:
+          image-ref: ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+
+  # Publicación en GHCR: solo en push a main, único job con packages: write. No bloqueante.
+  publish:
+    name: Publicar ${{ matrix.service }} (GHCR)
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [build-test, secrets-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [auth-api, tenant-api, user-api, board-api, billing-api]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: ${{ matrix.service }}/Dockerfile
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
+            ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:main
+          # S1-SEC-05: sin cache-from; la caché gha la escriben jobs que corren en PR.
+          provenance: false
