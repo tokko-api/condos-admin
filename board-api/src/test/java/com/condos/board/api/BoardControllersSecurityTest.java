@@ -46,11 +46,13 @@ import static org.mockito.Mockito.*;
  * son mocks y pueden fallar después de la autorización; eso no importa aquí).
  */
 @SpringJUnitConfig(BoardControllersSecurityTest.Cfg.class)
+@org.springframework.test.context.TestPropertySource(properties = {"minio.presignMinutes=5", "minio.bucket=test"})
 class BoardControllersSecurityTest {
 
     @Configuration
     @EnableMethodSecurity
-    @Import({ReservationController.class, TaskController.class})
+    @Import({ReservationController.class, TaskController.class, BoardController.class, UnitController.class,
+            AmenityController.class, AnnouncementController.class, TaskCommentController.class, FilesController.class})
     static class Cfg {
         @Bean BoardRepository boardRepository() { return mock(BoardRepository.class); }
         @Bean TaskRepository taskRepository() { return mock(TaskRepository.class); }
@@ -61,6 +63,11 @@ class BoardControllersSecurityTest {
         @Bean ReservationService reservationService() { return mock(ReservationService.class); }
         @Bean TaskService taskService() { return mock(TaskService.class); }
         @Bean BoardService boardService() { return mock(BoardService.class); }
+        @Bean com.condos.board.service.UnitService unitService() { return mock(com.condos.board.service.UnitService.class); }
+        @Bean com.condos.board.service.AmenityService amenityService() { return mock(com.condos.board.service.AmenityService.class); }
+        @Bean com.condos.board.service.AnnouncementService announcementService() { return mock(com.condos.board.service.AnnouncementService.class); }
+        @Bean com.condos.board.service.AttachService attachService() { return mock(com.condos.board.service.AttachService.class); }
+        @Bean io.minio.MinioClient minioClient() { return mock(io.minio.MinioClient.class); }
 
         @Bean
         JwtAuth jwtAuth(BoardRepository b, TaskRepository t, UnitRepository u, AmenityRepository a,
@@ -73,6 +80,12 @@ class BoardControllersSecurityTest {
 
     @Autowired ReservationController reservations;
     @Autowired TaskController tasks;
+    @Autowired BoardController boards;
+    @Autowired UnitController units;
+    @Autowired AmenityController amenities;
+    @Autowired AnnouncementController announcements;
+    @Autowired TaskCommentController taskComments;
+    @Autowired FilesController files;
     @Autowired BoardRepository boardRepo;
     @Autowired UnitRepository unitRepo;
     @Autowired ReservationRepository reservationRepo;
@@ -168,5 +181,63 @@ class BoardControllersSecurityTest {
     void staffOfOtherOrgCannotListTasks() {
         var admin = login(auth("adm", "B", "ADMINISTRADOR"));
         assertDenied(() -> tasks.listByAssignee("A", null, null, null, false, null, 0, 100, "dueDate", null, admin));
+    }
+
+    // ---------- S1-13: matriz representativa, un endpoint por controller ----------
+
+    @Test
+    void boardGet_staffOwnOrgAllowed_otherOrgAndCondominoDenied() {
+        login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> boards.get("A1"));
+        assertDenied(() -> boards.get("B1"));
+        login(auth("res", "A", "CONDOMINO"));
+        assertDenied(() -> boards.get("A1"));
+    }
+
+    @Test
+    void unitList_staffAllowed_residentDenied() {
+        login(auth("op", "A", "OPERATIVO"));
+        assertAllowed(() -> units.list("A1", null, 0, 50, "identifier", null, false));
+        login(auth("res", "A", "CONDOMINO"));
+        assertDenied(() -> units.list("A1", null, 0, 50, "identifier", null, false));
+    }
+
+    @Test
+    void amenityList_residentOfBoardAllowed_otherBoardDenied() {
+        login(auth("res", "A", "CONDOMINO"));
+        assertAllowed(() -> amenities.list("A1", false));
+        assertDenied(() -> amenities.list("B1", false));
+    }
+
+    @Test
+    void announcementCreate_staffAllowed_condominoDenied() {
+        var sup = login(auth("sup", "A", "SUPERVISOR"));
+        assertAllowed(() -> announcements.create("A1", null, sup));
+        var res = login(auth("res", "A", "CONDOMINO"));
+        assertDenied(() -> announcements.create("A1", null, res));
+    }
+
+    @Test
+    void taskList_staffAllowed_otherOrgDenied() {
+        login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> tasks.list("A1", null, 0, 20, "createdAt", null, false));
+        assertDenied(() -> tasks.list("B1", null, 0, 20, "createdAt", null, false));
+    }
+
+    @Test
+    void taskCommentPresign_staffAllowed_otherOrgDenied() {
+        login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> taskComments.presign("A1", "t1", null));
+        login(auth("adm", "B", "ADMINISTRADOR"));
+        assertDenied(() -> taskComments.presign("A1", "t1", null));
+    }
+
+    @Test
+    void filesRequireAuthentication() {
+        SecurityContextHolder.getContext().setAuthentication(new org.springframework.security.authentication.AnonymousAuthenticationToken(
+                "k", "anon", List.of(new SimpleGrantedAuthority("ROLE_ANONYMOUS"))));
+        assertThatThrownBy(() -> files.download(new org.springframework.mock.web.MockHttpServletRequest(),
+                new org.springframework.mock.web.MockHttpServletResponse()))
+                .isInstanceOf(AccessDeniedException.class);
     }
 }

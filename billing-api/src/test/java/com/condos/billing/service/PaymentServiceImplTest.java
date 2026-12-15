@@ -256,4 +256,24 @@ class PaymentServiceImplTest {
             pool.shutdownNow();
         }
     }
+
+    // ---------- S1-13: el findAndModify DEBE condicionar por estado (si se quita, esto falla) ----------
+
+    @Test
+    void claimQueryRequiresPendingOrNullStatus() {
+        var p = pending("p1", "A", new BigDecimal("10.00"), List.of());
+        when(paymentRepo.findById("p1")).thenReturn(Optional.of(p));
+
+        service.reconcile("p1", true, "admin");
+
+        var captor = org.mockito.ArgumentCaptor.forClass(Query.class);
+        verify(mongo).findAndModify(captor.capture(), any(Update.class), any(FindAndModifyOptions.class), eq(Payment.class));
+        Document q = captor.getValue().getQueryObject();
+        assertThat(q.get("id")).isEqualTo("p1");
+        @SuppressWarnings("unchecked")
+        List<Document> or = (List<Document>) q.get("$or");
+        assertThat(or).isNotNull();
+        assertThat(or).extracting(d -> d.containsKey("reconciliationStatus") ? String.valueOf(d.get("reconciliationStatus")) : "<otro>")
+                .containsExactlyInAnyOrder("PENDING", "null");
+    }
 }

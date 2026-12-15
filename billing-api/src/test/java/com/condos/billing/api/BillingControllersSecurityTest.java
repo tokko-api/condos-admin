@@ -48,7 +48,8 @@ class BillingControllersSecurityTest {
     @Configuration
     @EnableMethodSecurity
     @Import({ChargeController.class, AccountStatementController.class, BillingStatsController.class,
-            PaymentController.class})
+            PaymentController.class, FeeScheduleController.class, ExpenseController.class,
+            PaymentReminderController.class})
     static class Cfg {
         @Bean BoardApiClient boardApiClient() { return mock(BoardApiClient.class); }
         @Bean ChargeService chargeService() { return mock(ChargeService.class); }
@@ -56,6 +57,9 @@ class BillingControllersSecurityTest {
         @Bean BillingStatsService billingStatsService() { return mock(BillingStatsService.class); }
         @Bean PaymentService paymentService() { return mock(PaymentService.class); }
         @Bean PaymentBulkImportService paymentBulkImportService() { return mock(PaymentBulkImportService.class); }
+        @Bean com.condos.billing.service.FeeScheduleService feeScheduleService() { return mock(com.condos.billing.service.FeeScheduleService.class); }
+        @Bean com.condos.billing.service.ExpenseService expenseService() { return mock(com.condos.billing.service.ExpenseService.class); }
+        @Bean com.condos.billing.service.PaymentReminderService paymentReminderService() { return mock(com.condos.billing.service.PaymentReminderService.class); }
 
         @Bean
         JwtAuth jwtAuth(BoardApiClient boardApi) {
@@ -71,12 +75,22 @@ class BillingControllersSecurityTest {
     @Autowired ChargeService chargeService;
     @Autowired AccountStatementService statementService;
     @Autowired BillingStatsService statsService;
+    @Autowired PaymentController paymentsCtl;
+    @Autowired FeeScheduleController schedulesCtl;
+    @Autowired ExpenseController expensesCtl;
+    @Autowired PaymentReminderController remindersCtl;
+    @Autowired PaymentService paymentService;
+    @Autowired PaymentBulkImportService bulkImport;
+    @Autowired com.condos.billing.service.FeeScheduleService scheduleService;
+    @Autowired com.condos.billing.service.ExpenseService expenseService;
+    @Autowired com.condos.billing.service.PaymentReminderService reminderService;
 
     private final MockHttpServletRequest http = new MockHttpServletRequest();
 
     @BeforeEach
     void setUp() {
-        reset(boardApi, chargeService, statementService, statsService);
+        reset(boardApi, chargeService, statementService, statsService, paymentService, bulkImport,
+                scheduleService, expenseService, reminderService);
         http.addHeader("Authorization", "Bearer " + TOKEN);
         when(boardApi.getBoard("A1", TOKEN)).thenReturn(new BoardRef("A1", "A"));
         when(boardApi.getBoard("B1", TOKEN)).thenReturn(new BoardRef("B1", "B"));
@@ -165,5 +179,89 @@ class BillingControllersSecurityTest {
         assertThatThrownBy(() -> charges.list("A", null, "A1", null, 0, 50, "dueDate", null))
                 .isInstanceOf(AccessDeniedException.class);
         verifyNoInteractions(chargeService);
+    }
+
+    // ---------- S1-13: FeeSchedule, Expense, Payment y PaymentReminder (SEC-09) ----------
+
+    static void assertAllowed(Runnable call) {
+        try {
+            call.run();
+        } catch (AccessDeniedException e) {
+            org.assertj.core.api.Assertions.fail("se esperaba acceso permitido", e);
+        } catch (RuntimeException ignored) {
+            // fallo posterior a la autorización (servicio mock): irrelevante aquí
+        }
+    }
+
+    private static com.condos.billing.api.dto.CreatePaymentRequest payment(String unitId) {
+        return new com.condos.billing.api.dto.CreatePaymentRequest(unitId, List.of("c1"),
+                new java.math.BigDecimal("10.00"), com.condos.billing.model.PaymentMethod.TRANSFER, null);
+    }
+
+    @Test
+    void feeSchedule_createAndList() {
+        var admin = loginAs(auth("u", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> schedulesCtl.create("A1", "A", null, admin));
+        assertAllowed(() -> schedulesCtl.list("A1", "A", 0, 50, "createdAt", null));
+        assertThatThrownBy(() -> schedulesCtl.create("B1", "A", null, admin)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> schedulesCtl.list("B1", "A", 0, 50, "createdAt", null)).isInstanceOf(AccessDeniedException.class);
+        // OPERATIVO no crea cuotas
+        var op = loginAs(auth("op", "A", "OPERATIVO"));
+        assertThatThrownBy(() -> schedulesCtl.create("A1", "A", null, op)).isInstanceOf(AccessDeniedException.class);
+        verify(scheduleService, never()).list(eq("B"), any(), anyInt(), anyInt(), any(), any());
+    }
+
+    @Test
+    void expense_createAndList() {
+        var op = loginAs(auth("op", "A", "OPERATIVO"));
+        assertAllowed(() -> expensesCtl.create("A1", "A", null, op));
+        assertAllowed(() -> expensesCtl.listByBoard("A1", "A", null, false, 0, 50, "expenseDate", null));
+        assertThatThrownBy(() -> expensesCtl.create("B1", "A", null, op)).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> expensesCtl.listByBoard("B1", "A", null, false, 0, 50, "expenseDate", null))
+                .isInstanceOf(AccessDeniedException.class);
+        var res = loginAs(auth("res", "A", "CONDOMINO"));
+        assertThatThrownBy(() -> expensesCtl.create("A1", "A", null, res)).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void payment_create() {
+        loginAs(auth("u", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> paymentsCtl.create("A1", "A", payment("A1-1")));
+        assertThatThrownBy(() -> paymentsCtl.create("B1", "A", payment("A1-1"))).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> paymentsCtl.create("A1", "A", payment("B1-1"))).isInstanceOf(AccessDeniedException.class);
+        verify(paymentService, times(1)).create(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void payment_listByUnitOrBoard() {
+        loginAs(auth("u", "A", "SUPERVISOR"));
+        assertAllowed(() -> paymentsCtl.list("A", "A1-1", null, null, 0, 50, "createdAt", null));
+        assertAllowed(() -> paymentsCtl.list("A", null, "A1", null, 0, 50, "createdAt", null));
+        assertThatThrownBy(() -> paymentsCtl.list("A", "B1-1", null, null, 0, 50, "createdAt", null))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> paymentsCtl.list("A", null, "B1", null, 0, 50, "createdAt", null))
+                .isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void payment_bulkImport() {
+        loginAs(auth("u", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> paymentsCtl.bulkImportPayments("A1", "A", new com.condos.billing.api.dto.BulkImportPaymentsRequest(List.of()), http));
+        assertThatThrownBy(() -> paymentsCtl.bulkImportPayments("B1", "A", new com.condos.billing.api.dto.BulkImportPaymentsRequest(List.of()), http))
+                .isInstanceOf(AccessDeniedException.class);
+        loginAs(auth("op", "A", "OPERATIVO"));
+        assertThatThrownBy(() -> paymentsCtl.bulkImportPayments("A1", "A", new com.condos.billing.api.dto.BulkImportPaymentsRequest(List.of()), http))
+                .isInstanceOf(AccessDeniedException.class);
+        verify(bulkImport, times(1)).importPayments(any(), any(), any(), any());
+    }
+
+    @Test
+    void paymentReminder() {
+        loginAs(auth("op", "A", "OPERATIVO"));
+        assertAllowed(() -> remindersCtl.send("A", "A1-1", http));
+        assertThatThrownBy(() -> remindersCtl.send("A", "B1-1", http)).isInstanceOf(AccessDeniedException.class);
+        loginAs(auth("res", "A", "CONDOMINO"));
+        assertThatThrownBy(() -> remindersCtl.send("A", "A1-1", http)).isInstanceOf(AccessDeniedException.class);
+        verify(reminderService, times(1)).sendReminder(any(), any());
     }
 }
