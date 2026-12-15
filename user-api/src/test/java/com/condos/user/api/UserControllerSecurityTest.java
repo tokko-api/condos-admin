@@ -177,11 +177,12 @@ class UserControllerSecurityTest {
 
     @Test
     void condominoCannotDeleteUsers() {
-        loginAs(auth("c", ORG_A, "CONDOMINO"));
+        var c = auth("c", ORG_A, "CONDOMINO");
+        loginAs(c);
         when(repo.findById("x")).thenReturn(Optional.of(user("x", ORG_A, UserRole.CONDOMINO)));
 
-        assertThatThrownBy(() -> controller.delete("x")).isInstanceOf(AccessDeniedException.class);
-        verify(service, never()).delete(anyString());
+        assertThatThrownBy(() -> controller.delete("x", c)).isInstanceOf(AccessDeniedException.class);
+        verify(service, never()).delete(any(), anyString());
     }
 
     // ---------- S1-03: GET /users y GET /users/{id} ----------

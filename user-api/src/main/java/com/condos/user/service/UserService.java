@@ -51,6 +51,15 @@ public class UserService {
         // 0) normalizar email
         final String email = req.email() == null ? null : req.email().trim().toLowerCase();
 
+        final boolean superadmin = jwtAuth.isSuperadmin(auth);
+
+        // S1-09 / S1-SEC-01: POST /users ya NO es un upsert sobre cuentas ajenas.
+        // Si el email ya tiene perfil, un no-SUPERADMIN recibe 409 (ni agrega a su
+        // org ni toca rol/estado). Se revisa ANTES de provisionar en auth-api.
+        if (!superadmin && email != null && repo.findByEmail(email).isPresent()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "user already exists");
+        }
+
         // 1) obtener accountId desde auth-api
         final String accountId;
         if (req.provisionAccount()) {
@@ -65,8 +74,12 @@ public class UserService {
                             "auth_account not found for email; set provisionAccount=true or create it first"));
         }
 
-        // 2) upsert del user_profile usando el MISMO id de auth_account
-        UserProfile profile = repo.findById(accountId)
+        // 2) user_profile con el MISMO id de auth_account
+        var found = repo.findById(accountId);
+        if (found.isPresent() && !superadmin) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "user already exists");
+        }
+        UserProfile profile = found
                 .orElseGet(() -> UserProfile.builder()
                         .id(accountId)                  // String
                         .email(email)
@@ -82,8 +95,9 @@ public class UserService {
                 .findFirst();
 
         if (existing.isPresent()) {
-            existing.get().setRole(req.role());               // enum UserRole
-            existing.get().setStatus(UserStatus.ACTIVE);      // enum
+            // S1-09: nunca se sobrescribe una asignación existente desde create;
+            // eso va por changeRole/changeStatus con sus controles (incluido SUPERADMIN).
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "user already assigned to org");
         } else {
             profile.getOrgAssignments().add(UserProfile.OrgAssignment.builder()
                     .orgId(orgObjectId)
@@ -199,14 +213,32 @@ public class UserService {
         return new UserSummary(up.id, up.fullName, up.email, orgs);
     }
 
-    public UserSummary update(String id, UpdateUserRequest req) {
+    /**
+     * S1-09 / S1-SEC-02: el email global solo lo cambia el propio usuario, quien
+     * pueda administrarlo en TODAS sus orgs, o SUPERADMIN. Un email ya usado por
+     * otro perfil → 409 (auth-api resuelve roles por email en el login).
+     */
+    public UserSummary update(Authentication auth, String id, UpdateUserRequest req) {
         var up = repo.findById(id).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
 
         if (req.fullName() != null && !req.fullName().isBlank()) {
             up.fullName = req.fullName().trim();
         }
         if (req.email() != null && !req.email().isBlank()) {
-            up.email = req.email().trim().toLowerCase(Locale.ROOT);
+            String newEmail = req.email().trim().toLowerCase(Locale.ROOT);
+            if (!newEmail.equals(up.email)) {
+                boolean allowed = jwtAuth.isSuperadmin(auth)
+                        || id.equals(auth == null ? null : auth.getName())
+                        || jwtAuth.canManageUserEverywhere(auth, id);
+                if (!allowed) {
+                    throw new org.springframework.security.access.AccessDeniedException("cannot change email");
+                }
+                var other = repo.findByEmail(newEmail);
+                if (other.isPresent() && !id.equals(other.get().id)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "email already in use");
+                }
+                up.email = newEmail;
+            }
         }
 
         repo.save(up);
@@ -313,13 +345,26 @@ public class UserService {
         }
     }
 
-    public void delete(String id) {
-        // Puedes hacer soft-delete marcando INACTIVE en todas sus orgs.
+    /**
+     * S1-09 / S1-SEC-03: soft-delete. SUPERADMIN archiva todas las membresías;
+     * cualquier otro solo las de las orgs donde puede gestionar al usuario.
+     */
+    public void delete(Authentication auth, String id) {
         var up = repo.findById(id).orElse(null);
-        if (up != null) {
-            up.orgAssignments.forEach(a -> a.status = UserStatus.ARCHIVED);
-            repo.save(up);
+        if (up == null) return;
+        boolean superadmin = jwtAuth.isSuperadmin(auth);
+        int archived = 0;
+        for (var a : up.orgAssignments) {
+            if (superadmin || (a.orgId != null && a.role != null
+                    && jwtAuth.canManageAssignment(auth, a.orgId.toHexString(), a.role.name()))) {
+                a.status = UserStatus.ARCHIVED;
+                archived++;
+            }
         }
+        if (archived == 0) {
+            throw new org.springframework.security.access.AccessDeniedException("cannot delete user");
+        }
+        repo.save(up);
     }
 
 

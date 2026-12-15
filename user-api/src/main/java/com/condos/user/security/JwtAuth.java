@@ -76,11 +76,39 @@ public class JwtAuth {
         if (auth == null || targetUserId == null) return false;
         UserProfile target = users.findById(targetUserId).orElse(null);
         if (target == null || target.getOrgAssignments() == null) return false;
+        // S1-09: nadie (salvo SUPERADMIN, evaluado aparte) gestiona a un SUPERADMIN.
+        if (hasSuperadminAssignment(target)) return false;
         for (UserProfile.OrgAssignment a : target.getOrgAssignments()) {
             if (a.getOrgId() == null || a.getRole() == null) continue;
             if (outranks(auth, a.getOrgId().toHexString(), a.getRole().name())) return true;
         }
         return false;
+    }
+
+    /**
+     * S1-09 / S1-SEC-02: ¿puede gestionar al objetivo en TODAS sus orgs? Se exige
+     * para cambiar datos globales (email). Falso si el objetivo es SUPERADMIN en
+     * alguna org o no tiene asignaciones.
+     */
+    public boolean canManageUserEverywhere(Authentication auth, String targetUserId) {
+        if (auth == null || targetUserId == null) return false;
+        UserProfile target = users.findById(targetUserId).orElse(null);
+        if (target == null || target.getOrgAssignments() == null || target.getOrgAssignments().isEmpty()) return false;
+        if (hasSuperadminAssignment(target)) return false;
+        for (UserProfile.OrgAssignment a : target.getOrgAssignments()) {
+            if (a.getOrgId() == null || a.getRole() == null) return false;
+            if (!outranks(auth, a.getOrgId().toHexString(), a.getRole().name())) return false;
+        }
+        return true;
+    }
+
+    /** S1-09: ¿puede gestionar una membresía concreta (orgId, rol actual)? */
+    public boolean canManageAssignment(Authentication auth, String orgId, String targetRole) {
+        return outranks(auth, orgId, targetRole);
+    }
+
+    private static boolean hasSuperadminAssignment(UserProfile p) {
+        return p.getOrgAssignments().stream().anyMatch(a -> a.getRole() == UserRole.SUPERADMIN);
     }
 
     /**
