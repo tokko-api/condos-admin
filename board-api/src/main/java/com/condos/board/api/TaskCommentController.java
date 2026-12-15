@@ -18,18 +18,7 @@ public class TaskCommentController {
 
     // ======== Presign / Complete (adjuntos) ========
 
-    @PostMapping("/attachments/presign")
-    @PreAuthorize("""
-      @jwtAuth.isSuperadmin(authentication) or
-      @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
-      @jwtAuth.isReporterOfTask(authentication, #taskId) or
-      @jwtAuth.isAssignedToTask(authentication, #taskId)
-    """)
-    public Mono<PresignResponse> presign(@PathVariable String boardId,
-                                         @PathVariable String taskId,
-                                         @RequestBody PresignRequest req) {
-        return service.presign(boardId, taskId, req);
-    }
+    // S2-04: se eliminó POST /attachments/presign; la subida es POST /condos/api/files (purpose=task-attachment).
 
     @PostMapping("/attachments/complete")
     @PreAuthorize("""

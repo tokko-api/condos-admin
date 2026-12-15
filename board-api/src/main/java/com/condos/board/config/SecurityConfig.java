@@ -41,10 +41,9 @@ public class SecurityConfig {
                         .requestMatchers("/health", "/actuator/health", "/actuator/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
 
-                        // --- FILES (binario via proxy) ---
+                        // --- FILES (S2-04: subida multipart con key del servidor; GET con autorización por key) ---
                         .requestMatchers(HttpMethod.GET,  "/condos/api/files/**").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/condos/api/files/**").authenticated()
-                        .requestMatchers(HttpMethod.PUT,  "/condos/api/files/**").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/condos/api/files").authenticated()
 
                         .requestMatchers(HttpMethod.GET, "/condos/api/board/reports/**").authenticated()
                         .requestMatchers(HttpMethod.GET, "/condos/api/board/reports").authenticated()
@@ -52,7 +51,6 @@ public class SecurityConfig {
 
                         // ⚠️ con boardId en la ruta
                         .requestMatchers(HttpMethod.POST,
-                                "/condos/api/board/*/tasks/*/attachments/presign",
                                 "/condos/api/board/*/tasks/*/attachments/complete"
                         ).authenticated()
 

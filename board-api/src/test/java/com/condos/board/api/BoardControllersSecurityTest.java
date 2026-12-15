@@ -46,7 +46,7 @@ import static org.mockito.Mockito.*;
  * son mocks y pueden fallar después de la autorización; eso no importa aquí).
  */
 @SpringJUnitConfig(BoardControllersSecurityTest.Cfg.class)
-@org.springframework.test.context.TestPropertySource(properties = {"minio.presignMinutes=5", "minio.bucket=test"})
+@org.springframework.test.context.TestPropertySource(properties = {"minio.bucket=test"})
 class BoardControllersSecurityTest {
 
     @Configuration
@@ -68,6 +68,7 @@ class BoardControllersSecurityTest {
         @Bean com.condos.board.service.AnnouncementService announcementService() { return mock(com.condos.board.service.AnnouncementService.class); }
         @Bean com.condos.board.service.AttachService attachService() { return mock(com.condos.board.service.AttachService.class); }
         @Bean io.minio.MinioClient minioClient() { return mock(io.minio.MinioClient.class); }
+        @Bean com.condos.board.files.FileStorageService fileStorageService() { return mock(com.condos.board.files.FileStorageService.class); }
 
         @Bean
         JwtAuth jwtAuth(BoardRepository b, TaskRepository t, UnitRepository u, AmenityRepository a,
@@ -225,11 +226,12 @@ class BoardControllersSecurityTest {
     }
 
     @Test
-    void taskCommentPresign_staffAllowed_otherOrgDenied() {
-        login(auth("adm", "A", "ADMINISTRADOR"));
-        assertAllowed(() -> taskComments.presign("A1", "t1", null));
-        login(auth("adm", "B", "ADMINISTRADOR"));
-        assertDenied(() -> taskComments.presign("A1", "t1", null));
+    void taskCommentComplete_staffAllowed_otherOrgDenied() {
+        // S2-04: presign se eliminó; complete conserva la autorización por board
+        var adm = login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> taskComments.complete("A1", "t1", null, adm));
+        var other = login(auth("adm", "B", "ADMINISTRADOR"));
+        assertDenied(() -> taskComments.complete("A1", "t1", null, other));
     }
 
     @Test
@@ -237,7 +239,7 @@ class BoardControllersSecurityTest {
         SecurityContextHolder.getContext().setAuthentication(new org.springframework.security.authentication.AnonymousAuthenticationToken(
                 "k", "anon", List.of(new SimpleGrantedAuthority("ROLE_ANONYMOUS"))));
         assertThatThrownBy(() -> files.download(new org.springframework.mock.web.MockHttpServletRequest(),
-                new org.springframework.mock.web.MockHttpServletResponse()))
+                new org.springframework.mock.web.MockHttpServletResponse(), null))
                 .isInstanceOf(AccessDeniedException.class);
     }
 }

@@ -32,6 +32,8 @@ public class PaymentServiceImpl implements PaymentService {
     @Override
     public Payment create(String orgId, String boardId, String unitId, List<String> chargeIds,
                            BigDecimal amount, PaymentMethod method, String receiptFileId) {
+        // S2-04: el comprobante debe ser una key emitida por board-api para esta org y unidad
+        ReceiptKeys.requirePaymentReceipt(orgId, unitId, receiptFileId);
         // valida que los cargos existan y pertenezcan a la misma unidad
         for (String chargeId : chargeIds) {
             Charge c = charges.findById(chargeId)

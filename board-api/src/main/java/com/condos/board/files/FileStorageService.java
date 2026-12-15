@@ -1,0 +1,294 @@
+package com.condos.board.files;
+
+import com.condos.board.repository.BoardRepository;
+import com.condos.board.repository.UnitRepository;
+import com.condos.board.security.JwtAuth;
+import io.minio.GetObjectArgs;
+import io.minio.MinioClient;
+import io.minio.PutObjectArgs;
+import io.minio.StatObjectArgs;
+import io.minio.StatObjectResponse;
+import io.minio.errors.ErrorResponseException;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.stereotype.Service;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Pattern;
+
+/**
+ * S2-04 (SEC-04): almacenamiento de archivos aislado por organización. Todo pasa por el backend
+ * (sin presign). Cliente S3-compatible (MinIO en dev/CI, DigitalOcean Spaces en prod).
+ * <p>
+ * Autorización desde la KEY (nunca desde parámetros del GET):
+ * <pre>
+ * purpose           | subir                                   | leer
+ * payment-receipt   | staff (ADMIN/SUP/OP) o residente unidad | staff o residente de la unidad de la key
+ * expense-receipt   | ADMIN/SUP/OP                            | ADMIN/SUP/OP
+ * announcement,
+ * charge-act        | ADMIN/SUP                               | cualquier miembro de la org
+ * task-attachment   | cualquier miembro de la org             | cualquier miembro de la org
+ * key legada        | —                                       | solo SUPERADMIN
+ * </pre>
+ * SUPERADMIN (plataforma) puede leer y subir en cualquier org, igual que en el resto de board-api.
+ */
+@Slf4j
+@Service
+public class FileStorageService {
+
+    public static final long MAX_BYTES = 10L * 1024 * 1024; // 10 MiB
+
+    static final Set<String> STAFF = Set.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO");
+    static final Set<String> MANAGERS = Set.of("ADMINISTRADOR", "SUPERVISOR");
+    static final Set<String> MEMBERS = Set.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO", "CONDOMINO");
+
+    /** Keys legadas que solo SUPERADMIN puede leer: conservadora y sin traversal. */
+    private static final Pattern LEGACY = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]*(/[A-Za-z0-9][A-Za-z0-9._-]*)*$");
+
+    static final String META_ORIGINAL_NAME = "original-name";
+    static final String META_UPLOADED_BY = "uploaded-by";
+    static final String META_DETECTED_TYPE = "detected-type";
+    static final String META_ORG = "org";
+
+    public record UploadResult(String key, String fileName, String contentType, long size) {}
+
+    private final MinioClient storage;
+    private final JwtAuth jwtAuth;
+    private final UnitRepository units;
+    private final BoardRepository boards;
+    private final String bucket;
+
+    public FileStorageService(MinioClient storage, JwtAuth jwtAuth, UnitRepository units, BoardRepository boards,
+                              @Value("${minio.bucket}") String bucket) {
+        this.storage = storage;
+        this.jwtAuth = jwtAuth;
+        this.units = units;
+        this.boards = boards;
+        this.bucket = bucket;
+    }
+
+    // ===================== Subida =====================
+
+    public UploadResult upload(Authentication auth, String orgId, String purposeWire, String unitId, String boardId,
+                               MultipartFile file) {
+        if (!FileKey.isObjectId(orgId)) throw bad("orgId inválido");
+        FilePurpose purpose = FilePurpose.fromWire(purposeWire).orElseThrow(() -> bad("purpose inválido"));
+        if (purpose == FilePurpose.PAYMENT_RECEIPT && !FileKey.isObjectId(unitId)) throw bad("unitId inválido");
+        if (boardId != null && !boardId.isBlank() && !FileKey.isObjectId(boardId)) throw bad("boardId inválido");
+
+        // 1) autorización (el orgId del request es solo un selector; se valida contra el JWT)
+        if (!canUpload(auth, orgId, purpose, unitId, boardId)) throw new FileAccessDeniedException();
+
+        // 2) tamaño y tipo real (antes de escribir nada)
+        if (file == null || file.isEmpty()) throw bad("Archivo vacío");
+        if (file.getSize() > MAX_BYTES) throw tooLarge();
+        byte[] data;
+        try (InputStream in = file.getInputStream()) {
+            data = in.readNBytes((int) MAX_BYTES + 1);
+        } catch (IOException ex) {
+            log.error("Unhandled exception", ex);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Error al leer el archivo");
+        }
+        if (data.length > MAX_BYTES) throw tooLarge();
+        FileTypeSniffer.DetectedType type = FileTypeSniffer.detect(data)
+                .orElseThrow(() -> bad("Tipo de archivo no permitido (PDF, PNG, JPEG, WEBP o DOCX)"));
+
+        // 3) key generada por el servidor + metadatos
+        FileKey key = FileKey.generate(orgId, purpose, unitId, type.ext());
+        String fileName = sanitizeFileName(file.getOriginalFilename(), type.ext());
+        Map<String, String> meta = new HashMap<>();
+        meta.put(META_ORIGINAL_NAME, URLEncoder.encode(fileName, StandardCharsets.UTF_8));
+        meta.put(META_UPLOADED_BY, auth != null ? String.valueOf(auth.getName()) : "unknown");
+        meta.put(META_DETECTED_TYPE, type.mime());
+        meta.put(META_ORG, orgId);
+        try {
+            storage.putObject(PutObjectArgs.builder()
+                    .bucket(bucket).object(key.value())
+                    .contentType(type.mime())
+                    .userMetadata(meta)
+                    .stream(new ByteArrayInputStream(data), data.length, -1) // tamaño conocido
+                    .build());
+        } catch (Exception ex) {
+            log.error("Unhandled exception", ex);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "No se pudo guardar el archivo");
+        }
+        return new UploadResult(key.value(), fileName, type.mime(), data.length);
+    }
+
+    boolean canUpload(Authentication auth, String orgId, FilePurpose purpose, String unitId, String boardId) {
+        if (boardId != null && !boardId.isBlank()) {
+            var board = boards.findById(boardId).orElse(null);
+            if (board == null || !orgId.equals(board.orgId)) return false;
+        }
+        if (jwtAuth.isSuperadmin(auth)) {
+            return purpose != FilePurpose.PAYMENT_RECEIPT || unitBelongsToOrg(unitId, orgId);
+        }
+        return switch (purpose) {
+            case PAYMENT_RECEIPT -> unitBelongsToOrg(unitId, orgId)
+                    && (jwtAuth.hasRoleInOrg(auth, orgId, STAFF) || jwtAuth.isResidentOfUnit(auth, unitId));
+            case EXPENSE_RECEIPT -> jwtAuth.hasRoleInOrg(auth, orgId, STAFF);
+            case ANNOUNCEMENT, CHARGE_ACT -> jwtAuth.hasRoleInOrg(auth, orgId, MANAGERS);
+            case TASK_ATTACHMENT -> jwtAuth.hasRoleInOrg(auth, orgId, MEMBERS);
+        };
+    }
+
+    // ===================== Lectura =====================
+
+    /** Valida formato y permisos de una key; lanza 400 o el 403 uniforme. */
+    public void authorizeRead(Authentication auth, String rawKey) {
+        if (rawKey == null || rawKey.isEmpty() || rawKey.length() > FileKey.MAX_LENGTH) throw bad("Key inválida");
+        if (!rawKey.startsWith(FileKey.PREFIX)) {
+            // key legada: solo SUPERADMIN (en prod no hay legados, D3)
+            if (!LEGACY.matcher(rawKey).matches() || rawKey.contains("..")) throw bad("Key inválida");
+            if (!jwtAuth.isSuperadmin(auth)) throw new FileAccessDeniedException();
+            return;
+        }
+        FileKey key = FileKey.parse(rawKey).orElseThrow(() -> bad("Key inválida"));
+        if (!canRead(auth, key)) throw new FileAccessDeniedException();
+    }
+
+    boolean canRead(Authentication auth, FileKey key) {
+        if (jwtAuth.isSuperadmin(auth)) return true;
+        String org = key.orgId();
+        return switch (key.purpose()) {
+            case PAYMENT_RECEIPT -> unitBelongsToOrg(key.unitId(), org)
+                    && (jwtAuth.hasRoleInOrg(auth, org, STAFF) || jwtAuth.isResidentOfUnit(auth, key.unitId()));
+            case EXPENSE_RECEIPT -> jwtAuth.hasRoleInOrg(auth, org, STAFF);
+            case ANNOUNCEMENT, CHARGE_ACT, TASK_ATTACHMENT -> jwtAuth.hasRoleInOrg(auth, org, MEMBERS);
+        };
+    }
+
+    /** Descarga con cabeceras seguras. Objeto inexistente → el mismo 403 que una org ajena. */
+    public void download(Authentication auth, String rawKey, HttpServletResponse resp) {
+        authorizeRead(auth, rawKey);
+        StatObjectResponse stat;
+        try {
+            stat = storage.statObject(StatObjectArgs.builder().bucket(bucket).object(rawKey).build());
+        } catch (ErrorResponseException ex) {
+            String code = ex.errorResponse() != null ? ex.errorResponse().code() : "";
+            if ("NoSuchKey".equals(code) || "NoSuchObject".equals(code) || "NotFound".equals(code)) {
+                throw new FileAccessDeniedException();
+            }
+            log.error("Unhandled exception", ex);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "No se pudo leer el archivo");
+        } catch (Exception ex) {
+            log.error("Unhandled exception", ex);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "No se pudo leer el archivo");
+        }
+
+        Map<String, String> meta = lower(stat.userMetadata());
+        // Para keys orgs/: el org grabado por el servidor debe coincidir con el de la key.
+        if (rawKey.startsWith(FileKey.PREFIX) && meta.containsKey(META_ORG)
+                && !rawKey.startsWith(FileKey.PREFIX + meta.get(META_ORG) + "/")) {
+            throw new FileAccessDeniedException();
+        }
+        String contentType = detectedTypeOf(meta, rawKey);
+        String fileName = meta.containsKey(META_ORIGINAL_NAME)
+                ? sanitizeFileName(URLDecoder.decode(meta.get(META_ORIGINAL_NAME), StandardCharsets.UTF_8), null)
+                : sanitizeFileName(rawKey.substring(rawKey.lastIndexOf('/') + 1), null);
+
+        resp.setStatus(HttpServletResponse.SC_OK);
+        resp.setContentType(contentType);
+        if (stat.size() > 0) resp.setContentLengthLong(stat.size());
+        resp.setHeader("Content-Disposition", "attachment; filename*=UTF-8''"
+                + URLEncoder.encode(fileName, StandardCharsets.UTF_8).replace("+", "%20"));
+        resp.setHeader("X-Content-Type-Options", "nosniff");
+        resp.setHeader("Cache-Control", "private, no-store");
+        resp.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+
+        try (InputStream in = storage.getObject(GetObjectArgs.builder().bucket(bucket).object(rawKey).build())) {
+            in.transferTo(resp.getOutputStream());
+            resp.getOutputStream().flush();
+        } catch (Exception ex) {
+            log.error("Unhandled exception", ex);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "No se pudo leer el archivo");
+        }
+    }
+
+    /**
+     * S2-04: {@code complete} de adjuntos de tarea solo acepta keys emitidas por este servidor para
+     * {@code task-attachment} en la org del board. Devuelve los metadatos REALES del objeto.
+     */
+    public StoredObject requireTaskAttachment(String rawKey, String boardOrgId) {
+        FileKey key = FileKey.parse(rawKey).orElseThrow(() -> bad("Key inválida"));
+        if (key.purpose() != FilePurpose.TASK_ATTACHMENT || !key.orgId().equals(boardOrgId)) {
+            throw bad("La key no corresponde a un adjunto de esta organización");
+        }
+        try {
+            var stat = storage.statObject(StatObjectArgs.builder().bucket(bucket).object(rawKey).build());
+            Map<String, String> meta = lower(stat.userMetadata());
+            if (!boardOrgId.equals(meta.get(META_ORG))) throw bad("La key no corresponde a un adjunto de esta organización");
+            return new StoredObject(rawKey, detectedTypeOf(meta, rawKey), stat.size());
+        } catch (ResponseStatusException ex) {
+            throw ex;
+        } catch (ErrorResponseException ex) {
+            throw bad("El archivo no existe");
+        } catch (Exception ex) {
+            log.error("Unhandled exception", ex);
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "No se pudo leer el archivo");
+        }
+    }
+
+    public record StoredObject(String key, String contentType, long size) {}
+
+    // ===================== utilidades =====================
+
+    private boolean unitBelongsToOrg(String unitId, String orgId) {
+        if (!FileKey.isObjectId(unitId)) return false;
+        return units.findById(unitId).map(u -> orgId.equals(u.getOrgId())).orElse(false);
+    }
+
+    private static String detectedTypeOf(Map<String, String> meta, String key) {
+        String t = meta.get(META_DETECTED_TYPE);
+        if (t != null && Set.of(FileTypeSniffer.PDF.mime(), FileTypeSniffer.PNG.mime(), FileTypeSniffer.JPEG.mime(),
+                FileTypeSniffer.WEBP.mime(), FileTypeSniffer.DOCX.mime()).contains(t)) {
+            return t;
+        }
+        return "application/octet-stream"; // legados o sin metadato: nunca el content-type del cliente
+    }
+
+    private static Map<String, String> lower(Map<String, String> in) {
+        Map<String, String> out = new HashMap<>();
+        if (in != null) in.forEach((k, v) -> out.put(k.toLowerCase(java.util.Locale.ROOT), v));
+        return out;
+    }
+
+    /** Nombre original saneado (sin rutas ni caracteres de control, máx. 255) — solo metadato, nunca la key. */
+    static String sanitizeFileName(String original, String ext) {
+        String name = original == null ? "" : original;
+        int slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+        if (slash >= 0) name = name.substring(slash + 1);
+        StringBuilder sb = new StringBuilder();
+        name.codePoints().forEach(cp -> {
+            if (!Character.isISOControl(cp) && cp != '"' && cp != '/' && cp != '\\'
+                    && Character.getType(cp) != Character.FORMAT) {
+                sb.appendCodePoint(cp);
+            }
+        });
+        name = sb.toString().trim().replaceAll("^\\.+", "");
+        if (name.isBlank()) name = "archivo" + (ext != null ? "." + ext : "");
+        if (name.length() > 255) name = name.substring(0, 255);
+        return name;
+    }
+
+    private static ResponseStatusException bad(String msg) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, msg);
+    }
+
+    private static ResponseStatusException tooLarge() {
+        return new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "El archivo excede 10 MB");
+    }
+}
