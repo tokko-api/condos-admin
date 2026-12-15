@@ -16,12 +16,15 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * S2-03 (A2): base de los IT de billing con Mongo REAL en replica set ({@code mongo:7} de Testcontainers
  * ya es replica set de un nodo, igual que A1) y el contexto completo de Spring Boot.
  * <p>
+ * WebEnvironment.MOCK (S2-09 / QA-S2-B1): SecurityConfig necesita HttpSecurity, que solo existe en un
+ * contexto web; con NONE el contexto no levantaba y los 14 IT quedaban en ERROR.
+ * <p>
  * Sin Docker, o sin poder obtener la imagen (p. ej. sin acceso al registro), la clase queda SKIPPED.
  * En CI eso NO da verde: el paso "IT omitidos" de backend-ci falla si {@code skipped > 0} o si hay 0 IT.
  */
 @Tag("it")
 @Testcontainers(disabledWithoutDocker = true)
-@SpringBootTest(classes = BillingApiApplication.class, webEnvironment = SpringBootTest.WebEnvironment.NONE,
+@SpringBootTest(classes = BillingApiApplication.class, webEnvironment = SpringBootTest.WebEnvironment.MOCK,
         properties = {
                 "app.security.jwt.secret=it-secret-it-secret-it-secret-it-secret-1234",
                 "spring.profiles.active=it",

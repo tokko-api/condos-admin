@@ -261,4 +261,19 @@ class ReconciliationRetryTest {
         assertThat(paymentStore.get("p1").getReconciliationStatus()).isEqualTo(ReconciliationStatus.REJECTED);
         verify(chargeRepo, never()).save(any());
     }
+
+    /** S2-09 (mutación de QA): la llave paymentId se ejercita aunque el cargo todavía deba saldo. */
+    @Test
+    void existingAllocationForSamePaymentIsSkippedEvenIfChargeStillOwes() {
+        var c = charge("c1", "300.00", "2027-02-10T06:00:00Z");
+        c.getAllocations().add(ChargeAllocation.builder().paymentId("p1").amount(new BigDecimal("50.00")).appliedAt(Instant.EPOCH).build());
+        c.setPaidAmount(new BigDecimal("50.00"));
+        payment("p1", "50.00", "c1");
+
+        tx().reconcile("p1", true, "x");
+
+        assertThat(c.getAllocations()).hasSize(1);
+        assertThat(c.getPaidAmount()).isEqualByComparingTo("50.00");
+        verify(chargeRepo, never()).save(any());
+    }
 }

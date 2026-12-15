@@ -27,6 +27,9 @@
         <!-- S2-01: Lombok es solo de compilación (annotation processor). 1.18.42 soporta JDK 17-25.
              Se fija aquí porque con el BOM importado (sin starter-parent) no se puede sobrescribir lombok.version. -->
         <lombok.version>1.18.42</lombok.version>
+        <!-- S2-09 (QA-S2-B4): Testcontainers >= 1.21 negocia la API de Docker (Docker 29 rechaza la 1.32
+             que usa la 1.19.8 del BOM de Boot 3.3). Solo scope test. -->
+        <testcontainers.version>1.21.4</testcontainers.version>
         <!-- importante para @PathVariable sin nombre -->
         <maven.compiler.parameters>true</maven.compiler.parameters>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -34,6 +37,14 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- S2-09: va ANTES del BOM de Spring Boot para que gane su versión (primer import gana) -->
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>${testcontainers.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>
