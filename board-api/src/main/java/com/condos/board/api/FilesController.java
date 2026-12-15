@@ -33,7 +33,7 @@ public class FilesController {
 
     /** GET (descarga/visualización) */
     @GetMapping("/**")
-    @PreAuthorize("@jwtAuth.isAuthenticated(authentication)")
+    @PreAuthorize("isAuthenticated()")
     public void download(HttpServletRequest req, HttpServletResponse resp) throws Exception {
         String key = extractKey(req);
         // 1) Obtenemos metadata (content-type y tamaño)
@@ -74,7 +74,7 @@ public class FilesController {
 
     /** POST binario directo */
     @PostMapping("/**")
-    @PreAuthorize("@jwtAuth.isAuthenticated(authentication)")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<Void> uploadRawPOST(HttpServletRequest req,
                                               @RequestHeader("Content-Type") String contentType,
                                               @RequestBody InputStream body) throws Exception {
@@ -87,7 +87,7 @@ public class FilesController {
 
     /** PUT binario directo */
     @PutMapping("/**")
-    @PreAuthorize("@jwtAuth.isAuthenticated(authentication)")
+    @PreAuthorize("isAuthenticated()")
     public ResponseEntity<Void> uploadRawPUT(HttpServletRequest req,
                                              @RequestHeader("Content-Type") String contentType) {
         String key = extractKey(req);

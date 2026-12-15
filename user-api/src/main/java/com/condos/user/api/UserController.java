@@ -58,7 +58,7 @@ public class UserController {
     }
 
     @PutMapping("/users/{id}")
-    @PreAuthorize("@jwtAuth.canManage(authentication, #orgId, #targetRole)")
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManageUser(authentication, #id)")
     public UserSummary update(@PathVariable String id, @RequestBody UpdateUserRequest req) {
         return service.update(id, req);
     }
@@ -79,7 +79,7 @@ public class UserController {
 
 
     @PatchMapping(value = "/users/{id}/orgs/{orgId}/status")
-    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManage(authentication, #orgId)")
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManageInOrg(authentication, #id, #orgId)")
     public UserSummary changeStatus(@PathVariable String id,
                                     @PathVariable String orgId,
                                     @RequestBody ChangeStatusRequest req,
@@ -88,7 +88,7 @@ public class UserController {
     }
 
     @DeleteMapping("/users/{id}")
-    @PreAuthorize("@jwtAuth.canManage(authentication, #orgId, #targetRole)")
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManageUser(authentication, #id)")
     public  ResponseEntity<Void> delete(@PathVariable String id) {
         service.delete(id);
         return ResponseEntity.noContent().build();

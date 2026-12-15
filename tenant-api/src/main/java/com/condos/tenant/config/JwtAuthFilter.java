@@ -7,14 +7,25 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
+/**
+ * Lee el formato NUEVO de JWT emitido por auth-api:
+ * claims { email, orgs: [{orgId, role}], ver }.
+ * Deja en auth.getDetails() un Map con clave "orgs" (lista de {orgId, role}),
+ * que es lo que espera {@link com.condos.tenant.security.JwtAuth}.
+ * Mismo patrón que board-api/config/JwtAuthFilter (S1-01).
+ */
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
 
@@ -31,21 +42,38 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         var header = req.getHeader("Authorization");
         if (header != null && header.startsWith("Bearer ")) {
             try {
-                var jws   = jwt.parse(header.substring(7));
-                var user  = jws.getBody().getSubject();
-                var orgId = jwt.extractOrgId(jws);
-                var roles = jwt.extractRoles(jws);
+                var jws = jwt.parse(header.substring(7));
+                var userId = jws.getBody().getSubject();
 
-                List<SimpleGrantedAuthority> auths = roles.stream()
-                        .map(r -> r.equals("SUPERADMIN") ? r : r + "@" + orgId)
-                        .map(SimpleGrantedAuthority::new)
-                        .toList();
+                List<JwtService.OrgRole> orgRoles = jwt.extractOrgRoles(jws);
 
-                var auth = new UsernamePasswordAuthenticationToken(user, null, auths);
-                auth.setDetails(orgId);
+                List<Map<String, Object>> orgsForDetails = new ArrayList<>();
+                List<String> rolesRoot = new ArrayList<>();
+                List<GrantedAuthority> auths = new ArrayList<>();
+                auths.add(new SimpleGrantedAuthority("ROLE_USER"));
+
+                for (var o : orgRoles) {
+                    Map<String, Object> m = new HashMap<>();
+                    m.put("orgId", o.orgId());
+                    m.put("role", o.role());
+                    orgsForDetails.add(m);
+                    rolesRoot.add(o.role());
+
+                    auths.add(new SimpleGrantedAuthority(
+                            "SUPERADMIN".equals(o.role()) ? o.role() : o.role() + "@" + o.orgId()));
+                    if ("SUPERADMIN".equals(o.role())) {
+                        auths.add(new SimpleGrantedAuthority("ROLE_SUPERADMIN"));
+                    }
+                }
+
+                var auth = new UsernamePasswordAuthenticationToken(userId, null, auths);
+                Map<String, Object> details = new HashMap<>();
+                details.put("orgs", orgsForDetails);
+                details.put("roles", rolesRoot);
+                auth.setDetails(details);
                 SecurityContextHolder.getContext().setAuthentication(auth);
             } catch (JwtException ignored) {
-                // token inválido: lo ignoramos y dejamos que el chain siga (caerá en 401 si endpoint requiere auth)
+                // token inválido: lo ignoramos y dejamos que el chain siga (caerá en 401 si el endpoint requiere auth)
             }
         }
 

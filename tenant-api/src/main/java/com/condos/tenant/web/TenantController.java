@@ -1,6 +1,7 @@
 package com.condos.tenant.web;
 
 import com.condos.tenant.model.TenantStatus;
+import com.condos.tenant.security.JwtAuth;
 import com.condos.tenant.service.TenantService;
 import com.condos.tenant.web.dto.CreateTenantRequest;
 import com.condos.tenant.web.dto.TenantResponse;
@@ -12,6 +13,7 @@ import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.access.prepost.PostAuthorize;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
@@ -26,9 +28,11 @@ import static org.springframework.http.HttpStatus.BAD_REQUEST;
 public class TenantController {
 
     private final TenantService service;
+    private final JwtAuth jwtAuth;
 
-    public TenantController(TenantService service) {
+    public TenantController(TenantService service, JwtAuth jwtAuth) {
         this.service = service;
+        this.jwtAuth = jwtAuth;
     }
 
     // ======== CREATE ========
@@ -41,26 +45,38 @@ public class TenantController {
 
     // ======== READ ========
     @GetMapping("/{id}")
-    @PreAuthorize("hasAnyAuthority('SUPERADMIN','ADMIN@' + authentication.details)")
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.isMemberOf(authentication, #id)")
     public TenantResponse getById(@PathVariable("id") String id) {
         // delega en el servicio y mapea a DTO
         return TenantMapper.toDto(service.getById(id));
     }
 
     @GetMapping("/lookup")
-    @PreAuthorize("""
-  @jwtAuth.isSuperadmin(authentication) or
-  @jwtAuth.hasRoleInAnyOrg(authentication, #ids, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
-""")
-    public List<TenantResponse> getByIds(@RequestParam("ids") List<String> ids) {
-        return service.getByIds(ids)
+    @PreAuthorize("isAuthenticated()")
+    public List<TenantResponse> getByIds(@RequestParam("ids") List<String> ids, Authentication auth) {
+        // S1-01: un no-superadmin solo puede resolver las orgs que vienen en su token
+        // (cualquier rol, incluido CONDOMINO). Los ids ajenos se descartan en silencio.
+        // Soporta "?ids=a,b,c" y "?ids=a&ids=b" (igual que TenantService.getByIds).
+        if (jwtAuth.isSuperadmin(auth)) {
+            return service.getByIds(ids).stream().map(TenantMapper::toDto).toList();
+        }
+        Set<String> mine = jwtAuth.orgIds(auth);
+        List<String> allowed = ids.stream()
+                .flatMap(s -> Arrays.stream(s.split(",")))
+                .map(String::trim)
+                .filter(mine::contains)
+                .toList();
+        if (allowed.isEmpty()) return List.of();
+        return service.getByIds(allowed)
                 .stream()
                 .map(TenantMapper::toDto)
                 .toList();
     }
 
     @GetMapping("/slug/{slug}")
-    @PreAuthorize("hasAnyAuthority('SUPERADMIN','ADMIN@' + authentication.details)")
+    @PreAuthorize("isAuthenticated()")
+    // S1-01: se resuelve el tenant y se compara su id con las orgs del token.
+    @PostAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.isMemberOf(authentication, returnObject.id())")
     public TenantResponse getBySlug(@PathVariable String slug) {
         return TenantMapper.toDto(service.getBySlugActive(slug));
     }
