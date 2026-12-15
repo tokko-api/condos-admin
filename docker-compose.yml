@@ -137,6 +137,8 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
+      # S2-02b (SEC-24): orígenes CORS explícitos (sin localhost en prod)
+      APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
       # S2-02 / A5: secreto del par auth-api <-> user-api (>= 24 bytes, sin default).
       INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET is required}
       USER_API_INTERNAL_URL: http://user-api:8080
@@ -166,6 +168,8 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
+      # S2-02b (SEC-24): orígenes CORS explícitos (sin localhost en prod)
+      APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
     networks:
       - default
     healthcheck:
@@ -192,6 +196,8 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
+      # S2-02b (SEC-24): orígenes CORS explícitos (sin localhost en prod)
+      APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
       INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET is required}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
       # S2-02: bootstrap del superadmin (opcional; vacías = no hace nada). Borrarlas tras el primer login.
@@ -225,6 +231,8 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
+      # S2-02b (SEC-24): orígenes CORS explícitos (sin localhost en prod)
+      APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
       # S2-02 / SEC-17: usuario de servicio (no el root), creado por minio-init.
       MINIO_SERVICE_ACCESS_KEY: ${MINIO_SERVICE_ACCESS_KEY:?MINIO_SERVICE_ACCESS_KEY is required}
       MINIO_SERVICE_SECRET_KEY: ${MINIO_SERVICE_SECRET_KEY:?MINIO_SERVICE_SECRET_KEY is required}
@@ -253,6 +261,8 @@ services:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
+      # S2-02b (SEC-24): orígenes CORS explícitos (sin localhost en prod)
+      APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
       BOARD_API_URL: http://board-api:8080/condos/api/board
       USER_API_URL: http://user-api:8080/condos/api/user
       MAILGUN_API_KEY: ${MAILGUN_API_KEY:-}
