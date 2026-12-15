@@ -9,6 +9,7 @@ import com.condos.user.security.JwtAuth;
 import org.bson.types.ObjectId;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -35,7 +36,7 @@ class UserServiceChangeRoleTest {
     void setUp() {
         repo = mock(UserProfileRepository.class);
         authApi = mock(AuthApiClient.class);
-        service = new UserService(repo, authApi, new JwtAuth(repo));
+        service = new UserService(repo, authApi, new JwtAuth(repo), mock(MongoTemplate.class));
     }
 
     private static UserProfile userIn(String orgId, UserRole role) {

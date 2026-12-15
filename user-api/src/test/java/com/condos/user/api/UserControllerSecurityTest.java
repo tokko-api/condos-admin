@@ -183,4 +183,66 @@ class UserControllerSecurityTest {
         assertThatThrownBy(() -> controller.delete("x")).isInstanceOf(AccessDeniedException.class);
         verify(service, never()).delete(anyString());
     }
+
+    // ---------- S1-03: GET /users y GET /users/{id} ----------
+
+    @Test
+    void condominoCannotListUsersOfItsOrg() {
+        loginAs(auth("c", ORG_A, "CONDOMINO"));
+        assertThatThrownBy(() -> controller.list(ORG_A, null, null, null, auth("c", ORG_A, "CONDOMINO")))
+                .isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void operativoListsOwnOrgRestrictedToThatOrg() {
+        var op = auth("op", ORG_A, "OPERATIVO");
+        loginAs(op);
+        controller.list(ORG_A, null, null, null, op);
+        verify(service).list(ORG_A, null, null, null, true);
+    }
+
+    @Test
+    void adminOfACannotListOrgB() {
+        var admin = auth("me", ORG_A, "ADMINISTRADOR");
+        loginAs(admin);
+        assertThatThrownBy(() -> controller.list(ORG_B, null, null, null, admin))
+                .isInstanceOf(AccessDeniedException.class);
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void listWithoutOrgIdIs400ForNonSuperadmin() {
+        var admin = auth("me", ORG_A, "ADMINISTRADOR");
+        loginAs(admin);
+        assertThatThrownBy(() -> controller.list(null, null, null, null, admin))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(e -> assertThat(status(e)).isEqualTo(HttpStatus.BAD_REQUEST.value()));
+        verifyNoInteractions(service);
+    }
+
+    @Test
+    void superadminCanListEverythingWithoutOrgId() {
+        var root = auth("root", ROOT, "SUPERADMIN");
+        loginAs(root);
+        controller.list(null, null, null, null, root);
+        verify(service).list(null, null, null, null, false);
+    }
+
+    @Test
+    void adminOfACannotGetUserOfB() {
+        loginAs(auth("me", ORG_A, "ADMINISTRADOR"));
+        when(repo.findById("x")).thenReturn(Optional.of(user("x", ORG_B, UserRole.CONDOMINO)));
+        assertThatThrownBy(() -> controller.get("x")).isInstanceOf(AccessDeniedException.class);
+    }
+
+    @Test
+    void userCanGetSelfAndAdminCanGetOwnOrgUser() {
+        loginAs(auth("x", ORG_A, "CONDOMINO"));
+        controller.get("x");
+        loginAs(auth("me", ORG_A, "ADMINISTRADOR"));
+        when(repo.findById("y")).thenReturn(Optional.of(user("y", ORG_A, UserRole.CONDOMINO)));
+        controller.get("y");
+        verify(service, times(2)).get(anyString());
+    }
 }

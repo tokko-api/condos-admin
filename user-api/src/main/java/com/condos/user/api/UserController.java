@@ -23,6 +23,7 @@ import static com.condos.user.api.Dtos.*;
 public class UserController {
 
     private final UserService service;
+    private final JwtAuth jwtAuth;
 
     @PostMapping("/users")
     @PreAuthorize("""
@@ -47,16 +48,26 @@ public class UserController {
     }
 
     @GetMapping("/users")
-    @PreAuthorize("hasRole('ROLE_USER')") // token válido
+    // S1-03 / SEC-03: staff (ADMIN/SUPERVISOR/OPERATIVO) de ESA org, o SUPERADMIN.
+    // Si orgId falta, el método responde 400 a quien no sea SUPERADMIN.
+    @PreAuthorize("""
+    @jwtAuth.isSuperadmin(authentication) or #orgId == null or
+    @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+""")
     public List<UserSummary> list(@RequestParam(required = false) String orgId,
                                   @RequestParam(required = false) String role,
                                   @RequestParam(required = false) String status,
-                                  @RequestParam(required = false) String q) {
-        return service.list(orgId, role, status, q);
+                                  @RequestParam(required = false) String q,
+                                  Authentication authentication) {
+        boolean superadmin = jwtAuth.isSuperadmin(authentication);
+        if (!superadmin && (orgId == null || orgId.isBlank())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "orgId is required");
+        }
+        return service.list(orgId, role, status, q, !superadmin);
     }
 
     @GetMapping("/users/{id}")
-    @PreAuthorize("hasRole('ROLE_USER')")
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canViewUser(authentication, #id)")
     public UserSummary get(@PathVariable String id) {
         return service.get(id);
     }

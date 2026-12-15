@@ -11,6 +11,8 @@ import java.util.*;
 @Component("jwtAuth")
 public class JwtAuth {
 
+    private static final Set<String> STAFF_ROLES = Set.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO");
+
     private final UserProfileRepository users;
 
     public JwtAuth(UserProfileRepository users) {
@@ -89,6 +91,25 @@ public class JwtAuth {
     public boolean canManageInOrg(Authentication auth, String targetUserId, String orgId) {
         String targetRole = targetRoleInOrg(targetUserId, orgId);
         return targetRole != null && outranks(auth, orgId, targetRole);
+    }
+
+    /**
+     * S1-03: ¿puede ver el perfil de targetUserId? Sí si es él mismo, o si tiene
+     * rol de staff (ADMINISTRADOR/SUPERVISOR/OPERATIVO) en alguna org donde el
+     * objetivo esté asignado. (SUPERADMIN se evalúa aparte en la SpEL.)
+     */
+    public boolean canViewUser(Authentication auth, String targetUserId) {
+        if (auth == null || targetUserId == null) return false;
+        if (targetUserId.equals(auth.getName())) return true;
+        UserProfile target = users.findById(targetUserId).orElse(null);
+        if (target == null || target.getOrgAssignments() == null) return false;
+        for (UserProfile.OrgAssignment a : target.getOrgAssignments()) {
+            if (a.getOrgId() != null
+                    && hasRoleInOrg(auth, a.getOrgId().toHexString(), STAFF_ROLES)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Rol actual del usuario objetivo en orgId (null si no está asignado o no existe). */

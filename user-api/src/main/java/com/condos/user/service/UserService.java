@@ -10,6 +10,9 @@ import com.condos.user.security.JwtAuth;
 import com.condos.user.util.ObjectIds;
 import com.condos.user.util.Passwords;
 import org.bson.types.ObjectId;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -29,11 +32,14 @@ public class UserService {
     private final UserProfileRepository repo;
     private final AuthApiClient authApiClient;
     private final JwtAuth jwtAuth;
+    private final MongoTemplate mongo;
 
-    public UserService(UserProfileRepository repo, AuthApiClient authApiClient, JwtAuth jwtAuth) {
+    public UserService(UserProfileRepository repo, AuthApiClient authApiClient, JwtAuth jwtAuth,
+                       MongoTemplate mongo) {
         this.repo = repo;
         this.authApiClient = authApiClient;
         this.jwtAuth = jwtAuth;
+        this.mongo = mongo;
     }
 
     public UserSummary create(Authentication auth, CreateUserRequest req) {
@@ -113,43 +119,86 @@ public class UserService {
         return toSummary(up);
     }
 
-    public List<UserSummary> list(String orgIdStr, String roleStr, String statusStr, String q) {
-        var all = (q != null && !q.isBlank())
-                ? repo.findByEmailContainingIgnoreCase(q)
-                : repo.findAll();
-
-        // preparar tipos reales
-        ObjectId tmpOrgId = null;
+    /**
+     * Listado de usuarios.
+     * S1-03 / SEC-03:
+     *  - Con orgId: el filtro por org se hace EN LA CONSULTA de Mongo
+     *    ($elemMatch sobre orgAssignments), y role/status se aplican dentro de
+     *    la asignación de ESA org. q filtra por email (igual que antes).
+     *  - onlyThatOrg=true (no-superadmin): la respuesta solo incluye la
+     *    asignación de la org consultada (no se filtran otras orgs del usuario).
+     *  - Sin orgId: solo lo permite el controller a SUPERADMIN (comportamiento previo).
+     */
+    public List<UserSummary> list(String orgIdStr, String roleStr, String statusStr, String q,
+                                  boolean onlyThatOrg) {
+        ObjectId orgId = null;
         if (orgIdStr != null && !orgIdStr.isBlank()) {
-            try { tmpOrgId = new ObjectId(orgIdStr); }
-            catch (IllegalArgumentException e) {
+            if (!ObjectId.isValid(orgIdStr)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid orgId");
             }
+            orgId = new ObjectId(orgIdStr);
         }
         // role= admite uno o varios roles separados por coma, ej.
         // "role=ADMINISTRADOR,SUPERVISOR,OPERATIVO" (para pickers de
         // asignación de tareas, que no deben ofrecer CONDOMINO).
-        java.util.Set<UserRole> tmpRoles = (roleStr == null || roleStr.isBlank())
-                ? null
-                : java.util.Arrays.stream(roleStr.split(","))
-                        .map(String::trim)
-                        .filter(s -> !s.isEmpty())
-                        .map(UserRole::valueOf)
-                        .collect(java.util.stream.Collectors.toSet());
-        UserStatus tmpStat = (statusStr == null || statusStr.isBlank()) ? null : UserStatus.valueOf(statusStr);
+        final Set<UserRole> roles;
+        final UserStatus status;
+        try {
+            roles = (roleStr == null || roleStr.isBlank())
+                    ? null
+                    : Arrays.stream(roleStr.split(","))
+                            .map(String::trim)
+                            .filter(x -> !x.isEmpty())
+                            .map(UserRole::valueOf)
+                            .collect(Collectors.toSet());
+            status = (statusStr == null || statusStr.isBlank()) ? null : UserStatus.valueOf(statusStr);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid role or status");
+        }
 
-        // copias finales para las lambdas
-        final ObjectId fOrgId = tmpOrgId;
-        final java.util.Set<UserRole> fRoles = tmpRoles;
-        final UserStatus fStatus = tmpStat;
+        if (orgId == null) {
+            // Solo SUPERADMIN llega aquí (lo garantiza UserController): comportamiento previo.
+            var all = (q != null && !q.isBlank())
+                    ? repo.findByEmailContainingIgnoreCase(q)
+                    : repo.findAll();
+            return all.stream()
+                    .filter(u -> roles == null || u.getOrgAssignments().stream().anyMatch(a -> roles.contains(a.getRole())))
+                    .filter(u -> status == null || u.getOrgAssignments().stream().anyMatch(a -> status.equals(a.getStatus())))
+                    .map(this::toSummary)
+                    .toList();
+        }
 
-        return all.stream()
-                .filter(u -> fOrgId == null  || u.getOrgAssignments().stream().anyMatch(a -> fOrgId.equals(a.getOrgId())))
-                .filter(u -> fRoles == null  || u.getOrgAssignments().stream().anyMatch(a -> fRoles.contains(a.getRole())))
-                .filter(u -> fStatus == null || u.getOrgAssignments().stream().anyMatch(a -> fStatus.equals(a.getStatus())))
-                .map(this::toSummary)
+        Criteria assignment = Criteria.where("orgId").is(orgId);
+        if (roles != null) {
+            assignment = assignment.and("role").in(roles.stream().map(Enum::name).toList());
+        }
+        if (status != null) {
+            assignment = assignment.and("status").is(status.name());
+        }
+        Criteria root = Criteria.where("orgAssignments").elemMatch(assignment);
+        if (q != null && !q.isBlank()) {
+            root = root.and("email").regex(java.util.regex.Pattern.quote(q.trim()), "i");
+        }
+
+        final ObjectId fOrgId = orgId;
+        return mongo.find(new Query(root), UserProfile.class).stream()
+                .map(u -> onlyThatOrg ? toSummaryForOrg(u, fOrgId) : toSummary(u))
                 .toList();
     }
+
+    /** Resumen con SOLO la asignación de orgId (no expone otras orgs del usuario). */
+    private UserSummary toSummaryForOrg(UserProfile up, ObjectId orgId) {
+        var orgs = up.orgAssignments.stream()
+                .filter(a -> orgId.equals(a.orgId))
+                .map(a -> new UserSummary.Org(
+                        a.orgId.toHexString(),
+                        a.role != null ? a.role.name() : null,
+                        a.status != null ? a.status.name() : null
+                ))
+                .toList();
+        return new UserSummary(up.id, up.fullName, up.email, orgs);
+    }
+
     public UserSummary update(String id, UpdateUserRequest req) {
         var up = repo.findById(id).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
 
