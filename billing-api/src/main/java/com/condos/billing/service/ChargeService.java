@@ -14,6 +14,13 @@ public interface ChargeService {
     /** Genera (si no existen ya) los cargos regulares del periodo para todas las unidades activas del board. */
     List<Charge> generateForPeriod(String orgId, String boardId, String period, String bearerToken);
 
+    /** S2-06: resultado de una generación: cargos creados y cuántos ya existían. */
+    record GenerationOutcome(List<Charge> created, int alreadyExisting) {}
+
+    /** S2-06: núcleo de generación con unidades ya resueltas (lo usan el botón manual y el job). */
+    GenerationOutcome generateCharges(String orgId, String boardId, String period,
+                                      List<com.condos.billing.model.FeeSchedule> schedules, List<String> unitIds);
+
     List<Charge> createExtraordinary(String orgId, CreateExtraordinaryChargeRequest req, String bearerToken);
 
     Optional<Charge> get(String id);

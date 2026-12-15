@@ -236,6 +236,8 @@ services:
       # S2-02 / SEC-17: usuario de servicio (no el root), creado por minio-init.
       MINIO_SERVICE_ACCESS_KEY: ${MINIO_SERVICE_ACCESS_KEY:?MINIO_SERVICE_ACCESS_KEY is required}
       MINIO_SERVICE_SECRET_KEY: ${MINIO_SERVICE_SECRET_KEY:?MINIO_SERVICE_SECRET_KEY is required}
+      # S2-06 / A5: secreto del par billing-api -> board-api (>= 24 bytes, sin default)
+      INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET is required}
     networks:
       - default
     healthcheck:
@@ -265,6 +267,9 @@ services:
       APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
       BOARD_API_URL: http://board-api:8080/condos/api/board
       USER_API_URL: http://user-api:8080/condos/api/user
+      # S2-06: endpoint interno de unidades (job de generación de cargos)
+      BOARD_API_INTERNAL_URL: http://board-api:8080
+      INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET is required}
       MAILGUN_API_KEY: ${MAILGUN_API_KEY:-}
       MAILGUN_DOMAIN: ${MAILGUN_DOMAIN:-}
       MAIL_FROM: ${MAIL_FROM:-noreply@lokaly.site}

@@ -22,7 +22,7 @@ import org.springframework.stereotype.Component;
  *       documento sin versión se insertaría como nuevo). Si se hace rollback a una versión que borre el
  *       campo, el siguiente arranque lo vuelve a poner.</li>
  *   <li>{@code allocations = []} donde falte en {@code charges}.</li>
- *   <li>Índices explícitos (auto-index-creation sigue apagado).</li>
+ *   <li>Índices explícitos (auto-index-creation sigue apagado), incluido el único parcial de S2-06.</li>
  * </ul>
  */
 @Component
@@ -56,6 +56,40 @@ public class StartupMigrations implements SmartInitializingSingleton {
             log.info("Migración S2-03: allocations=[] en {} cargos", alloc.getModifiedCount());
         }
         ensureIndexes();
+        ensureRegularChargeUniqueIndex();
+    }
+
+    static final String UQ_REGULAR = "uq_regular_unit_schedule_period";
+    static final String UQ_LEGACY = "uq_unit_schedule_period";
+
+    /**
+     * S2-06 / QA-B8: índice único anti-duplicado de cargos REGULARES (protege job y botón manual).
+     * Si existe el viejo ({@code sparse}, sin partialFilterExpression) se reemplaza. Si hay duplicados,
+     * la creación falla y el servicio no arranca: hay que correr la auditoría (en prod la base está vacía, D3).
+     */
+    void ensureRegularChargeUniqueIndex() {
+        var coll = mongo.getCollection("charges");
+        boolean hasNew = false;
+        for (Document ix : coll.listIndexes()) {
+            String name = ix.getString("name");
+            if (UQ_LEGACY.equals(name)) {
+                coll.dropIndex(UQ_LEGACY);
+                log.info("Migración S2-06: índice viejo {} (sparse) eliminado", UQ_LEGACY);
+            } else if (UQ_REGULAR.equals(name)) {
+                hasNew = true;
+            }
+        }
+        if (hasNew) return;
+        try {
+            coll.createIndex(
+                    new Document("unitId", 1).append("feeScheduleId", 1).append("period", 1),
+                    new com.mongodb.client.model.IndexOptions().name(UQ_REGULAR).unique(true)
+                            .partialFilterExpression(new Document("type", "REGULAR")));
+            log.info("Migración S2-06: índice {} creado (unique, partial type=REGULAR)", UQ_REGULAR);
+        } catch (com.mongodb.MongoException ex) {
+            throw new IllegalStateException("No se pudo crear " + UQ_REGULAR + " (¿cargos REGULAR duplicados?). "
+                    + "Corre la auditoría scripts/audit/arq09-audit antes de arrancar billing.", ex);
+        }
     }
 
     private void initVersion(String collection) {

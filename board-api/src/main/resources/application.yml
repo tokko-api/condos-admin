@@ -52,6 +52,11 @@ app:
       issuer: condos-auth
       expires-minutes: ${JWT_EXPIRES_MINUTES:240}
 
+# S2-06 / A5: secreto del par billing-api -> board-api, SIN default (>= 24 bytes o no arranca).
+internal:
+  board:
+    secret: ${INTERNAL_BOARD_SECRET}
+
 # Almacenamiento de objetos S3-compatible (S2-02 / S2-04): MinIO en dev/CI, DigitalOcean Spaces en prod.
 # board-api usa un USUARIO DE SERVICIO (política limitada al bucket), nunca el root; sin defaults de
 # credenciales: si faltan, no arranca. Al arrancar solo VERIFICA el bucket (no lo crea) y no hay presign.

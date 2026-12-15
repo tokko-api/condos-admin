@@ -11,4 +11,7 @@ public interface FeeScheduleRepository extends MongoRepository<FeeSchedule, Stri
     // S1-04: consultas con orgId como criterio
     Page<FeeSchedule> findByOrgIdAndBoardId(String orgId, String boardId, Pageable pageable);
     List<FeeSchedule> findByOrgIdAndBoardIdAndActiveTrue(String orgId, String boardId);
+
+    /** S2-06: todas las cuotas activas (el job agrupa por (orgId, boardId)). */
+    List<FeeSchedule> findByActiveTrue();
 }

@@ -3,8 +3,6 @@ package com.condos.billing.model;
 import lombok.*;
 import org.springframework.data.annotation.Id;
 import org.springframework.data.annotation.Version;
-import org.springframework.data.mongodb.core.index.CompoundIndex;
-import org.springframework.data.mongodb.core.index.CompoundIndexes;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
@@ -17,11 +15,9 @@ import java.util.List;
 @Getter @Setter
 @NoArgsConstructor @AllArgsConstructor @Builder
 @Document("charges")
-@CompoundIndexes({
-        // evita generar dos veces el mismo cargo regular para la misma unidad y periodo
-        @CompoundIndex(name = "uq_unit_schedule_period", def = "{ 'unitId': 1, 'feeScheduleId': 1, 'period': 1 }",
-                unique = true, sparse = true)
-})
+// S2-06 (A6 / QA-B8): el índice único anti-duplicado {unitId, feeScheduleId, period} con
+// partialFilterExpression {type: "REGULAR"} se crea EXPLÍCITAMENTE en StartupMigrations (una sola fuente
+// de verdad; auto-index-creation sigue apagado).
 public class Charge {
     @Id
     private String id;

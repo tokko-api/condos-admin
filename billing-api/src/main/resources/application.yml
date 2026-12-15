@@ -34,6 +34,13 @@ logging:
 board:
   api:
     base-url: ${BOARD_API_URL:http://board-api:8080/condos/api/board}
+    # S2-06 / A5: internos de board-api en la raíz /internal/** (red de Docker)
+    internal-url: ${BOARD_API_INTERNAL_URL:http://board-api:8080}
+
+# S2-06 / A5: secreto del par billing-api -> board-api, SIN default (>= 24 bytes o no arranca).
+internal:
+  board:
+    secret: ${INTERNAL_BOARD_SECRET}
 
 user:
   api:
@@ -51,6 +58,10 @@ app:
     overdue:
       # D1: diario a las 00:15 en la zona de negocio
       cron: ${APP_JOBS_OVERDUE_CRON:0 15 0 * * *}
+    generation:
+      # D1: día 1 a las 00:05 en la zona de negocio; recuperación diaria a las 00:20
+      cron: ${APP_JOBS_GENERATION_CRON:0 5 0 1 * *}
+      recovery-cron: ${APP_JOBS_GENERATION_RECOVERY_CRON:0 20 0 * * *}
   errors:
     verbose: ${ERRORS_VERBOSE:false}
   security:

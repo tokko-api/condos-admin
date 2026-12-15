@@ -24,7 +24,9 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 @SpringBootTest(classes = BillingApiApplication.class, webEnvironment = SpringBootTest.WebEnvironment.NONE,
         properties = {
                 "app.security.jwt.secret=it-secret-it-secret-it-secret-it-secret-1234",
-                "spring.profiles.active=it"
+                "spring.profiles.active=it",
+                "internal.board.secret=it-board-internal-secret-0123456789",
+                "board.api.internal-url=http://127.0.0.1:9"
         })
 public abstract class AbstractMongoIT {
 

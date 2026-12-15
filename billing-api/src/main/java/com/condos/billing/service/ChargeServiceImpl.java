@@ -43,29 +43,45 @@ public class ChargeServiceImpl implements ChargeService {
                     "No hay unidades activas en boardId=" + boardId + " (o board-api no las devolvió)");
         }
 
+        return generateCharges(orgId, boardId, period, active,
+                units.stream().map(BoardApiClient.UnitRef::id).toList()).created();
+    }
+
+    /**
+     * S2-06: núcleo de la generación, separado de la obtención de unidades (token del usuario en el botón
+     * manual; cliente interno en el job). Uno por unidad×cuota×periodo; si ya existe (consulta previa o
+     * {@link DuplicateKeyException} del índice parcial único) cuenta como "ya existía", no como error.
+     */
+    @Override
+    public GenerationOutcome generateCharges(String orgId, String boardId, String period,
+                                             List<FeeSchedule> schedulesToApply, List<String> unitIds) {
         List<Charge> created = new ArrayList<>();
+        int existing = 0;
         Instant now = calendar.now();
 
-        for (FeeSchedule schedule : active) {
-            for (var unit : units) {
+        for (FeeSchedule schedule : schedulesToApply) {
+            for (String unitId : unitIds) {
                 boolean exists = charges
-                        .findByUnitIdAndFeeScheduleIdAndPeriod(unit.id(), schedule.getId(), period)
+                        .findByUnitIdAndFeeScheduleIdAndPeriod(unitId, schedule.getId(), period)
                         .isPresent();
-                if (exists) continue;
+                if (exists) {
+                    existing++;
+                    continue;
+                }
 
                 Charge c = Charge.newCharge(
-                        orgId, boardId, unit.id(), schedule.getId(),
+                        orgId, boardId, unitId, schedule.getId(),
                         ChargeType.REGULAR, schedule.getName(), schedule.getAmount(), period,
                         calendar.dueDateFor(period, schedule.getDueDayOfPeriod()), null, now
                 );
                 try {
                     created.add(charges.save(c));
-                } catch (DuplicateKeyException ignored) {
-                    // se generó en una corrida concurrente / carrera; no es un error real
+                } catch (DuplicateKeyException dup) {
+                    existing++; // se generó en una corrida concurrente (job + botón): no es un error real
                 }
             }
         }
-        return created;
+        return new GenerationOutcome(created, existing);
     }
 
     @Override
