@@ -28,7 +28,9 @@ class ChargeServiceImplTest {
         chargeRepo = mock(ChargeRepository.class);
         scheduleRepo = mock(FeeScheduleRepository.class);
         boardApi = mock(BoardApiClient.class);
-        service = new ChargeServiceImpl(chargeRepo, scheduleRepo, boardApi);
+        service = new ChargeServiceImpl(chargeRepo, scheduleRepo, boardApi,
+                new com.condos.billing.time.BusinessCalendar(java.time.Clock.fixed(
+                        java.time.Instant.parse("2027-02-05T18:00:00Z"), java.time.ZoneId.of("America/Mexico_City"))));
     }
 
     @Test

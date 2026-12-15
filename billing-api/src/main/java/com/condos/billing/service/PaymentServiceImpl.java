@@ -27,6 +27,7 @@ public class PaymentServiceImpl implements PaymentService {
     private final PaymentRepository payments;
     private final ChargeRepository charges;
     private final ReconciliationTx tx;
+    private final com.condos.billing.time.BusinessCalendar calendar; // S2-05
     private final ConcurrencyRetry retry = new ConcurrencyRetry();
 
     @Override
@@ -43,7 +44,8 @@ public class PaymentServiceImpl implements PaymentService {
                         "El cargo " + chargeId + " no pertenece a la unidad " + unitId);
             }
         }
-        Payment p = Payment.newPayment(orgId, boardId, unitId, chargeIds, amount, method, receiptFileId);
+        Payment p = Payment.newPayment(orgId, boardId, unitId, chargeIds, amount, method, receiptFileId,
+                calendar.now());
         return payments.save(p);
     }
 

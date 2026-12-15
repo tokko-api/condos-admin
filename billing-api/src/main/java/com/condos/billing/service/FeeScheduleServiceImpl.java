@@ -20,6 +20,7 @@ import java.util.Optional;
 public class FeeScheduleServiceImpl implements FeeScheduleService {
 
     private final FeeScheduleRepository repo;
+    private final com.condos.billing.time.BusinessCalendar calendar; // S2-05
 
     @Override
     public FeeSchedule create(String orgId, String boardId, String name, BigDecimal amount, String currency,
@@ -29,7 +30,8 @@ public class FeeScheduleServiceImpl implements FeeScheduleService {
                 (currency == null || currency.isBlank()) ? "MXN" : currency,
                 frequency,
                 dueDayOfPeriod == null ? 5 : dueDayOfPeriod,
-                createdBy
+                createdBy,
+                calendar.now()
         );
         return repo.save(s);
     }
@@ -49,7 +51,7 @@ public class FeeScheduleServiceImpl implements FeeScheduleService {
         if (frequency != null) s.setFrequency(frequency);
         if (dueDayOfPeriod != null) s.setDueDayOfPeriod(dueDayOfPeriod);
         if (active != null) s.setActive(active);
-        s.setUpdatedAt(Instant.now());
+        s.setUpdatedAt(calendar.now());
         return repo.save(s);
     }
 

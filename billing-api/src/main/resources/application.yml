@@ -45,6 +45,12 @@ mailgun:
   mail-from: ${MAIL_FROM:noreply@lokaly.site}
 
 app:
+  # S2-05 (A3): zona de negocio para fechas (vencimientos, periodos, jobs)
+  business-zone: ${APP_BUSINESS_ZONE:America/Mexico_City}
+  jobs:
+    overdue:
+      # D1: diario a las 00:15 en la zona de negocio
+      cron: ${APP_JOBS_OVERDUE_CRON:0 15 0 * * *}
   errors:
     verbose: ${ERRORS_VERBOSE:false}
   security:

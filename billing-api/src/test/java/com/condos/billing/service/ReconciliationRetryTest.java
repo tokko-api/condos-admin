@@ -86,7 +86,7 @@ class ReconciliationRetryTest {
     }
 
     private Payment payment(String id, String amount, String... chargeIds) {
-        Payment p = Payment.newPayment("A", "B", "U", List.of(chargeIds), new BigDecimal(amount), PaymentMethod.TRANSFER, null);
+        Payment p = Payment.newPayment("A", "B", "U", List.of(chargeIds), new BigDecimal(amount), PaymentMethod.TRANSFER, null, Instant.EPOCH);
         p.setId(id);
         paymentStore.put(id, p);
         return p;
@@ -99,7 +99,7 @@ class ReconciliationRetryTest {
         payment("p1", "100.00");
         ReconciliationTx tx = mock(ReconciliationTx.class);
         when(tx.reconcile(any(), anyBoolean(), any())).thenThrow(new OptimisticLockingFailureException("v"));
-        var service = new PaymentServiceImpl(paymentRepo, chargeRepo, tx);
+        var service = new PaymentServiceImpl(paymentRepo, chargeRepo, tx, calendar);
 
         assertThatThrownBy(() -> service.reconcile("p1", true, "admin"))
                 .isInstanceOf(ResponseStatusException.class)
@@ -118,7 +118,7 @@ class ReconciliationRetryTest {
         when(tx.reconcile(any(), anyBoolean(), any()))
                 .thenThrow(new DuplicateKeyException("unit_credits"))
                 .thenReturn(paymentStore.get("p1"));
-        var service = new PaymentServiceImpl(paymentRepo, chargeRepo, tx);
+        var service = new PaymentServiceImpl(paymentRepo, chargeRepo, tx, calendar);
 
         assertThat(service.reconcile("p1", true, "admin")).isNotNull();
         verify(tx, times(2)).reconcile("p1", true, "admin");
@@ -129,7 +129,7 @@ class ReconciliationRetryTest {
         payment("p1", "100.00");
         ReconciliationTx tx = mock(ReconciliationTx.class);
         when(tx.reconcile(any(), anyBoolean(), any())).thenThrow(new IllegalStateException("boom"));
-        var service = new PaymentServiceImpl(paymentRepo, chargeRepo, tx);
+        var service = new PaymentServiceImpl(paymentRepo, chargeRepo, tx, calendar);
 
         assertThatThrownBy(() -> service.reconcile("p1", true, "admin")).isInstanceOf(IllegalStateException.class);
         verify(tx, times(1)).reconcile(any(), anyBoolean(), any());

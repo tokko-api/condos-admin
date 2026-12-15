@@ -58,7 +58,7 @@ class ReconciliationConcurrencyIT extends AbstractMongoIT {
 
     private Payment payment(String amount, List<String> chargeIds) {
         return paymentRepo.save(Payment.newPayment("org", "b1", "u1", chargeIds, new BigDecimal(amount),
-                PaymentMethod.TRANSFER, null));
+                PaymentMethod.TRANSFER, null, Instant.now()));
     }
 
     private List<String> runConcurrently(List<String> paymentIds) throws Exception {

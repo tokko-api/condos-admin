@@ -76,16 +76,7 @@ public class Charge {
         return allocations != null && allocations.stream().anyMatch(a -> paymentId.equals(a.getPaymentId()));
     }
 
-    /** @deprecated S2-05 lo reemplaza por la variante con {@code now} del BusinessCalendar. */
-    @Deprecated
-    public static Charge newCharge(String orgId, String boardId, String unitId, String feeScheduleId,
-                                    ChargeType type, String concept, BigDecimal amount, String period,
-                                    Instant dueDate, AssemblyRef assemblyRef) {
-        return newCharge(orgId, boardId, unitId, feeScheduleId, type, concept, amount, period, dueDate,
-                assemblyRef, Instant.now());
-    }
-
-    /** S2-03: el reloj lo da el llamador (BusinessCalendar); los modelos no leen la hora del sistema. */
+    /** S2-03/S2-05: el reloj lo da el llamador (BusinessCalendar); los modelos no leen la hora del sistema. */
     public static Charge newCharge(String orgId, String boardId, String unitId, String feeScheduleId,
                                     ChargeType type, String concept, BigDecimal amount, String period,
                                     Instant dueDate, AssemblyRef assemblyRef, Instant now) {

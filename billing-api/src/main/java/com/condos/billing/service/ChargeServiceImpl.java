@@ -4,6 +4,7 @@ import com.condos.billing.api.dto.CreateExtraordinaryChargeRequest;
 import com.condos.billing.model.*;
 import com.condos.billing.repository.ChargeRepository;
 import com.condos.billing.repository.FeeScheduleRepository;
+import com.condos.billing.time.BusinessCalendar;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.domain.Page;
@@ -14,8 +15,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
-import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -27,6 +26,7 @@ public class ChargeServiceImpl implements ChargeService {
     private final ChargeRepository charges;
     private final FeeScheduleRepository schedules;
     private final BoardApiClient boardApiClient;
+    private final BusinessCalendar calendar; // S2-05: fechas de negocio en CDMX
 
     @Override
     public List<Charge> generateForPeriod(String orgId, String boardId, String period, String bearerToken) {
@@ -44,7 +44,7 @@ public class ChargeServiceImpl implements ChargeService {
         }
 
         List<Charge> created = new ArrayList<>();
-        Instant dueDate = dueDateFor(period, active.get(0).getDueDayOfPeriod());
+        Instant now = calendar.now();
 
         for (FeeSchedule schedule : active) {
             for (var unit : units) {
@@ -56,7 +56,7 @@ public class ChargeServiceImpl implements ChargeService {
                 Charge c = Charge.newCharge(
                         orgId, boardId, unit.id(), schedule.getId(),
                         ChargeType.REGULAR, schedule.getName(), schedule.getAmount(), period,
-                        dueDateFor(period, schedule.getDueDayOfPeriod()), null
+                        calendar.dueDateFor(period, schedule.getDueDayOfPeriod()), null, now
                 );
                 try {
                     created.add(charges.save(c));
@@ -93,13 +93,15 @@ public class ChargeServiceImpl implements ChargeService {
                         .build()
                 : null;
 
-        Instant dueDate = req.dueDate() != null ? req.dueDate() : Instant.now().plusSeconds(15L * 24 * 3600);
+        // S2-05: por defecto vence a las 00:00 CDMX de hoy + 15 días
+        Instant dueDate = req.dueDate() != null ? req.dueDate() : calendar.startOfDay(calendar.today().plusDays(15));
+        Instant now = calendar.now();
 
         List<Charge> created = new ArrayList<>();
         for (String unitId : unitIds) {
             Charge c = Charge.newCharge(
                     orgId, req.boardId(), unitId, null,
-                    ChargeType.EXTRAORDINARY, req.concept(), req.amount(), null, dueDate, assemblyRef
+                    ChargeType.EXTRAORDINARY, req.concept(), req.amount(), null, dueDate, assemblyRef, now
             );
             created.add(charges.save(c));
         }
@@ -131,12 +133,4 @@ public class ChargeServiceImpl implements ChargeService {
         return (sortBy == null || sortBy.isBlank()) ? "dueDate" : sortBy;
     }
 
-    private Instant dueDateFor(String period, int dueDayOfPeriod) {
-        // period = "yyyy-MM"
-        var ym = period.split("-");
-        int year = Integer.parseInt(ym[0]);
-        int month = Integer.parseInt(ym[1]);
-        int day = Math.min(dueDayOfPeriod, LocalDate.of(year, month, 1).lengthOfMonth());
-        return LocalDate.of(year, month, day).atStartOfDay(ZoneOffset.UTC).toInstant();
-    }
 }
