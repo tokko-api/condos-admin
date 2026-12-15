@@ -37,6 +37,11 @@ public class UserService {
     }
 
     public UserSummary create(Authentication auth, CreateUserRequest req) {
+        // S1-02: defensa en profundidad (el controller ya lo valida)
+        if (req.role() == null || req.role() == UserRole.SUPERADMIN) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid role");
+        }
+
         // 0) normalizar email
         final String email = req.email() == null ? null : req.email().trim().toLowerCase();
 
@@ -160,6 +165,17 @@ public class UserService {
     }
 
     public UserSummary changeRole(String id, String orgId, String role) {
+        // S1-02: validar el rol destino ANTES de tocar nada. SUPERADMIN no es asignable.
+        final UserRole newRole;
+        try {
+            newRole = UserRole.valueOf(role == null ? "" : role.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role");
+        }
+        if (newRole == UserRole.SUPERADMIN) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role");
+        }
+
         var up = repo.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not found"));
 
@@ -167,25 +183,17 @@ public class UserService {
         try {
             orgObjectId = new ObjectId(orgId);
         } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid orgId: " + orgId);
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid orgId");
         }
 
+        // S1-02: ya NO se crean asignaciones nuevas (antes orElseGet permitía
+        // "meterse" a cualquier org). Si no pertenece a la org → 404.
         var assignment = up.orgAssignments.stream()
                 .filter(x -> orgObjectId.equals(x.orgId))
                 .findFirst()
-                .orElseGet(() -> {
-                    var na = new UserProfile.OrgAssignment();
-                    na.orgId = orgObjectId;
-                    na.status = UserStatus.ACTIVE;
-                    up.orgAssignments.add(na);
-                    return na;
-                });
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not assigned to org"));
 
-        try {
-            assignment.role = UserRole.valueOf(role.trim().toUpperCase());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid role: " + role);
-        }
+        assignment.role = newRole;
 
         repo.save(up);
         return toSummary(up);

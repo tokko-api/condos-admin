@@ -1,6 +1,7 @@
 package com.condos.user.api;
 
 import com.condos.user.dto.CreateUserRequest;
+import com.condos.user.model.UserRole;
 import com.condos.user.security.JwtAuth;
 import com.condos.user.service.UserService;
 import lombok.RequiredArgsConstructor;
@@ -28,17 +29,20 @@ public class UserController {
     @jwtAuth.isSuperadmin(authentication) or
     (
       @jwtAuth.hasRoleInOrg(authentication, #req.orgId, {'ADMINISTRADOR'})
-      and (#req.role.name() == 'SUPERVISOR' or #req.role.name() == 'OPERATIVO' or #req.role.name() == 'CONDOMINO')
+      and (#req.role?.name() == 'SUPERVISOR' or #req.role?.name() == 'OPERATIVO' or #req.role?.name() == 'CONDOMINO')
     ) or
     (
       @jwtAuth.hasRoleInOrg(authentication, #req.orgId, {'SUPERVISOR'})
-      and #req.role.name() == 'CONDOMINO'
+      and #req.role?.name() == 'CONDOMINO'
     )
 """)
     public UserSummary create(org.springframework.security.core.Authentication authentication,
                               @RequestBody CreateUserRequest req) {
-        // Ya NO necesitas validar strings del rol: viene tipado como enum.
         // La lógica de quién puede crear a quién ya está en @PreAuthorize.
+        // S1-02: SUPERADMIN nunca se asigna por API (ni siquiera otro SUPERADMIN); solo por script (SEC-05).
+        if (req.role() == null || req.role() == UserRole.SUPERADMIN) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid role");
+        }
         return service.create(authentication, req);
     }
 
@@ -64,11 +68,11 @@ public class UserController {
     }
 
     @RequestMapping(value = "/users/{id}/orgs/{orgId}/role", method = {RequestMethod.PUT, RequestMethod.PATCH})
-    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManage(authentication, #orgId, #req.role())")
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canChangeRole(authentication, #id, #orgId, #req.role())")
     public UserSummary changeRole(@PathVariable String id, @PathVariable String orgId,
                                   @RequestBody ChangeRoleRequest req) {
-        // Validate allowed roles
-        if (!"SUPERADMIN".equals(req.role()) && !"ADMINISTRADOR".equals(req.role())
+        // Validate allowed roles. S1-02: SUPERADMIN ya no es asignable por API.
+        if (!"ADMINISTRADOR".equals(req.role())
                 && !"SUPERVISOR".equals(req.role()) && !"OPERATIVO".equals(req.role())
                 && !"CONDOMINO".equals(req.role())) {
             throw new ResponseStatusException(

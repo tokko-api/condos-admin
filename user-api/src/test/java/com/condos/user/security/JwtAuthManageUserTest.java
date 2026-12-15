@@ -18,10 +18,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /** S1-01: canManageUser / canManageInOrg (reemplazan #orgId/#targetRole inexistentes). */
-class JwtAuthManageUserTest {
+public class JwtAuthManageUserTest {
 
-    static final String ORG_A = "aaaaaaaaaaaaaaaaaaaaaaaa";
-    static final String ORG_B = "bbbbbbbbbbbbbbbbbbbbbbbb";
+    public static final String ORG_A = "aaaaaaaaaaaaaaaaaaaaaaaa";
+    public static final String ORG_B = "bbbbbbbbbbbbbbbbbbbbbbbb";
 
     private UserProfileRepository repo;
     private JwtAuth jwtAuth;
@@ -32,7 +32,7 @@ class JwtAuthManageUserTest {
         jwtAuth = new JwtAuth(repo);
     }
 
-    static UserProfile user(String id, String orgId, UserRole role) {
+    public static UserProfile user(String id, String orgId, UserRole role) {
         List<UserProfile.OrgAssignment> as = new ArrayList<>();
         as.add(UserProfile.OrgAssignment.builder()
                 .orgId(new ObjectId(orgId)).role(role).status(UserStatus.ACTIVE).build());

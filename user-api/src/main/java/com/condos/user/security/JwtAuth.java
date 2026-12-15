@@ -2,6 +2,7 @@ package com.condos.user.security;
 
 import com.condos.user.domain.UserProfile;
 import com.condos.user.domain.UserProfileRepository;
+import com.condos.user.model.UserRole;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 
@@ -9,14 +10,6 @@ import java.util.*;
 
 @Component("jwtAuth")
 public class JwtAuth {
-
-    private static final Map<String, Integer> RANK = Map.of(
-            "SUPERADMIN", 4,
-            "ADMINISTRADOR", 3,
-            "SUPERVISOR", 2,
-            "OPERATIVO", 1,
-            "CONDOMINO", 0
-    );
 
     private final UserProfileRepository users;
 
@@ -48,13 +41,28 @@ public class JwtAuth {
     }
 
     /**
-     * Verifica si el usuario autenticado puede gestionar (editar/borrar) a otro
-     * usuario con cierto rol dentro de un orgId.
+     * ¿Puede el solicitante asignar/gestionar el rol {@code targetRole} dentro de orgId?
+     * S1-02 / SEC-13:
+     *  - SUPERADMIN global: siempre.
+     *  - Si el solicitante NO es miembro de orgId (roleInOrg == null) → false.
+     *  - Nadie (salvo superadmin) puede asignar SUPERADMIN, y solo se asignan
+     *    roles que la matriz UserRole.canManage permite.
      */
     public boolean canManage(Authentication auth, String orgId, String targetRole) {
+        if (isSuperadmin(auth)) return true;
         String myRole = roleInOrg(auth, orgId);
-        if ("SUPERADMIN".equals(myRole)) return true; // siempre puede
-        return RANK.getOrDefault(myRole, 0) > RANK.getOrDefault(targetRole, 0);
+        if (myRole == null) return false;
+        return allows(myRole, targetRole);
+    }
+
+    /**
+     * S1-02: cambio de rol. Valida el rol ACTUAL del objetivo en orgId
+     * (debe ser de rango menor al mío) Y el rol destino (también menor al mío).
+     * Si el objetivo no pertenece a orgId → false (el servicio además da 404).
+     */
+    public boolean canChangeRole(Authentication auth, String targetUserId, String orgId, String newRole) {
+        if (isSuperadmin(auth)) return true;
+        return canManageInOrg(auth, targetUserId, orgId) && canManage(auth, orgId, newRole);
     }
 
     /**
@@ -97,36 +105,44 @@ public class JwtAuth {
         return null;
     }
 
-    /** true si el solicitante es miembro de orgId con rango estrictamente mayor a targetRole. */
+    /** true si el solicitante es miembro de orgId y la matriz de roles le permite gestionar targetRole. */
     private boolean outranks(Authentication auth, String orgId, String targetRole) {
-        Integer mine = rank(memberRole(auth, orgId));
-        Integer theirs = rank(targetRole);
-        return mine != null && theirs != null && mine > theirs;
+        return allows(roleInOrg(auth, orgId), targetRole);
     }
 
-    /** Rol del solicitante en orgId o null si no es miembro (no usa el default de roleInOrg). */
-    private String memberRole(Authentication auth, String orgId) {
+    /**
+     * Matriz de gestión null-safe (S1-02). Usa {@link UserRole#canManage}:
+     * ADMINISTRADOR → SUPERVISOR/OPERATIVO/CONDOMINO; SUPERVISOR → CONDOMINO;
+     * OPERATIVO/CONDOMINO → nadie. SUPERADMIN nunca es objetivo gestionable
+     * por un no-superadmin. Roles desconocidos o null → false (sin NPE de Map.of).
+     */
+    private static boolean allows(String actorRole, String targetRole) {
+        UserRole actor = parseRole(actorRole);
+        UserRole target = parseRole(targetRole);
+        if (actor == null || target == null) return false;
+        if (target == UserRole.SUPERADMIN && actor != UserRole.SUPERADMIN) return false;
+        return UserRole.canManage(actor, target);
+    }
+
+    private static UserRole parseRole(String role) {
+        if (role == null) return null;
+        try {
+            return UserRole.valueOf(role.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    /**
+     * Devuelve el rol del usuario en un orgId específico, o {@code null} si no
+     * es miembro (S1-02 / SEC-13: antes devolvía "OPERATIVO" a no-miembros).
+     */
+    public String roleInOrg(Authentication auth, String orgId) {
         if (auth == null || orgId == null) return null;
         for (Map<String, String> m : orgs(auth)) {
             if (orgId.equalsIgnoreCase(m.get("orgId"))) return m.get("role");
         }
         return null;
-    }
-
-    /** Rango null-safe (Map.of no admite claves null). */
-    private static Integer rank(String role) {
-        return role == null ? null : RANK.get(role);
-    }
-
-    /**
-     * Devuelve el rol del usuario en un orgId específico.
-     */
-    public String roleInOrg(Authentication auth, String orgId) {
-        if (auth == null || orgId == null) return "OPERATIVO";
-        for (Map<String, String> m : orgs(auth)) {
-            if (orgId.equals(m.get("orgId"))) return m.get("role");
-        }
-        return "OPERATIVO";
     }
 
     /**
