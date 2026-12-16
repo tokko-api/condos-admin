@@ -8,6 +8,7 @@ import com.condos.user.service.AuthApiClient;
 import org.bson.types.ObjectId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
@@ -57,6 +58,8 @@ public class SuperadminBootstrap implements ApplicationRunner {
     private final long[] backoffMillis;
     private final boolean adoptExisting;
 
+    /** Constructor que usa Spring: con varios constructores, sin {@code @Autowired} el contexto no arranca (S2-15). */
+    @Autowired
     public SuperadminBootstrap(UserProfileRepository repo, AuthApiClient authApi,
                                @Value("${bootstrap.superadmin.email:}") String email,
                                @Value("${bootstrap.superadmin.password:}") String password,
