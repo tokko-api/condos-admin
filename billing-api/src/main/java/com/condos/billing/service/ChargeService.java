@@ -11,8 +11,22 @@ import java.util.Optional;
 
 public interface ChargeService {
 
-    /** Genera (si no existen ya) los cargos regulares del periodo para todas las unidades activas del board. */
-    List<Charge> generateForPeriod(String orgId, String boardId, String period, String bearerToken);
+    /**
+     * Genera (si no existen ya) los cargos regulares del periodo para todas las unidades activas del board.
+     * S3-01: registra una corrida MANUAL por cada cuota (aunque cree 0 cargos) con {@code triggeredBy}
+     * = {@code sub} del JWT (lo pasa el controller; nunca sale del body). No aplica D7.
+     */
+    List<Charge> generateForPeriod(String orgId, String boardId, String period, String bearerToken, String triggeredBy);
+
+    /** S3-01: falla a mitad de una generación; lleva cuántos cargos sí se crearon antes del error. */
+    class PartialGenerationException extends RuntimeException {
+        private final int created;
+        public PartialGenerationException(int created, Throwable cause) {
+            super("Generación interrumpida después de " + created + " cargos", cause);
+            this.created = created;
+        }
+        public int created() { return created; }
+    }
 
     /** S2-06: resultado de una generación: cargos creados y cuántos ya existían. */
     record GenerationOutcome(List<Charge> created, int alreadyExisting) {}

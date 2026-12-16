@@ -3,19 +3,32 @@ package com.condos.billing.jobs;
 import java.util.Optional;
 
 /**
- * S2-06: control de corrida por board y periodo ({@code charge_generation_runs},
- * {@code _id = "<boardId>:<period>"}). El job solo genera los boards SIN COMPLETED en el periodo actual,
- * lo que resuelve el reinicio a mitad y la recuperación.
+ * Control de corridas de generación ({@code charge_generation_runs}).
+ * <p>
+ * S3-01 (ARQ-15/D7, decisión QA-S3-01h): la granularidad es <b>cuota × periodo</b>
+ * ({@code _id = "<feeScheduleId>:<period>"}), no board × periodo: una cuota nueva no queda bloqueada por
+ * una corrida COMPLETED anterior del mismo board. Cada intento (job o botón manual) se agrega a
+ * {@code attempts} (últimos 20) con su origen y quién lo disparó ({@code sub} del JWT o {@code "system"}).
+ * Los documentos viejos {@code boardId:period} se ignoran.
  */
 public interface GenerationRunStore {
 
     enum Status { RUNNING, COMPLETED, FAILED }
 
-    Optional<Status> statusOf(String boardId, String period);
+    /** Origen de la corrida. */
+    enum Source { SCHEDULED, RECOVERY, MANUAL }
 
-    void markRunning(String orgId, String boardId, String period);
+    /** Quién dispara las corridas automáticas. */
+    String SYSTEM = "system";
 
-    void markCompleted(String boardId, String period, int created);
+    Optional<Status> statusOf(String feeScheduleId, String period);
 
-    void markFailed(String boardId, String period, String error);
+    /** Marca RUNNING salvo que ya esté COMPLETED (nunca degrada una corrida terminada). */
+    void markRunning(String orgId, String boardId, String feeScheduleId, String period, Source source);
+
+    void markCompleted(String orgId, String boardId, String feeScheduleId, String period,
+                       Source source, String triggeredBy, int created);
+
+    void markFailed(String orgId, String boardId, String feeScheduleId, String period,
+                    Source source, String triggeredBy, int created, String error);
 }

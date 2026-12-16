@@ -29,10 +29,12 @@ class ChargeGenerationIT extends AbstractMongoIT {
     @Autowired StartupMigrations migrations;
     @Autowired ChargeService chargeService;
     @Autowired ChargeRepository charges;
+    @Autowired com.condos.billing.jobs.GenerationRunStore runs;
 
     @BeforeEach
     void clean() {
         mongo.getDb().getCollection("charges").deleteMany(new Document());
+        mongo.getDb().getCollection("charge_generation_runs").deleteMany(new Document());
     }
 
     private Document regularIndex() {
@@ -108,5 +110,71 @@ class ChargeGenerationIT extends AbstractMongoIT {
             assertThat(mongo.getCollection("charges").countDocuments(
                     new Document("unitId", u).append("feeScheduleId", "fs-1").append("period", "2027-02"))).isEqualTo(1);
         }
+    }
+
+    // ---------------------------------------------------------------- S3-01
+
+    /** S3-01: corrida por cuota × periodo, attempts con origen y sub; markRunning nunca degrada un COMPLETED. */
+    @Test
+    void runStoreRecordsAttemptsPerSchedule() {
+        var M = com.condos.billing.jobs.GenerationRunStore.Source.MANUAL;
+        var R = com.condos.billing.jobs.GenerationRunStore.Source.RECOVERY;
+        runs.markRunning("org", "b", "fs-1", "2027-01", M);
+        runs.markCompleted("org", "b", "fs-1", "2027-01", M, "admin-sub", 3);
+        runs.markRunning("org", "b", "fs-1", "2027-01", R);
+        assertThat(runs.statusOf("fs-1", "2027-01")).contains(com.condos.billing.jobs.GenerationRunStore.Status.COMPLETED);
+        assertThat(runs.statusOf("fs-2", "2027-01")).isEmpty();
+
+        Document d = mongo.getCollection("charge_generation_runs").find(new Document("_id", "fs-1:2027-01")).first();
+        assertThat(d).isNotNull();
+        assertThat(d.getString("boardId")).isEqualTo("b");
+        assertThat(d.getString("lastSource")).isEqualTo("MANUAL");
+        List<Document> attempts = d.getList("attempts", Document.class);
+        assertThat(attempts).singleElement().satisfies(a -> {
+            assertThat(a.getString("triggeredBy")).isEqualTo("admin-sub");
+            assertThat(a.getInteger("created")).isEqualTo(3);
+        });
+        for (int i = 0; i < 25; i++) runs.markCompleted("org", "b", "fs-1", "2027-01", M, "admin-sub", 0);
+        d = mongo.getCollection("charge_generation_runs").find(new Document("_id", "fs-1:2027-01")).first();
+        assertThat(d.getList("attempts", Document.class)).hasSize(20);
+        boolean hasIndex = false;
+        for (Document ix : mongo.getCollection("charge_generation_runs").listIndexes()) {
+            if ("ix_run_board_period".equals(ix.getString("name"))) hasIndex = true;
+        }
+        assertThat(hasIndex).isTrue();
+    }
+
+    /** QA-S3-01j: manual y recuperación concurrentes → 1 cargo por unidad y las dos corridas registradas. */
+    @Test
+    void concurrentManualAndRecoveryAreBothRecorded() throws Exception {
+        FeeSchedule s = FeeSchedule.newSchedule("org", "b", "Mant", new BigDecimal("500.00"), "MXN",
+                FeeFrequency.MONTHLY, 10, "adm", Instant.now());
+        s.setId("fs-c");
+        List<String> units = List.of("u1", "u2", "u3", "u4");
+        var barrier = new CyclicBarrier(2);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var sources = List.of(com.condos.billing.jobs.GenerationRunStore.Source.MANUAL,
+                    com.condos.billing.jobs.GenerationRunStore.Source.RECOVERY);
+            var futures = new ArrayList<java.util.concurrent.Future<Integer>>();
+            for (var src : sources) {
+                futures.add(pool.submit(() -> {
+                    barrier.await();
+                    runs.markRunning("org", "b", "fs-c", "2027-02", src);
+                    var out = chargeService.generateCharges("org", "b", "2027-02", List.of(s), units);
+                    runs.markCompleted("org", "b", "fs-c", "2027-02", src, "x", out.created().size());
+                    return out.created().size();
+                }));
+            }
+            int total = 0;
+            for (var f : futures) total += f.get(10, TimeUnit.SECONDS);
+            assertThat(total).isEqualTo(4);
+        } finally {
+            pool.shutdownNow();
+        }
+        Document d = mongo.getCollection("charge_generation_runs").find(new Document("_id", "fs-c:2027-02")).first();
+        assertThat(d.getList("attempts", Document.class)).hasSize(2);
+        assertThat(d.getString("status")).isEqualTo("COMPLETED");
+        assertThat(mongo.getCollection("charges").countDocuments(new Document("feeScheduleId", "fs-c"))).isEqualTo(4);
     }
 }

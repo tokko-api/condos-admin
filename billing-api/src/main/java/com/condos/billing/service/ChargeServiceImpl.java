@@ -1,6 +1,7 @@
 package com.condos.billing.service;
 
 import com.condos.billing.api.dto.CreateExtraordinaryChargeRequest;
+import com.condos.billing.jobs.GenerationRunStore;
 import com.condos.billing.model.*;
 import com.condos.billing.repository.ChargeRepository;
 import com.condos.billing.repository.FeeScheduleRepository;
@@ -23,13 +24,17 @@ import java.util.Optional;
 @RequiredArgsConstructor
 public class ChargeServiceImpl implements ChargeService {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(ChargeServiceImpl.class);
+
     private final ChargeRepository charges;
     private final FeeScheduleRepository schedules;
     private final BoardApiClient boardApiClient;
     private final BusinessCalendar calendar; // S2-05: fechas de negocio en CDMX
+    private final GenerationRunStore runs;   // S3-01: corridas MANUAL registradas
 
     @Override
-    public List<Charge> generateForPeriod(String orgId, String boardId, String period, String bearerToken) {
+    public List<Charge> generateForPeriod(String orgId, String boardId, String period, String bearerToken,
+                                          String triggeredBy) {
         // S1-04 / QA-B10: solo cuotas del board DENTRO de la org autorizada.
         List<FeeSchedule> active = schedules.findByOrgIdAndBoardIdAndActiveTrue(orgId, boardId);
         if (active.isEmpty()) {
@@ -43,8 +48,30 @@ public class ChargeServiceImpl implements ChargeService {
                     "No hay unidades activas en boardId=" + boardId + " (o board-api no las devolvió)");
         }
 
-        return generateCharges(orgId, boardId, period, active,
-                units.stream().map(BoardApiClient.UnitRef::id).toList()).created();
+        List<String> unitIds = units.stream().map(BoardApiClient.UnitRef::id).toList();
+        List<Charge> created = new ArrayList<>();
+        var manual = GenerationRunStore.Source.MANUAL;
+        for (int i = 0; i < active.size(); i++) {
+            FeeSchedule schedule = active.get(i);
+            try {
+                runs.markRunning(orgId, boardId, schedule.getId(), period, manual);
+                var outcome = generateCharges(orgId, boardId, period, List.of(schedule), unitIds);
+                runs.markCompleted(orgId, boardId, schedule.getId(), period, manual, triggeredBy, outcome.created().size());
+                created.addAll(outcome.created());
+            } catch (RuntimeException ex) {
+                int partial = ex instanceof PartialGenerationException p ? p.created() : 0;
+                for (int j = i; j < active.size(); j++) {
+                    try {
+                        runs.markFailed(orgId, boardId, active.get(j).getId(), period, manual, triggeredBy,
+                                j == i ? partial : 0, ex.getClass().getSimpleName());
+                    } catch (RuntimeException inner) {
+                        log.error("Unhandled exception", inner);
+                    }
+                }
+                throw ex;
+            }
+        }
+        return created;
     }
 
     /**
@@ -78,6 +105,8 @@ public class ChargeServiceImpl implements ChargeService {
                     created.add(charges.save(c));
                 } catch (DuplicateKeyException dup) {
                     existing++; // se generó en una corrida concurrente (job + botón): no es un error real
+                } catch (RuntimeException ex) {
+                    throw new PartialGenerationException(created.size(), ex); // S3-01: conteo real (QA-S3-01l)
                 }
             }
         }

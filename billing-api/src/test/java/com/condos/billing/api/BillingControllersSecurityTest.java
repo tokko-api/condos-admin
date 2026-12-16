@@ -120,9 +120,9 @@ class BillingControllersSecurityTest {
     @Test
     void qa09_generateChargesForForeignBoardIsDenied() {
         loginAs(auth("u", "A", "ADMINISTRADOR"));
-        assertThatThrownBy(() -> charges.generate("A", new GenerateChargesRequest("B1", "2026-12"), http))
+        assertThatThrownBy(() -> charges.generate("A", new GenerateChargesRequest("B1", "2026-12"), http, SecurityContextHolder.getContext().getAuthentication()))
                 .isInstanceOf(AccessDeniedException.class);
-        verify(chargeService, never()).generateForPeriod(any(), any(), any(), any());
+        verify(chargeService, never()).generateForPeriod(any(), any(), any(), any(), any());
     }
 
     @Test
@@ -136,10 +136,10 @@ class BillingControllersSecurityTest {
     void positive_adminOfAOnOwnResources() {
         loginAs(auth("u", "A", "ADMINISTRADOR"));
         charges.list("A", null, "A1", null, 0, 50, "dueDate", null);
-        charges.generate("A", new GenerateChargesRequest("A1", "2026-12"), http);
+        charges.generate("A", new GenerateChargesRequest("A1", "2026-12"), http, SecurityContextHolder.getContext().getAuthentication());
         statements.forUnit("A", "A1-1");
         verify(chargeService).listByBoard(eq("A"), eq("A1"), any(), anyInt(), anyInt(), any(), any());
-        verify(chargeService).generateForPeriod("A", "A1", "2026-12", TOKEN);
+        verify(chargeService).generateForPeriod("A", "A1", "2026-12", TOKEN, "u");
         verify(statementService).forUnit("A", "A1-1");
     }
 

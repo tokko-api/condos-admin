@@ -12,6 +12,7 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -30,8 +31,11 @@ public class ChargeController {
     """)
     public List<ChargeResponse> generate(@RequestParam String orgId,
                                           @Valid @RequestBody GenerateChargesRequest req,
-                                          HttpServletRequest http) {
-        var created = charges.generateForPeriod(orgId, req.boardId(), req.period(), bearerToken(http));
+                                          HttpServletRequest http,
+                                          Authentication authentication) {
+        // S3-01: quién dispara la corrida MANUAL sale del JWT validado, nunca del body.
+        var created = charges.generateForPeriod(orgId, req.boardId(), req.period(), bearerToken(http),
+                authentication.getName());
         return created.stream().map(ChargeResponse::from).toList();
     }
 

@@ -30,14 +30,15 @@ class ChargeServiceImplTest {
         boardApi = mock(BoardApiClient.class);
         service = new ChargeServiceImpl(chargeRepo, scheduleRepo, boardApi,
                 new com.condos.billing.time.BusinessCalendar(java.time.Clock.fixed(
-                        java.time.Instant.parse("2027-02-05T18:00:00Z"), java.time.ZoneId.of("America/Mexico_City"))));
+                        java.time.Instant.parse("2027-02-05T18:00:00Z"), java.time.ZoneId.of("America/Mexico_City"))),
+                mock(com.condos.billing.jobs.GenerationRunStore.class));
     }
 
     @Test
     void generateForPeriodQueriesSchedulesByOrgAndBoard_QAB10() {
         when(scheduleRepo.findByOrgIdAndBoardIdAndActiveTrue("A", "A1")).thenReturn(List.of());
 
-        assertThatThrownBy(() -> service.generateForPeriod("A", "A1", "2026-12", "t"))
+        assertThatThrownBy(() -> service.generateForPeriod("A", "A1", "2026-12", "t", "u"))
                 .isInstanceOf(ResponseStatusException.class); // 409: sin cuotas activas en ESA org
         verify(scheduleRepo).findByOrgIdAndBoardIdAndActiveTrue("A", "A1");
         verify(chargeRepo, never()).save(any());

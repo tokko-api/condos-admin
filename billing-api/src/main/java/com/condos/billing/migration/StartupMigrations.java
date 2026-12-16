@@ -111,5 +111,8 @@ public class StartupMigrations implements SmartInitializingSingleton {
         mongo.indexOps("payments").ensureIndex(new Index().named("ix_payment_org_board_recon")
                 .on("orgId", Sort.Direction.ASC).on("boardId", Sort.Direction.ASC)
                 .on("reconciliationStatus", Sort.Direction.ASC));
+        // S3-01: corridas por cuota × periodo; consultas por board y periodo.
+        mongo.indexOps("charge_generation_runs").ensureIndex(new Index().named("ix_run_board_period")
+                .on("boardId", Sort.Direction.ASC).on("period", Sort.Direction.ASC));
     }
 }
