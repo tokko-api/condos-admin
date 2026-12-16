@@ -127,6 +127,12 @@
             <artifactId>minio</artifactId>
             <scope>test</scope>
         </dependency>
+        <!-- S3-04: IT de datos de pago y auditoría con Mongo real (scope test, versión del BOM) -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>mongodb</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>

@@ -14,6 +14,12 @@ public interface UnitRepository extends MongoRepository<Unit, String> {
 
     List<Unit> findByResidentUserId(String residentUserId);
 
+    /** S3-04: ¿el usuario es residente ACTIVO de alguna unidad de este board? */
+    boolean existsByBoardIdAndResidentUserIdAndStatus(String boardId, String residentUserId, UnitStatus status);
+
+    /** S3-04: unidades del solicitante en el board (para calcular su referencia de pago). */
+    List<Unit> findByBoardIdAndResidentUserIdAndStatus(String boardId, String residentUserId, UnitStatus status);
+
     Page<Unit> findByBoardIdAndStatus(String boardId, UnitStatus status, Pageable pageable);
 
     Page<Unit> findByBoardIdAndIdentifierRegexIgnoreCase(String boardId, String q, Pageable pageable);
