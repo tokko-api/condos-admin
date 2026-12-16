@@ -1,0 +1,130 @@
+# Release por tag (S2-07). Repo: tokko-api/condos-admin.
+#
+# Al empujar un tag vX.Y.Z[-rcN]:
+#   1. resolve  : valida el tag (regex de Seguridad), exige que el commit esté en main (ahí ya
+#                 pasó "Maven verify (17)" + "Gitleaks" y backend-ci publicó sha-<7>), exige que las
+#                 5 imágenes sha-<7> existan y que vX.Y.Z NO exista (nunca se sobrescribe).
+#   2. promote  : environment `production` (aprobación de Jorge). Re-etiqueta sha-<7> -> vX.Y.Z
+#                 SIN recompilar y verifica que el digest sea EXACTAMENTE el que pasó CI.
+# No se recompila en el tag: si sha-<7> no existe (CI en main aún corriendo o falló), el release
+# falla con un mensaje claro; se vuelve a lanzar con "Re-run" cuando backend-ci esté verde.
+# El despliegue NO lo hace este workflow: deploy.sh en el servidor (o deploy.yml).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/condos
+  SERVICES: "auth-api tenant-api user-api board-api billing-api"
+
+jobs:
+  resolve:
+    name: Validar tag e imágenes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      short: ${{ steps.tag.outputs.short }}
+    steps:
+      - name: Validar formato del tag
+        id: tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]]; then
+            echo "::error::tag '$TAG' inválido (esperado vX.Y.Z o vX.Y.Z-rcN)"; exit 1
+          fi
+          echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: El commit del tag debe estar en main
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "::error::el commit $GITHUB_SHA no está en main: solo se libera código integrado"; exit 1; }
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: sha-<7> existe y vX.Y.Z no existe
+        env:
+          TAG: ${{ github.ref_name }}
+          SHORT: ${{ steps.tag.outputs.short }}
+        run: |
+          set -euo pipefail
+          for svc in $SERVICES; do
+            src="${IMAGE_PREFIX}-${svc}:sha-${SHORT}"
+            if ! d="$(docker buildx imagetools inspect "$src" --format '{{.Manifest.Digest}}' 2>/dev/null)"; then
+              echo "::error::no existe $src (¿backend-ci de main sigue corriendo o falló?)"; exit 1
+            fi
+            if docker buildx imagetools inspect "${IMAGE_PREFIX}-${svc}:${TAG}" >/dev/null 2>&1; then
+              echo "::error::${IMAGE_PREFIX}-${svc}:${TAG} ya existe: los tags de release son inmutables"; exit 1
+            fi
+            echo "${svc}: ${d}"
+          done
+
+  promote:
+    name: Promover sha-<7> a ${{ github.ref_name }}
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Environment con required reviewers (Jorge) y deployment branches = tags v*.
+    environment: production
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Re-etiquetar sin recompilar y verificar digest
+        env:
+          TAG: ${{ github.ref_name }}
+          SHORT: ${{ needs.resolve.outputs.short }}
+        run: |
+          set -euo pipefail
+          {
+            echo "### Release ${TAG} (commit ${GITHUB_SHA})"
+            echo
+            echo "| servicio | digest |"
+            echo "|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          for svc in $SERVICES; do
+            src="${IMAGE_PREFIX}-${svc}:sha-${SHORT}"
+            dst="${IMAGE_PREFIX}-${svc}:${TAG}"
+            if docker buildx imagetools inspect "$dst" >/dev/null 2>&1; then
+              echo "::error::$dst ya existe (carrera con otro release)"; exit 1
+            fi
+            want="$(docker buildx imagetools inspect "$src" --format '{{.Manifest.Digest}}')"
+            docker buildx imagetools create --tag "$dst" "$src"
+            got="$(docker buildx imagetools inspect "$dst" --format '{{.Manifest.Digest}}')"
+            if [[ "$want" != "$got" ]]; then
+              echo "::error::$dst quedó con digest $got y CI probó $want"; exit 1
+            fi
+            echo "| ${svc} | \`${got}\` |" >> "$GITHUB_STEP_SUMMARY"
+          done

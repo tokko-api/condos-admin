@@ -1,5 +1,66 @@
 # Guia de Despliegue - DigitalOcean
 
+> **Sprint 2 (S2-07) — producción se despliega POR IMAGEN, nunca compilando en el servidor.**
+> Lo de abajo de la línea "Guía anterior" queda solo como referencia para dev local.
+> El checklist del droplet nuevo (provisión, secretos, backups, firma) está en `deploy/GO-LIVE.md`.
+
+## Producción: release, deploy y rollback
+
+**Piezas** (todo en `deploy/`, se copia a `/opt/condos/deploy/` en el servidor, dueño root):
+
+| Archivo | Qué hace |
+|---|---|
+| `docker-compose.prod.yml` | Compose **autónomo** de prod: imágenes GHCR `:${API_TAG}`/`:${WEB_TAG}`, Mongo `rs0` + keyfile, Traefik sin dashboard, `SPRING_PROFILES_ACTIVE=prod`, healthchecks, logs con `max-size`. Sin `build:` |
+| `docker-compose.minio.yml` | Overlay opcional (CI y `OBJECT_STORAGE=minio`): MinIO de Chainguard fijado por digest + `minio-init` |
+| `traefik/dynamic.yml` | Routers de prod: excluye `/internal`, Swagger; headers HSTS/CSP/nosniff/frame |
+| `deploy.sh` | `--api vX --web vY`: valida tags, `config`, `pull`, `up --wait`, registra en `/opt/condos/RELEASES` con digests, conserva 3 releases; **rollback automático** si fallan los healthchecks |
+| `rollback.sh` | Vuelve a la release buena anterior (verifica digests; se salta las `failed`) |
+| `dispatch.sh` | Comando forzado de SSH del usuario `deploy` (`deploy <api> <web>` / `rollback` / `status`) |
+| `backup.sh` / `restore.sh` | Backup cifrado (age) a Spaces y restauración verificada (S2-08) |
+
+### 1. Crear una release (tag inmutable)
+1. Merge a `main` → `backend-ci` publica `ghcr.io/tokko-api/condos-<svc>:sha-<7>` (job bloqueante).
+2. Esperar `backend-ci` verde en ese commit y crear el tag **sobre un commit de main**:
+   `git tag -a v0.2.0 -m "v0.2.0" <sha> && git push origin v0.2.0` (rc: `v0.2.0-rc1`).
+3. `release.yml` valida el tag, pide aprobación (environment `production`) y re-etiqueta
+   `sha-<7>` → `v0.2.0` **sin recompilar**, verificando que el digest es el que pasó CI.
+   Nunca sobrescribe un `vX.Y.Z` existente. El frontend hace lo mismo (`condos-web`).
+
+### 2. Desplegar (desde el Mac de Jorge)
+```bash
+ssh -i ~/.ssh/condos_deploy deploy@<droplet> "deploy v0.2.0 v0.2.0"   # api, web
+ssh -i ~/.ssh/condos_deploy deploy@<droplet> status
+```
+La llave `condos_deploy` es **dedicada** (ed25519 con passphrase) y en el servidor entra con
+`restrict,command="/opt/condos/deploy/dispatch.sh"`: no da shell. `deploy` no está en el grupo
+docker; sudo solo le permite `deploy.sh` y `rollback.sh` (root, no editables).
+Alternativa: workflow `deploy.yml` (manual, environment `production`), apagado hasta que
+`CD_SSH_ENABLED=true` (Sprint 3).
+
+Códigos de `deploy.sh`: `0` OK · `2` falló y se hizo rollback automático · `3` falló y no se pudo
+restaurar (revisar `docker compose logs`) · `1` validación (no tocó el stack).
+
+### 3. Rollback (objetivo ≤ 5 min)
+```bash
+ssh -i ~/.ssh/condos_deploy deploy@<droplet> rollback
+```
+Usa `RELEASES` (`fecha  deploy|rollback|failed  api  web  digests`). Si no hay release anterior
+válida, lo dice y **no toca el stack**. Las migraciones son aditivas (A6), por eso volver a la
+versión anterior es seguro.
+
+### 4. Login de solo lectura a GHCR en el servidor
+- Token **classic** con **solo `read:packages`** (GHCR no acepta fine-grained), de una cuenta
+  de máquina con lectura a `condos-*` y `condos-web`; expiración 90 días.
+- Como root: `docker login ghcr.io -u <cuenta> --password-stdin` (queda en `/root/.docker/config.json`, 600).
+- **Rotación:** crear el token nuevo → `docker login` de nuevo → `deploy.sh --status` + un `pull` de
+  prueba → revocar el anterior. Anotar la fecha de vencimiento en el runbook.
+- Los paquetes de GHCR deben ser **privados**.
+
+---
+
+# Guía anterior (dev local / referencia; NO usar para prod)
+
+
 Este documento describe como desplegar el sistema condos-admin en un Droplet de DigitalOcean.
 
 ## Requisitos del Servidor

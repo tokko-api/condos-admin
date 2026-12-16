@@ -3,14 +3,15 @@ package com.condos.board.service;
 import com.condos.board.api.dto.AttachmentDto;
 import com.condos.board.api.dto.CompleteUploadDto;
 import com.condos.board.api.dto.CreateCommentDto;
-import com.condos.board.api.dto.PresignRequest;
-import com.condos.board.api.dto.PresignResponse;
 import com.condos.board.api.dto.TaskCommentDto;
 import com.condos.board.api.model.TaskCommentDoc;
 import com.condos.board.model.AttachmentDoc;
 import com.condos.board.repository.AttachmentRepo;
 import com.condos.board.repository.TaskCommentRepo;
-import io.minio.MinioClient;
+import com.condos.board.files.FileStorageService;
+import com.condos.board.repository.BoardRepository;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
@@ -20,24 +21,17 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.time.Instant;
-import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
 public class AttachService {
 
-    // Si en el futuro quieres que este servicio hable directo con MinIO,
-    // ya tienes el cliente inyectado. Por ahora no se usa.
-    private final MinioClient minioInternal;
+    // S2-04: valida que la key de un adjunto la haya emitido el servidor para task-attachment en la org.
+    private final FileStorageService files;
 
+    private final BoardRepository boards;
     private final AttachmentRepo attachmentRepo;
     private final TaskCommentRepo commentRepo;
-
-    @Value("${minio.bucket}")
-    private String bucket;
-
-    @Value("${minio.presignMinutes}")
-    private int mins;
 
     /**
      * Base pública de la API, por ejemplo:
@@ -83,32 +77,6 @@ public class AttachService {
     // ========= 2) ARCHIVOS =========
 
     /**
-     * Genera un key de objeto y devuelve la URL de subida,
-     * que SIEMPRE es vía tu API:
-     *
-     *   POST {publicApiBase}/condos/api/files/{key}
-     */
-    public Mono<PresignResponse> presign(String boardId, String taskId, PresignRequest req) {
-        String ext = switch (req.contentType()) {
-            case "image/jpeg" -> "jpg";
-            case "image/png" -> "png";
-            case "image/webp" -> "webp";
-            default -> "bin";
-        };
-
-        String key = "boards/%s/tasks/%s/%s.%s".formatted(
-                boardId,
-                taskId,
-                UUID.randomUUID(),
-                ext
-        );
-
-        String uploadUrl = "%s/condos/api/files/%s".formatted(publicApiBase, key);
-
-        return Mono.just(new PresignResponse(key, uploadUrl));
-    }
-
-    /**
      * Marca en Mongo que la subida terminó y devuelve el DTO
      * con la URL pública de lectura, que también es SIEMPRE
      * vía la API:
@@ -116,11 +84,16 @@ public class AttachService {
      *   GET {publicApiBase}/condos/api/files/{key}
      */
     public Mono<AttachmentDto> complete(String boardId, String taskId, CompleteUploadDto req, String user) {
+        // S2-04: solo keys emitidas por POST /condos/api/files (purpose=task-attachment) en la org del board.
+        // contentType y size se toman del objeto guardado (detectados por el servidor), no del cliente.
+        var board = boards.findById(boardId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "board not found"));
+        var stored = files.requireTaskAttachment(req.key(), board.orgId);
         var doc = AttachmentDoc.builder()
                 .taskId(taskId)
-                .key(req.key())
-                .contentType(req.contentType())
-                .size(req.size())
+                .key(stored.key())
+                .contentType(stored.contentType())
+                .size(stored.size())
                 .createdAt(Instant.now())
                 .createdBy(user)
                 .build();

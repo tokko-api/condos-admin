@@ -2,6 +2,7 @@ package com.condos.billing.model;
 
 import lombok.*;
 import org.springframework.data.annotation.Id;
+import org.springframework.data.annotation.Version;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.math.BigDecimal;
@@ -23,6 +24,13 @@ public class UnitCredit {
     private String orgId;
     private String boardId;
     private BigDecimal balance;
+
+    /**
+     * S2-03 (ARQ-01): bloqueo optimista. {@code _id = unitId} es asignado: con versión {@code null} el
+     * documento se INSERTA, así que dos creaciones concurrentes dan DuplicateKeyException (se reintenta).
+     */
+    @Version
+    private Long version;
 
     private Instant updatedAt;
 }

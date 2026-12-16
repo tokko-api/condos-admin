@@ -36,7 +36,8 @@ public class SecurityConfig {
 
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
-                        .requestMatchers("/health", "/actuator/health", "/actuator/**").permitAll()
+                        // S2-11 (S2-SEC-04): solo health; el resto de /actuator queda autenticado (y en prod no se expone)
+                        .requestMatchers("/health", "/actuator/health", "/actuator/health/**").permitAll()
                         .anyRequest().authenticated()
                 )
 

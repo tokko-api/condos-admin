@@ -22,6 +22,14 @@ public class JwtService {
     @Value("${app.security.jwt.issuer}")  private String issuer;
     @Value("${app.security.jwt.expires-minutes}") private long expMin;
 
+    /** S2-02: HS256 exige una llave de al menos 32 bytes; sin JWT_SECRET (o corto) el servicio no arranca. */
+    public static final int MIN_SECRET_BYTES = 32;
+
+    @jakarta.annotation.PostConstruct
+    void validateSecret() {
+        InternalSecretFilter.requireSecret("JWT_SECRET", secret, MIN_SECRET_BYTES);
+    }
+
     // ========= NUEVO formato (multi-org + version) =========
 
     /**

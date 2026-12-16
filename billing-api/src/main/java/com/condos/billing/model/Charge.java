@@ -2,23 +2,22 @@ package com.condos.billing.model;
 
 import lombok.*;
 import org.springframework.data.annotation.Id;
-import org.springframework.data.mongodb.core.index.CompoundIndex;
-import org.springframework.data.mongodb.core.index.CompoundIndexes;
+import org.springframework.data.annotation.Version;
 import org.springframework.data.mongodb.core.index.Indexed;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Un cargo (cuota regular o extraordinaria) generado para una unidad específica. */
 @Getter @Setter
 @NoArgsConstructor @AllArgsConstructor @Builder
 @Document("charges")
-@CompoundIndexes({
-        // evita generar dos veces el mismo cargo regular para la misma unidad y periodo
-        @CompoundIndex(name = "uq_unit_schedule_period", def = "{ 'unitId': 1, 'feeScheduleId': 1, 'period': 1 }",
-                unique = true, sparse = true)
-})
+// S2-06 (A6 / QA-B8): el índice único anti-duplicado {unitId, feeScheduleId, period} con
+// partialFilterExpression {type: "REGULAR"} se crea EXPLÍCITAMENTE en StartupMigrations (una sola fuente
+// de verdad; auto-index-creation sigue apagado).
 public class Charge {
     @Id
     private String id;
@@ -49,15 +48,34 @@ public class Charge {
     @Builder.Default
     private BigDecimal paidAmount = BigDecimal.ZERO;
 
+    /**
+     * S2-03 (ARQ-01): abonos de pagos conciliados; {@code paymentId} es la llave de idempotencia.
+     * {@code paidAmount} solo se escribe junto con esta lista ({@code paidAmount = Σ amount}).
+     */
+    @Builder.Default
+    private List<ChargeAllocation> allocations = new ArrayList<>();
+
+    /**
+     * S2-03 (ARQ-01): bloqueo optimista. Los documentos previos reciben {@code version = 0} en
+     * {@code StartupMigrations} antes de abrir el puerto (si no, Spring Data los insertaría como nuevos).
+     */
+    @Version
+    private Long version;
+
     private AssemblyRef assemblyRef; // solo para EXTRAORDINARY
 
     private Instant createdAt;
     private Instant updatedAt;
 
+    /** true si el pago ya abonó a este cargo (llave de idempotencia). */
+    public boolean hasAllocationFor(String paymentId) {
+        return allocations != null && allocations.stream().anyMatch(a -> paymentId.equals(a.getPaymentId()));
+    }
+
+    /** S2-03/S2-05: el reloj lo da el llamador (BusinessCalendar); los modelos no leen la hora del sistema. */
     public static Charge newCharge(String orgId, String boardId, String unitId, String feeScheduleId,
                                     ChargeType type, String concept, BigDecimal amount, String period,
-                                    Instant dueDate, AssemblyRef assemblyRef) {
-        Instant now = Instant.now();
+                                    Instant dueDate, AssemblyRef assemblyRef, Instant now) {
         return Charge.builder()
                 .orgId(orgId)
                 .boardId(boardId)
@@ -70,6 +88,7 @@ public class Charge {
                 .dueDate(dueDate)
                 .status(ChargeStatus.PENDING)
                 .paidAmount(BigDecimal.ZERO)
+                .allocations(new ArrayList<>())
                 .assemblyRef(assemblyRef)
                 .createdAt(now)
                 .updatedAt(now)

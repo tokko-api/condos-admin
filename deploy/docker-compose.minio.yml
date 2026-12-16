@@ -1,0 +1,70 @@
+# =====================================================================
+# Overlay OPCIONAL: MinIO autohospedado (CI `compose-smoke` y, solo si Jorge/Arquitectura
+# lo eligen, prod con OBJECT_STORAGE=minio). Se usa SIEMPRE junto con docker-compose.prod.yml:
+#   docker compose -f docker-compose.prod.yml -f docker-compose.minio.yml ...
+#
+# Imágenes: MinIO archivó la edición comunitaria (sin imágenes nuevas; Docker Hub retirado y
+# quay.io/minio rechaza pulls anónimos desde 2026-09-24). Se usan las de Chainguard, gratis:
+#   MINIO_IMAGE=cgr.dev/chainguard/minio@sha256:<digest de :latest>
+#   MINIO_MC_IMAGE=cgr.dev/chainguard/minio-client@sha256:<digest de :latest-dev>   (trae /bin/sh)
+# Ambas fijadas por DIGEST (deploy.sh lo exige). Para obtenerlo:
+#   docker buildx imagetools inspect cgr.dev/chainguard/minio:latest --format '{{json .Manifest.Digest}}'
+#
+# Con este overlay: S3_ENDPOINT=http://minio:9000, S3_REGION=us-east-1, y S3_ACCESS_KEY /
+# S3_SECRET_KEY = usuario de SERVICIO que crea minio-init (nunca el root).
+# =====================================================================
+services:
+  minio:
+    image: ${MINIO_IMAGE:?MINIO_IMAGE es obligatorio (cgr.dev/chainguard/minio@sha256:...)}
+    restart: unless-stopped
+    # La imagen corre como 65532 y el volumen nuevo es de root: se arranca como root dentro
+    # del contenedor (en Podman rootless eso es el usuario de Jorge).
+    user: "0:0"
+    command: ["server", "/data", "--console-address", ":9001"]
+    logging:
+      driver: json-file
+      options: { max-size: "10m", max-file: "5" }
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER es obligatorio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD es obligatorio}
+      MINIO_BROWSER: "off"
+    volumes:
+      - minio_data:/data
+    networks:
+      - backend
+    # Sin healthcheck en el contenedor: la imagen de Chainguard no trae shell, curl ni mc.
+    # La "salud" la comprueba minio-init con `mc ready` (con reintentos) y board-api espera a
+    # que minio-init termine con éxito.
+
+  # One-shot (SEC-17): bucket privado + usuario de servicio con política limitada al bucket.
+  # Es el ÚNICO que usa el root de MinIO. Idempotente.
+  minio-init:
+    image: ${MINIO_MC_IMAGE:?MINIO_MC_IMAGE es obligatorio (cgr.dev/chainguard/minio-client@sha256:...)}
+    restart: "no"
+    entrypoint: ["/bin/sh", "/opt/condos/minio-init.sh"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?MINIO_ROOT_USER es obligatorio}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?MINIO_ROOT_PASSWORD es obligatorio}
+      MINIO_BUCKET: ${S3_BUCKET:?S3_BUCKET es obligatorio}
+      MINIO_SERVICE_ACCESS_KEY: ${S3_ACCESS_KEY:?S3_ACCESS_KEY es obligatorio}
+      MINIO_SERVICE_SECRET_KEY: ${S3_SECRET_KEY:?S3_SECRET_KEY es obligatorio}
+    volumes:
+      - ./minio/init.sh:/opt/condos/minio-init.sh:ro
+    networks:
+      - backend
+    depends_on:
+      minio:
+        condition: service_started
+
+  board-api:
+    environment:
+      MINIO_PATH_STYLE: "true"
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+
+volumes:
+  minio_data:

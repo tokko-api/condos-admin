@@ -2,22 +2,31 @@ package com.condos.user.service;
 
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import reactor.core.publisher.Mono;
 
+import java.time.Duration;
 import java.util.Optional;
 
 @Component
 public class AuthApiClientImpl implements AuthApiClient {
 
+    private static final Duration TIMEOUT = Duration.ofSeconds(5);
+
     private final WebClient webClient;
     private final String internalSecret;
 
+    /**
+     * S2-02 / A5: los internos de auth-api viven en la raíz {@code /internal/auth/**} y se llaman por la red
+     * de Docker ({@code auth.api.internal-url = http://auth-api:8080}). Secreto: {@code INTERNAL_AUTH_USER_SECRET}.
+     */
     public AuthApiClientImpl(WebClient.Builder builder,
-                             @Value("${auth.api.base-url}") String baseUrl,
-                             @Value("${auth.api.secret}") String internalSecret) {
+                             @Value("${auth.api.internal-url}") String baseUrl,
+                             @Value("${internal.auth-user.secret:}") String internalSecret) {
         this.webClient = builder.baseUrl(baseUrl).build();
         this.internalSecret = internalSecret;
     }
@@ -28,14 +37,13 @@ public class AuthApiClientImpl implements AuthApiClient {
         record Resp(String id, String email) {}
 
         Resp resp = webClient.post()
-                // baseUrl already includes the /condos/api/auth prefix, so use the internal path only
-                .uri("/internal/accounts")
-                .header("X-Internal-Secret", internalSecret)   // ✅ importante
+                .uri("/internal/auth/accounts")
+                .header("X-Internal-Secret", internalSecret)
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(new CreateReq(email, rawPassword))
                 .retrieve()
                 .bodyToMono(Resp.class)
-                .block();
+                .block(TIMEOUT);
 
         if (resp == null || resp.id() == null) {
             throw new IllegalStateException("auth_account provisioning failed");
@@ -45,16 +53,28 @@ public class AuthApiClientImpl implements AuthApiClient {
 
     @Override
     public Optional<String> findAccountIdByEmail(String email) {
+        return requestAccountId(email)
+                .onErrorResume(ex -> Mono.empty())
+                .blockOptional(TIMEOUT);
+    }
+
+    @Override
+    public Optional<String> lookupAccountIdByEmail(String email) {
+        // 404 = no existe; cualquier otro error (red, 5xx, 401) se propaga para que el llamador reintente/falle.
+        return requestAccountId(email)
+                .onErrorResume(WebClientResponseException.class,
+                        ex -> ex.getStatusCode().value() == HttpStatus.NOT_FOUND.value() ? Mono.empty() : Mono.error(ex))
+                .blockOptional(TIMEOUT);
+    }
+
+    private Mono<String> requestAccountId(String email) {
         record Resp(String id, String email) {}
         return webClient.get()
-                // baseUrl already includes the /condos/api/auth prefix, so use the internal path only
-                .uri(uri -> uri.path("/internal/accounts/by-email")
+                .uri(uri -> uri.path("/internal/auth/accounts/by-email")
                         .queryParam("email", email).build())
-                .header("X-Internal-Secret", internalSecret)   // ✅ importante
+                .header("X-Internal-Secret", internalSecret)
                 .retrieve()
                 .bodyToMono(Resp.class)
-                .map(Resp::id)
-                .onErrorResume(ex -> Mono.empty())
-                .blockOptional();
+                .map(Resp::id);
     }
 }

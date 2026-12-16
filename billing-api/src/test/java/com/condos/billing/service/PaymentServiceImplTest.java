@@ -19,7 +19,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import com.condos.billing.time.BusinessCalendar;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneId;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -38,6 +41,8 @@ class PaymentServiceImplTest {
     CreditService credits;
     MongoTemplate mongo;
     PaymentServiceImpl service;
+    ReconciliationTx tx;
+    BusinessCalendar calendar;
     private final Object mongoLock = new Object();
 
     @BeforeEach
@@ -46,7 +51,9 @@ class PaymentServiceImplTest {
         chargeRepo = mock(ChargeRepository.class);
         credits = mock(CreditService.class);
         mongo = mock(MongoTemplate.class);
-        service = new PaymentServiceImpl(paymentRepo, chargeRepo, credits, mongo);
+        calendar = new BusinessCalendar(Clock.fixed(Instant.parse("2026-12-01T18:00:00Z"), ZoneId.of("America/Mexico_City")));
+        tx = new ReconciliationTx(chargeRepo, credits, mongo, new ChargeStatusPolicy(calendar), calendar);
+        service = new PaymentServiceImpl(paymentRepo, chargeRepo, tx, calendar);
         when(paymentRepo.save(any(Payment.class))).thenAnswer(inv -> inv.getArgument(0));
         // Fake atómico de findAndModify: aplica $set solo si el pago sigue PENDING/null.
         when(mongo.findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(Payment.class)))
@@ -69,7 +76,7 @@ class PaymentServiceImplTest {
     }
 
     static Payment pending(String id, String orgId, BigDecimal amount, List<String> chargeIds) {
-        Payment p = Payment.newPayment(orgId, "A1", "A1-1", chargeIds, amount, PaymentMethod.TRANSFER, null);
+        Payment p = Payment.newPayment(orgId, "A1", "A1-1", chargeIds, amount, PaymentMethod.TRANSFER, null, Instant.EPOCH);
         p.setId(id);
         p.setReconciliationStatus(ReconciliationStatus.PENDING);
         return p;
@@ -97,7 +104,7 @@ class PaymentServiceImplTest {
 
     private Charge charge(String id, String amount, Instant due) {
         Charge c = Charge.newCharge("A", "A1", "A1-1", "fs", ChargeType.REGULAR, "Cuota",
-                new BigDecimal(amount), "2026-12", due, null);
+                new BigDecimal(amount), "2026-12", due, null, Instant.EPOCH);
         c.setId(id);
         store.put(id, c);
         when(chargeRepo.findById(id)).thenAnswer(inv -> Optional.ofNullable(store.get(id)));

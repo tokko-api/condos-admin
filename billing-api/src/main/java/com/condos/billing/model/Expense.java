@@ -50,8 +50,8 @@ public class Expense {
     public static Expense newExpense(String orgId, String boardId, String concept, ExpenseCategory category,
                                       String providerName, BigDecimal amount, PaymentMethod method,
                                       LocalDate expenseDate, String receiptFileId, String receiptFileName,
-                                      String notes, String registeredBy) {
-        Instant now = Instant.now();
+                                      String notes, String registeredBy,
+                                      Instant now) { // S2-05: reloj del BusinessCalendar
         return Expense.builder()
                 .orgId(orgId)
                 .boardId(boardId)

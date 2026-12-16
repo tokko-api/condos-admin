@@ -31,6 +31,11 @@ http:
           - cors-allow-local
 
   routers:
+    # S2-02 / A5 (defensa en el borde): ningún router enruta rutas con un segmento "internal"
+    # (/internal/**, /condos/api/*/internal/**) ni Swagger (/v3/api-docs, /swagger-ui). Al no coincidir
+    # ningún router, Traefik responde 404 nativo. Se borraron r-user-internal, r-auth-swagger y
+    # r-dashboard (y el compose pone --api.dashboard=false). Los internos se llaman solo por la red de
+    # Docker (http://<svc>:8080/internal/...). traefik_dynamic.local.yml (solo dev) puede conservarlos.
     # NOTA: r-tokko-web deshabilitado - el servicio "tokko-web" (sitio de marketing)
     # no forma parte de este docker-compose. Habilitar cuando ese contenedor
     # se despliegue (aquí o en otro droplet/gateway).
@@ -42,7 +47,7 @@ http:
     #     certResolver: le
     # ====== APIs (todas bajo api.condosadmin.site) ======
     r-auth:
-      rule: "Host(`api.condosadmin.site`) && PathPrefix(`/condos/api/auth`)"
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/auth`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-auth
       entryPoints: ["websecure"]
       middlewares: ["cors-chain"]
@@ -50,7 +55,7 @@ http:
         certResolver: le
 
     r-tenant:
-      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/tenant`) || PathPrefix(`/condos/api/admin/tenant`))"
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/tenant`) || PathPrefix(`/condos/api/admin/tenant`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-tenant
       entryPoints: ["websecure"]
       middlewares: ["cors-chain"]
@@ -58,22 +63,16 @@ http:
         certResolver: le
 
     r-user:
-      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/user`) || PathPrefix(`/condos/api/admin/user`))"
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/user`) || PathPrefix(`/condos/api/admin/user`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-user
       entryPoints: ["websecure"]
       middlewares: ["cors-chain"]
       tls:
         certResolver: le
 
-    r-user-internal:
-      rule: "Host(`api.condosadmin.site`) && PathPrefix(`/internal/users`)"
-      service: s-user
-      entryPoints: ["websecure"]
-      tls:
-        certResolver: le
 
     r-board:
-      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/board`) || PathPrefix(`/condos/api/files`))"
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/board`) || PathPrefix(`/condos/api/files`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-board
       entryPoints: ["websecure"]
       middlewares: ["cors-chain"]
@@ -81,30 +80,14 @@ http:
         certResolver: le
 
     r-billing:
-      rule: "Host(`api.condosadmin.site`) && PathPrefix(`/condos/api/billing`)"
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/billing`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-billing
       entryPoints: ["websecure"]
       middlewares: ["cors-chain"]
       tls:
         certResolver: le
 
-    r-auth-swagger:
-      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/auth/swagger-ui`) || PathPrefix(`/condos/api/auth/v3/api-docs`))"
-      service: s-auth
-      entryPoints: ["websecure"]
-      middlewares: ["cors-chain"]
-      tls:
-        certResolver: le
 
-    # Dashboard Traefik (opcional: puedes usar otro subdominio tipo traefik.condosadmin.site)
-    r-dashboard:
-      rule: "Host(`api.condosadmin.site`) && PathPrefix(`/dashboard`)"
-      entryPoints: ["websecure"]
-      service: "api@internal"
-      tls:
-        certResolver: le
-      # si no tienes 'dash-auth' definido, quítalo o créalo
-      # middlewares: ["dash-auth"]
     # Frontend web (Expo export estático servido por nginx en el contenedor 'frontend').
     # Solo el apex condosadmin.site (www no tiene registro DNS todavía; si lo agregas,
     # añade Host(`www.condosadmin.site`) aquí).

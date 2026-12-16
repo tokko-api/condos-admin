@@ -15,7 +15,6 @@ import org.springframework.stereotype.Service;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.YearMonth;
-import java.time.ZoneOffset;
 import java.util.Comparator;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -37,11 +36,12 @@ public class BillingStatsService {
 
     private final ChargeRepository chargeRepo;
     private final ExpenseRepository expenseRepo;
+    private final com.condos.billing.time.BusinessCalendar calendar; // S2-05: periodo actual en CDMX, no UTC
 
     public List<BoardCollectionRes> collectionByBoard(String orgId, String period) {
         String effectivePeriod = (period != null && !period.isBlank())
                 ? period
-                : YearMonth.now(ZoneOffset.UTC).toString(); // "2026-08"
+                : calendar.currentPeriod().toString(); // "2026-08"
 
         List<Charge> charges = chargeRepo.findByOrgIdAndPeriod(orgId, effectivePeriod);
 
@@ -74,7 +74,7 @@ public class BillingStatsService {
     public List<BoardExpenseRes> expensesByBoard(String orgId, String period) {
         String effectivePeriod = (period != null && !period.isBlank())
                 ? period
-                : YearMonth.now(ZoneOffset.UTC).toString();
+                : calendar.currentPeriod().toString();
 
         List<Expense> expenses = expenseRepo.findByOrgIdAndPeriod(orgId, effectivePeriod);
 
@@ -95,7 +95,7 @@ public class BillingStatsService {
     public List<ExpenseCategoryBreakdownRes> expensesByCategory(String orgId, String boardId, String period) {
         String effectivePeriod = (period != null && !period.isBlank())
                 ? period
-                : YearMonth.now(ZoneOffset.UTC).toString();
+                : calendar.currentPeriod().toString();
 
         List<Expense> expenses = expenseRepo.findByOrgIdAndPeriod(orgId, effectivePeriod);
 

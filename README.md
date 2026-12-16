@@ -72,7 +72,13 @@ nano .env
 | `MONGO_INITDB_ROOT_USERNAME`| Usuario de MongoDB                             |
 | `MONGO_INITDB_ROOT_PASSWORD`| Password de MongoDB                           |
 | `MINIO_ROOT_USER`           | Usuario de MinIO                              |
-| `MINIO_ROOT_PASSWORD`       | Password de MinIO                             |
+| `MINIO_ROOT_PASSWORD`       | Password de MinIO (root; solo lo usa `minio-init`) |
+| `MINIO_SERVICE_ACCESS_KEY` / `MINIO_SERVICE_SECRET_KEY` | Usuario de servicio de board-api (S2-02, política limitada al bucket) |
+| `INTERNAL_AUTH_USER_SECRET` | Secreto interno auth-api <-> user-api (>= 24 bytes) |
+| `BOOTSTRAP_SUPERADMIN_EMAIL` / `_PASSWORD` | Opcionales: crean el primer SUPERADMIN una sola vez (S2-02). Borrar tras el primer login |
+
+Ningún secreto tiene valor por defecto: si falta, `docker compose config` falla o el servicio no arranca.
+Las cuentas `superadmin@system.local` solo se siembran con el perfil `local` (desde el IDE).
 
 **Generar JWT_SECRET seguro:**
 ```bash

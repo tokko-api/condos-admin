@@ -40,8 +40,8 @@ public class Payment {
     private Instant updatedAt;
 
     public static Payment newPayment(String orgId, String boardId, String unitId, List<String> chargeIds,
-                                      BigDecimal amount, PaymentMethod method, String receiptFileId) {
-        Instant now = Instant.now();
+                                      BigDecimal amount, PaymentMethod method, String receiptFileId,
+                                      Instant now) { // S2-05: reloj del BusinessCalendar
         return Payment.builder()
                 .orgId(orgId)
                 .boardId(boardId)

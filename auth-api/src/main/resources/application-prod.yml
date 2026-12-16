@@ -1,0 +1,27 @@
+# S2-11 (S2-SEC-04 / SEC-22): perfil prod. Defensa en profundidad además de Traefik:
+# sin Swagger/OpenAPI, actuator solo health (sin detalles) y errores sin detalles internos.
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never
+
+server:
+  error:
+    include-message: never
+    include-stacktrace: never
+    include-binding-errors: never
+    include-exception: false
+
+app:
+  errors:
+    verbose: false

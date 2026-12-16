@@ -22,13 +22,15 @@ import java.util.Optional;
 public class ExpenseServiceImpl implements ExpenseService {
 
     private final ExpenseRepository expenses;
+    private final com.condos.billing.time.BusinessCalendar calendar; // S2-05
 
     @Override
     public Expense create(String orgId, String boardId, String concept, ExpenseCategory category, String providerName,
                            BigDecimal amount, PaymentMethod method, LocalDate expenseDate,
                            String receiptFileId, String receiptFileName, String notes, String registeredBy) {
+        ReceiptKeys.requireExpenseReceipt(orgId, receiptFileId); // S2-04
         Expense e = Expense.newExpense(orgId, boardId, concept, category, providerName, amount, method,
-                expenseDate, receiptFileId, receiptFileName, notes, registeredBy);
+                expenseDate, receiptFileId, receiptFileName, notes, registeredBy, calendar.now());
         return expenses.save(e);
     }
 
@@ -56,7 +58,7 @@ public class ExpenseServiceImpl implements ExpenseService {
         Expense e = expenses.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "expense not found"));
         e.setStatus(ExpenseStatus.CANCELLED);
-        e.setUpdatedAt(java.time.Instant.now());
+        e.setUpdatedAt(calendar.now());
         return expenses.save(e);
     }
 }

@@ -24,6 +24,12 @@
         <java.version>17</java.version>
         <spring-boot.version>3.3.3</spring-boot.version>
         <jjwt.version>0.11.5</jjwt.version>
+        <!-- S2-01: Lombok es solo de compilación (annotation processor). 1.18.42 soporta JDK 17-25.
+             Se fija aquí porque con el BOM importado (sin starter-parent) no se puede sobrescribir lombok.version. -->
+        <lombok.version>1.18.42</lombok.version>
+        <!-- S2-09 (QA-S2-B4): Testcontainers >= 1.21 negocia la API de Docker (Docker 29 rechaza la 1.32
+             que usa la 1.19.8 del BOM de Boot 3.3). Solo scope test. -->
+        <testcontainers.version>1.21.4</testcontainers.version>
         <!-- importante para @PathVariable sin nombre -->
         <maven.compiler.parameters>true</maven.compiler.parameters>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
@@ -31,12 +37,26 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- S2-09: va ANTES del BOM de Spring Boot para que gane su versión (primer import gana) -->
+            <dependency>
+                <groupId>org.testcontainers</groupId>
+                <artifactId>testcontainers-bom</artifactId>
+                <version>${testcontainers.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-dependencies</artifactId>
                 <version>${spring-boot.version}</version>
                 <type>pom</type>
                 <scope>import</scope>
+            </dependency>
+            <!-- S2-01: misma versión para la dependencia y para el annotation processor -->
+            <dependency>
+                <groupId>org.projectlombok</groupId>
+                <artifactId>lombok</artifactId>
+                <version>${lombok.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
@@ -49,15 +69,52 @@
                     <artifactId>maven-compiler-plugin</artifactId>
                     <version>3.11.0</version>
                     <configuration>
-                        <source>${java.version}</source>
-                        <target>${java.version}</target>
+                        <!-- S2-01: bytecode 17 con cualquier JDK 17-25 (release también fija la API del JDK) -->
+                        <release>${java.version}</release>
                         <parameters>${maven.compiler.parameters}</parameters>
+                        <!-- JDK 23+ ya no ejecuta annotation processors implícitos: Lombok se declara explícito -->
+                        <annotationProcessorPaths>
+                            <path>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok</artifactId>
+                                <version>${lombok.version}</version>
+                            </path>
+                        </annotationProcessorPaths>
                     </configuration>
                 </plugin>
                 <plugin>
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>
                     <version>${spring-boot.version}</version>
+                    <!-- S2-11 (S2-SEC-03): Lombok es solo de compilación; fuera de BOOT-INF/lib -->
+                    <configuration>
+                        <excludes>
+                            <exclude>
+                                <groupId>org.projectlombok</groupId>
+                                <artifactId>lombok</artifactId>
+                            </exclude>
+                        </excludes>
+                    </configuration>
+                </plugin>
+                <!-- S2-03 (A2): clases *IT (Testcontainers) en verify. Sin Docker o sin la imagen quedan SKIPPED;
+                     en CI un paso falla si hay IT omitidos o 0 IT (un IT omitido nunca da verde). -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-failsafe-plugin</artifactId>
+                    <version>3.2.5</version>
+                    <configuration>
+                        <argLine>-Duser.timezone=UTC</argLine>
+                        <!-- el jar ya está reempaquetado por spring-boot (BOOT-INF): usar las clases -->
+                        <classesDirectory>${project.build.outputDirectory}</classesDirectory>
+                    </configuration>
+                    <executions>
+                        <execution>
+                            <goals>
+                                <goal>integration-test</goal>
+                                <goal>verify</goal>
+                            </goals>
+                        </execution>
+                    </executions>
                 </plugin>
                 <plugin>
                     <groupId>org.apache.maven.plugins</groupId>
@@ -71,5 +128,11 @@
                 </plugin>
             </plugins>
         </pluginManagement>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-failsafe-plugin</artifactId>
+            </plugin>
+        </plugins>
     </build>
 </project>

@@ -1,5 +1,7 @@
 server:
   port: 8080
+  tomcat:
+    max-swallow-size: 11MB
 
 spring:
   autoconfigure:
@@ -14,6 +16,11 @@ spring:
       uri: ${SPRING_DATA_MONGODB_URI}
   main:
     allow-bean-definition-overriding: true
+  # S2-04: 10 MB por archivo, aplicado antes de leer todo el cuerpo (413 JSON en FilesExceptionHandler)
+  servlet:
+    multipart:
+      max-file-size: 10MB
+      max-request-size: 11MB
 
 management:
   endpoints:
@@ -45,14 +52,23 @@ app:
       issuer: condos-auth
       expires-minutes: ${JWT_EXPIRES_MINUTES:240}
 
-# MinIO Object Storage Configuration
+# S2-06 / A5: secreto del par billing-api -> board-api, SIN default (>= 24 bytes o no arranca).
+internal:
+  board:
+    secret: ${INTERNAL_BOARD_SECRET}
+
+# Almacenamiento de objetos S3-compatible (S2-02 / S2-04): MinIO en dev/CI, DigitalOcean Spaces en prod.
+# board-api usa un USUARIO DE SERVICIO (política limitada al bucket), nunca el root; sin defaults de
+# credenciales: si faltan, no arranca. Al arrancar solo VERIFICA el bucket (no lo crea) y no hay presign.
+# Nombres del compose (DevOps): MINIO_*; se aceptan también los alias S3_*.
 minio:
-  endpoint: ${MINIO_ENDPOINT:http://minio:9000}
-  accessKey: ${MINIO_ROOT_USER:minioadmin}
-  secretKey: ${MINIO_ROOT_PASSWORD:minioadmin}
-  bucket: ${MINIO_BUCKET:condos-attachments}
-  region: ${MINIO_REGION:us-east-1}
-  presignMinutes: ${MINIO_PRESIGN_MINUTES:10}
+  endpoint: ${S3_ENDPOINT:${MINIO_ENDPOINT:http://minio:9000}}
+  accessKey: ${S3_ACCESS_KEY:${MINIO_SERVICE_ACCESS_KEY}}
+  secretKey: ${S3_SECRET_KEY:${MINIO_SERVICE_SECRET_KEY}}
+  bucket: ${S3_BUCKET:${MINIO_BUCKET:condos-attachments}}
+  region: ${S3_REGION:${MINIO_REGION:us-east-1}}
+  # true = path-style (MinIO); false = virtual-host (DO Spaces / AWS S3)
+  path-style: ${S3_PATH_STYLE:${MINIO_PATH_STYLE:true}}
 
 # Public API URLs (for generating public links)
 public:
@@ -60,12 +76,3 @@ public:
     base: ${PUBLIC_API_BASE:https://api.condosadmin.site}
   minio:
     base: ${PUBLIC_MINIO_BASE:https://api.condosadmin.site/minio}
-
-# Storage Configuration
-storage:
-  bucket: ${MINIO_BUCKET:condos-attachments}
-  externalEndpoint: ${PUBLIC_API_BASE:https://api.condosadmin.site}
-  region: ${MINIO_REGION:us-east-1}
-  accessKey: ${MINIO_ROOT_USER:minioadmin}
-  secretKey: ${MINIO_ROOT_PASSWORD:minioadmin}
-  expiresSeconds: ${STORAGE_PRESIGN_SECONDS:600}

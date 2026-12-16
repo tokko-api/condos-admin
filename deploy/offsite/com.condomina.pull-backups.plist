@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  LaunchAgent de la copia externa de backups (S2-13 / D6). Mac mini M2 de Jorge.
+  Corre a diario a las 03:30 hora local (CDMX). El backup del droplet corre a las 03:20 UTC
+  (21:20 CDMX del día anterior), así que a esta hora ya está en Spaces. Si la Mac estaba dormida,
+  launchd lo ejecuta al despertar.
+
+  Instalación (ver GO-LIVE §7b):
+    1. Copiar el script:  install -m 700 deploy/offsite/pull-backups.sh ~/bin/condomina-pull-backups.sh
+    2. Reemplazar __HOME__ por tu carpeta de usuario (p. ej. /Users/jorge) en este archivo y copiarlo:
+         sed "s#__HOME__#$HOME#g" deploy/offsite/com.condomina.pull-backups.plist \
+           > ~/Library/LaunchAgents/com.condomina.pull-backups.plist
+    3. plutil -lint ~/Library/LaunchAgents/com.condomina.pull-backups.plist
+    4. launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.condomina.pull-backups.plist
+    5. Probar ya:  launchctl kickstart -k gui/$(id -u)/com.condomina.pull-backups
+       Ver:        tail ~/Library/Logs/condomina/pull-backups.log ; cat ~/Library/Logs/condomina/pull-backups.status
+    Desinstalar:   launchctl bootout gui/$(id -u)/com.condomina.pull-backups
+  Es un LaunchAgent (sesión de usuario) para poder leer el Llavero y mostrar notificaciones:
+  la Mac debe tener la sesión de Jorge iniciada (inicio de sesión automático o sesión abierta).
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.condomina.pull-backups</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__HOME__/bin/condomina-pull-backups.sh</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>3</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/condomina/launchd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/condomina/launchd.err.log</string>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>RunAtLoad</key>
+  <false/>
+</dict>
+</plist>

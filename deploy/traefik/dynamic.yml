@@ -1,0 +1,118 @@
+# Traefik — configuración dinámica de PRODUCCIÓN (S2-02 parte OPS, S2-07, S2-08).
+# La usa SOLO deploy/docker-compose.prod.yml. gateway/traefik_dynamic*.yml quedan para dev.
+#
+# Superficie (A5 / Seguridad S2-02 §5):
+# - Cada router excluye cualquier segmento `internal` (también `internal;...`) y Swagger/OpenAPI.
+#   Si ningún router coincide, Traefik responde 404 nativo.
+# - No hay dashboard (--api.dashboard=false), ni r-user-internal, ni r-auth-swagger.
+# - CORS: NO se configura aquí. Una sola capa = Spring (shared-lib CorsConfig) — S2-08 §2.
+# - `security-headers` se aplica a todo el entrypoint websecure desde la línea de comandos.
+http:
+  middlewares:
+    security-headers:
+      headers:
+        stsSeconds: 31536000
+        stsIncludeSubdomains: true
+        forceSTSHeader: true
+        contentTypeNosniff: true
+        frameDeny: true
+        referrerPolicy: "strict-origin-when-cross-origin"
+        permissionsPolicy: "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        customResponseHeaders:
+          Server: ""
+          X-Powered-By: ""
+
+    # API: JSON y descargas. S2-04 pone su propio CSP en descargas (más estricto o igual).
+    api-csp:
+      headers:
+        contentSecurityPolicy: "default-src 'none'; frame-ancestors 'none'; sandbox"
+
+    # Web (export de Expo). 'unsafe-inline' en estilos lo exige react-native-web.
+    # Si el navegador reporta un <script> inline bloqueado, agregar su hash 'sha256-...'
+    # a script-src (no 'unsafe-inline'). Ver GO-LIVE §8.
+    web-csp:
+      headers:
+        contentSecurityPolicy: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://api.condosadmin.site; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+
+  routers:
+    r-auth:
+      rule: "Host(`api.condosadmin.site`) && PathPrefix(`/condos/api/auth`) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      service: s-auth
+      entryPoints: ["websecure"]
+      middlewares: ["api-csp"]
+      tls:
+        certResolver: le
+
+    r-tenant:
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/tenant`) || PathPrefix(`/condos/api/admin/tenant`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      service: s-tenant
+      entryPoints: ["websecure"]
+      middlewares: ["api-csp"]
+      tls:
+        certResolver: le
+
+    r-user:
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/user`) || PathPrefix(`/condos/api/admin/user`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      service: s-user
+      entryPoints: ["websecure"]
+      middlewares: ["api-csp"]
+      tls:
+        certResolver: le
+
+    r-board:
+      rule: "Host(`api.condosadmin.site`) && (PathPrefix(`/condos/api/board`) || PathPrefix(`/condos/api/files`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      service: s-board
+      entryPoints: ["websecure"]
+      middlewares: ["api-csp"]
+      tls:
+        certResolver: le
+
+    r-billing:
+      rule: "Host(`api.condosadmin.site`) && PathPrefix(`/condos/api/billing`) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      service: s-billing
+      entryPoints: ["websecure"]
+      middlewares: ["api-csp"]
+      tls:
+        certResolver: le
+
+    # Web en el apex. Si se confirma app.condosadmin.site (D2), agregar el Host aquí
+    # y en APP_CORS_ALLOWED_ORIGINS, y crear el registro DNS ANTES del deploy (ACME).
+    r-frontend:
+      rule: "Host(`condosadmin.site`)"
+      service: s-frontend
+      entryPoints: ["websecure"]
+      middlewares: ["web-csp"]
+      tls:
+        certResolver: le
+
+  services:
+    s-auth:
+      loadBalancer:
+        servers:
+          - url: "http://auth-api:8080"
+    s-tenant:
+      loadBalancer:
+        servers:
+          - url: "http://tenant-api:8080"
+    s-user:
+      loadBalancer:
+        servers:
+          - url: "http://user-api:8080"
+    s-board:
+      loadBalancer:
+        servers:
+          - url: "http://board-api:8080"
+    s-billing:
+      loadBalancer:
+        servers:
+          - url: "http://billing-api:8080"
+    s-frontend:
+      loadBalancer:
+        servers:
+          - url: "http://frontend:80"
+
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12
+      sniStrict: true

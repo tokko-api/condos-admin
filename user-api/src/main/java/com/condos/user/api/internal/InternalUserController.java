@@ -6,8 +6,13 @@ import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
 
+/**
+ * S2-02 / A5: internos en la raíz {@code /internal/users/**} (antes bajo el prefijo público
+ * {@code /condos/api/user/internal}, publicado por Traefik y sin validar secreto: SEC-07).
+ * {@code InternalSecretFilter} valida {@code X-Internal-Secret} antes de llegar aquí.
+ */
 @RestController
-@RequestMapping("/condos/api/user/internal/users")
+@RequestMapping("/internal/users")
 public class InternalUserController {
 
     private final UserProfileRepository repo;

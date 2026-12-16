@@ -5,6 +5,8 @@
 .env.*
 !.env.example
 *.env
+# S2-03: keyfile del replica set de Mongo (se genera en cada máquina)
+secrets/
 
 # ===========================================
 # Build Outputs
@@ -43,6 +45,9 @@ Thumbs.db
 volumes/
 minio-data/
 acme.json
+secrets/
+mongo-keyfile
+*.age
 
 # ===========================================
 # Logs & Temporary Files
@@ -96,3 +101,6 @@ coverage/
 docker-compose.override.yml
 .env
 acme.json
+secrets/
+mongo-keyfile
+*.age

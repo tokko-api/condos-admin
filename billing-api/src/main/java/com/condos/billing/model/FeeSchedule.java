@@ -40,8 +40,7 @@ public class FeeSchedule {
 
     public static FeeSchedule newSchedule(String orgId, String boardId, String name, BigDecimal amount,
                                            String currency, FeeFrequency frequency, int dueDayOfPeriod,
-                                           String createdBy) {
-        Instant now = Instant.now();
+                                           String createdBy, Instant now) { // S2-05: reloj del BusinessCalendar
         return FeeSchedule.builder()
                 .orgId(orgId)
                 .boardId(boardId)

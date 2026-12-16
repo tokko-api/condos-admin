@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# compose-smoke (S2-07, QA-S2-02g/i/k/l/m, S2-04n, S2-06n, superficie de S2-08).
+# Levanta el compose de PRODUCCIÓN (deploy/docker-compose.prod.yml + overlay MinIO) con
+# imágenes construidas localmente, un .env generado al vuelo (openssl rand) y un certificado
+# autofirmado, y verifica con curl lo que debe ver internet.
+#
+# Uso (CI o local con Docker; con Podman: alias docker=podman y `podman compose`):
+#   IMAGE_PREFIX=local/condos API_TAG=v0.0.0 deploy/smoke/compose-smoke.sh
+# Variables opcionales: MINIO_IMAGE / MINIO_MC_IMAGE (si no, resuelve el digest de :latest /
+# :latest-dev de Chainguard), WEB_IMAGE/WEB_TAG (default nginx:1.27-alpine), KEEP=1 (no baja
+# el stack al terminar), STRICT_CORS=1 (la verificación de CORS localhost pasa a ser error).
+# Comillas simples a propósito: las variables se expanden DENTRO del contenedor.
+# shellcheck disable=SC2016,SC2015
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+STACK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/condos-smoke.XXXXXX")"
+API_HOST=api.condosadmin.site
+# Puertos del host para Traefik en el smoke: en los runners de GitHub el 443 puede estar ocupado.
+HTTP_PORT="${SMOKE_HTTP_PORT:-18080}"
+HTTPS_PORT="${SMOKE_HTTPS_PORT:-18443}"
+FAILS=0
+ok()   { printf '  OK    %s\n' "$*"; }
+bad()  { printf '  FALLA %s\n' "$*"; FAILS=$((FAILS + 1)); }
+warn() { printf '  AVISO %s\n' "$*"; [[ -n "${GITHUB_ACTIONS:-}" ]] && echo "::warning::$*"; return 0; }
+
+export IMAGE_PREFIX="${IMAGE_PREFIX:-local/condos}"
+export API_TAG="${API_TAG:-v0.0.0}"
+export WEB_IMAGE="${WEB_IMAGE:-nginx}"
+export WEB_TAG="${WEB_TAG:-1.27-alpine}"
+
+resolve_digest() {  # repo:tag -> repo@sha256:...
+  local ref="$1" d
+  d="$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')"
+  echo "${ref%:*}@${d}"
+}
+MINIO_IMAGE="${MINIO_IMAGE:-$(resolve_digest cgr.dev/chainguard/minio:latest)}"
+MINIO_MC_IMAGE="${MINIO_MC_IMAGE:-$(resolve_digest cgr.dev/chainguard/minio-client:latest-dev)}"
+
+echo "== Preparando stack en $STACK"
+cp -R "$ROOT/deploy/." "$STACK/"
+mkdir -p "$STACK/secrets"
+openssl rand -base64 756 > "$STACK/secrets/mongo-keyfile"
+chmod 400 "$STACK/secrets/mongo-keyfile"
+# Certificado autofirmado para los dos hosts (en prod lo emite Let's Encrypt).
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$API_HOST" \
+  -addext "subjectAltName=DNS:$API_HOST,DNS:condosadmin.site" \
+  -keyout "$STACK/traefik/ci.key" -out "$STACK/traefik/ci.crt" 2>/dev/null
+cat > "$STACK/traefik/ci-tls.yml" <<'EOF'
+tls:
+  certificates:
+    - certFile: /etc/traefik/dynamic/ci.crt
+      keyFile: /etc/traefik/dynamic/ci.key
+EOF
+
+r() { openssl rand -hex "$1"; }
+APP_U="app$(r 4)"; APP_P="$(r 24)"
+BOOT_EMAIL="root-$(r 3)@ci.condosadmin.site"; BOOT_PWD="Ci-$(r 12)"
+cat > "$STACK/.env" <<EOF
+ACME_EMAIL=ci@condosadmin.site
+APP_CORS_ALLOWED_ORIGINS=https://condosadmin.site
+MONGO_KEYFILE=$STACK/secrets/mongo-keyfile
+MONGO_INITDB_ROOT_USERNAME=root$(r 4)
+MONGO_INITDB_ROOT_PASSWORD=$(r 24)
+APP_MONGO_USER=$APP_U
+APP_MONGO_PASSWORD=$APP_P
+MONGO_BACKUP_USER=backup$(r 4)
+MONGO_BACKUP_PASSWORD=$(r 24)
+SPRING_DATA_MONGODB_URI=mongodb://$APP_U:$APP_P@mongo:27017/condos?replicaSet=rs0&authSource=condos
+JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')
+INTERNAL_AUTH_USER_SECRET=$(r 32)
+INTERNAL_BOARD_SECRET=$(r 32)
+OBJECT_STORAGE=minio
+S3_ENDPOINT=http://minio:9000
+S3_REGION=us-east-1
+S3_BUCKET=condos-attachments
+S3_ACCESS_KEY=svc$(r 8)
+S3_SECRET_KEY=$(r 24)
+MINIO_IMAGE=$MINIO_IMAGE
+MINIO_MC_IMAGE=$MINIO_MC_IMAGE
+MINIO_ROOT_USER=root$(r 8)
+MINIO_ROOT_PASSWORD=$(r 24)
+MAILGUN_API_KEY=ci-not-a-key
+MAILGUN_DOMAIN=ci.invalid
+BOOTSTRAP_SUPERADMIN_EMAIL=$BOOT_EMAIL
+BOOTSTRAP_SUPERADMIN_PASSWORD=$BOOT_PWD
+EOF
+chmod 600 "$STACK/.env"
+envv() { grep -E "^$1=" "$STACK/.env" | cut -d= -f2-; }
+
+# Overlay solo del smoke: Traefik publica en puertos altos de loopback (prod sigue en 80/443).
+cat > "$STACK/docker-compose.smoke-ports.yml" <<EOF2
+services:
+  traefik:
+    ports: !override
+      - "127.0.0.1:${HTTP_PORT}:80"
+      - "127.0.0.1:${HTTPS_PORT}:443"
+EOF2
+dc() { docker compose --project-name condos --env-file "$STACK/.env" \
+         -f "$STACK/docker-compose.prod.yml" -f "$STACK/docker-compose.minio.yml" \
+         -f "$STACK/docker-compose.smoke-ports.yml" "$@"; }
+cleanup() {
+  local rc=$?
+  if (( rc != 0 || FAILS > 0 )); then
+    echo "== Logs (últimas 200 líneas por servicio)"
+    dc logs --no-color --tail 200 || true
+  fi
+  [[ -n "${KEEP:-}" ]] || dc down -v --remove-orphans >/dev/null 2>&1 || true
+  rm -rf "$STACK"
+}
+trap cleanup EXIT
+
+echo "== QA-S2-07c: sin API_TAG el compose de prod NO valida"
+if API_TAG='' dc config -q 2>/dev/null; then bad "compose config sin API_TAG debió fallar"; else ok "config sin API_TAG -> error"; fi
+if grep -nE '^\s+build:' "$STACK/docker-compose.prod.yml" "$STACK/docker-compose.minio.yml"; then bad "hay build: en el compose de prod"; else ok "sin build: en prod"; fi
+dc config -q
+
+echo "== Levantando (timeout 480 s)"
+dc up -d --pull missing
+deadline=$((SECONDS + 480))
+while :; do
+  pending=0
+  for c in $(dc ps -a -q); do
+    name="$(docker inspect -f '{{.Name}}' "$c")"
+    st="$(docker inspect -f '{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{end}}|{{.State.ExitCode}}' "$c")"
+    case "$st" in
+      running\|healthy\|*|running\|\|*) ;;                       # sano o sin healthcheck
+      exited\|\|0) [[ "$name" == *minio-init* ]] || pending=1 ;;  # one-shot OK
+      exited*|dead*) echo "contenedor caído: $name ($st)"; exit 1 ;;
+      *) pending=1 ;;
+    esac
+  done
+  (( pending == 0 )) && break
+  (( SECONDS < deadline )) || { echo "timeout esperando healthchecks"; dc ps -a; exit 1; }
+  sleep 5
+done
+ok "todos los servicios sanos; minio-init terminó con 0"
+dc ps
+
+code() {  # code <método> <ruta> [args curl...] -> código HTTP vía Traefik (HTTPS_PORT)
+  local m="$1" p="$2"; shift 2
+  curl -sk -o /dev/null -w '%{http_code}' --path-as-is --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" \
+    -X "$m" "$@" "https://$API_HOST:$HTTPS_PORT$p"
+}
+expect() {  # expect <código> <método> <ruta> [args]
+  local want="$1" got; shift
+  got="$(code "$@")"
+  if [[ "$got" == "$want" ]]; then ok "$2 $want"; else bad "$2 esperado $want, obtuvo $got"; fi
+}
+
+echo "== Superficie desde internet (S2-02 §5, QA-S2-02k, QA-S2-06n, S2-08 §3)"
+for p in \
+  /internal/users/x /internal/auth/accounts /internal/boards/000000000000000000000000/units \
+  /condos/api/auth/internal/accounts/by-email?email=a@b.c /condos/api/user/internal/users/x \
+  '/condos/api/auth/internal;x/accounts' /condos/api/auth/INTERNAL/accounts \
+  /condos/api/board/internal/boards/x/units /condos/api/billing/internal/x \
+  /dashboard/ /api/rawdata /api/overview /api/http/routers \
+  /condos/api/auth/v3/api-docs /condos/api/auth/swagger-ui/index.html /condos/api/user/v3/api-docs \
+  /condos/api/billing/swagger-ui.html /actuator/health /actuator/env /minio/health/live; do
+  expect 404 GET "$p"
+done
+# S2-13: Traefik 3.8 rechaza caracteres codificados que abren "split view" con Spring.
+for p in /condos/api/auth/internal%2Faccounts '/condos/api/auth/internal%3Bx/accounts' /condos/api/auth/internal%5Caccounts; do
+  expect 400 GET "$p"
+done
+redir="$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $API_HOST" "http://127.0.0.1:$HTTP_PORT/condos/api/auth/ping")"
+[[ "$redir" =~ ^30[178]$ ]] && ok "HTTP -> HTTPS ($redir)" || bad "HTTP no redirige a HTTPS ($redir)"
+
+echo "== Headers de seguridad (S2-08 §3)"
+h="$(curl -sk -D - -o /dev/null --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" "https://$API_HOST:$HTTPS_PORT/condos/api/auth/ping" | tr -d '\r')"
+for hdr in 'strict-transport-security: max-age=31536000; includesubdomains' 'x-content-type-options: nosniff' \
+           'x-frame-options: deny' 'referrer-policy: strict-origin-when-cross-origin' 'permissions-policy:' \
+           "content-security-policy: default-src 'none'"; do
+  grep -qiF "$hdr" <<<"$h" && ok "header $hdr" || bad "falta header: $hdr"
+done
+grep -qi '^server:' <<<"$h" && bad "se expone el header Server" || ok "sin header Server"
+
+echo "== CORS (S2-08 §2: lista exacta, una capa)"
+acao() { curl -sk -D - -o /dev/null --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -X OPTIONS \
+  -H "Origin: $1" -H 'Access-Control-Request-Method: GET' "https://$API_HOST:$HTTPS_PORT/condos/api/auth/me" \
+  | tr -d '\r' | grep -i '^access-control-allow-origin:' || true; }
+[[ -z "$(acao https://evil.example)" ]] && ok "evil.example sin ACAO" || bad "evil.example recibe ACAO"
+[[ -n "$(acao https://condosadmin.site)" ]] && ok "condosadmin.site con ACAO" || bad "condosadmin.site sin ACAO"
+if [[ -n "$(acao http://localhost:8081)" ]]; then
+  if [[ -n "${STRICT_CORS:-}" ]]; then bad "localhost recibe ACAO en prod"; else warn "localhost recibe ACAO en prod (Spring aún no lee APP_CORS_ALLOWED_ORIGINS, SEC-24)"; fi
+else ok "localhost sin ACAO"; fi
+
+echo "== Cuentas (QA-S2-02l / 02b / 02g / 02i)"
+login() { code POST /condos/api/auth/login -H 'Content-Type: application/json' \
+  --data "{\"email\":\"$1\",\"password\":\"$2\"}"; }
+expect_login() { local got; got="$(login "$2" "$3")"; [[ "$got" == "$1" ]] && ok "login $4 -> $1" || bad "login $4 esperado $1, obtuvo $got"; }
+expect_login 401 superadmin@system.local changeme "sembrado (changeme)"
+expect_login 200 "$BOOT_EMAIL" "$BOOT_PWD" "bootstrap"
+dc restart user-api >/dev/null
+for _ in $(seq 1 30); do [[ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q user-api)")" == healthy ]] && break; sleep 4; done
+mongo_eval() { dc exec -T mongo sh -c 'mongosh --quiet --norc -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "$0"' "$1"; }
+n="$(mongo_eval 'let n=0; db.getSiblingDB("condos").getCollectionNames().forEach(c=>{ n+=db.getSiblingDB("condos").getCollection(c).countDocuments({"orgAssignments.role":"SUPERADMIN"}) }); print(n)' | tail -n1)"
+[[ "$n" == "1" ]] && ok "exactamente 1 perfil SUPERADMIN tras reinicio" || bad "perfiles SUPERADMIN = $n (esperado 1)"
+leaks="$(dc logs --no-color 2>&1 | grep -cF "$BOOT_PWD" || true)"
+[[ "$leaks" == "0" ]] && ok "la contraseña de bootstrap no aparece en logs" || bad "la contraseña de bootstrap aparece $leaks veces en logs"
+rs="$(mongo_eval 'print(db.hello().setName)' | tail -n1)"
+[[ "$rs" == "rs0" ]] && ok "Mongo en replica set rs0" || bad "Mongo sin replica set ($rs)"
+
+echo "== Internos por la red de Docker (A5: filtro de secreto, QA-S2-02j/k, S2-06n)"
+in_code() {  # in_code <servicio-origen> <url> [header-var]
+  local from="$1" url="$2" var="${3:-}"
+  if [[ -n "$var" ]]; then
+    dc exec -T "$from" sh -c 'curl -s -o /dev/null -w "%{http_code}" -H "X-Internal-Secret: $(printenv '"$var"')" "$0"' "$url"
+  else
+    dc exec -T "$from" sh -c 'curl -s -o /dev/null -w "%{http_code}" -H "X-Internal-Secret: wrong-wrong-wrong-wrong" "$0"' "$url"
+  fi
+}
+c="$(in_code auth-api http://user-api:8080/internal/users/by-email?email=x@y.z)"
+[[ "$c" == 401 || "$c" == 403 ]] && ok "user-api /internal con secreto incorrecto -> $c" || bad "user-api /internal con secreto incorrecto -> $c"
+c="$(in_code auth-api http://user-api:8080/internal/users/by-email?email=x@y.z INTERNAL_AUTH_USER_SECRET)"
+[[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "user-api /internal con secreto correcto -> $c" || bad "user-api /internal con secreto correcto -> $c"
+c="$(in_code billing-api http://board-api:8080/internal/boards/000000000000000000000000/units)"
+[[ "$c" == 401 || "$c" == 403 ]] && ok "board-api /internal con secreto incorrecto -> $c" || bad "board-api /internal con secreto incorrecto -> $c"
+c="$(in_code billing-api http://board-api:8080/internal/boards/000000000000000000000000/units INTERNAL_BOARD_SECRET)"
+[[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "board-api /internal con secreto correcto -> $c" || bad "board-api /internal con secreto correcto -> $c"
+
+echo "== MinIO: usuario de servicio acotado (QA-S2-02m)"
+svc_env="$STACK/.svc.env"
+printf 'MC_HOST_svc=http://%s:%s@minio:9000\n' "$(envv S3_ACCESS_KEY)" "$(envv S3_SECRET_KEY)" > "$svc_env"
+mc_svc() { docker run --rm --network condos_backend --env-file "$svc_env" --entrypoint mc "$MINIO_MC_IMAGE" "$@"; }
+# MinIO responde ListBuckets solo con los buckets a los que el usuario tiene acceso (no lo niega).
+# Lo que importa: no ve ni puede leer buckets ajenos. Se crea uno ajeno con root y se comprueba.
+mc_root() { docker run --rm --network condos_backend \
+  -e "MC_HOST_root=http://$(dc exec -T minio printenv MINIO_ROOT_USER | tr -d '\r'):$(dc exec -T minio printenv MINIO_ROOT_PASSWORD | tr -d '\r')@minio:9000" \
+  --entrypoint mc "$MINIO_MC_IMAGE" "$@"; }
+mc_root mb --ignore-existing root/smoke-ajeno >/dev/null 2>&1 || bad "no se pudo crear el bucket ajeno de prueba"
+vis="$(mc_svc ls svc/ 2>/dev/null || true)"
+[[ "$vis" == *smoke-ajeno* ]] && bad "el usuario de servicio ve buckets ajenos" || ok "ListBuckets no muestra buckets ajenos"
+mc_svc ls svc/smoke-ajeno >/dev/null 2>&1 && bad "el usuario de servicio puede listar un bucket ajeno" || ok "listar bucket ajeno denegado"
+mc_svc mb svc/otro-bucket >/dev/null 2>&1 && bad "el usuario de servicio puede crear buckets" || ok "crear bucket denegado"
+echo hola | mc_svc pipe svc/condos-attachments/ci/probe.txt >/dev/null 2>&1 && ok "PutObject en su bucket permitido" || bad "PutObject en su bucket denegado"
+
+echo "== Puertos publicados: solo Traefik 80/443"
+pub="$(docker ps --filter label=com.docker.compose.project=condos --format '{{.Names}} {{.Ports}}' | grep -- '->' | grep -v traefik || true)"
+[[ -z "$pub" ]] && ok "ningún otro contenedor publica puertos" || bad "puertos publicados fuera de Traefik: $pub"
+
+echo
+if (( FAILS > 0 )); then echo "compose-smoke: $FAILS verificaciones fallidas"; exit 1; fi
+echo "compose-smoke: todo OK"

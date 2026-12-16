@@ -1,5 +1,7 @@
 package com.condos.board.config;
 
+import com.condos.shared.security.InternalSecretFilter;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -25,7 +27,10 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http,
+                                                   @Value("${internal.board.secret:}") String internalSecret) throws Exception {
+        // S2-06 / A5: falla al arrancar si INTERNAL_BOARD_SECRET falta o tiene < 24 bytes (fail-closed).
+        var internalFilter = InternalSecretFilter.of("INTERNAL_BOARD_SECRET", internalSecret);
         http
                 .csrf(csrf -> csrf.disable())
                 .cors(Customizer.withDefaults())
@@ -38,13 +43,17 @@ public class SecurityConfig {
 
                 .authorizeHttpRequests(auth -> auth
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()   // ⬅️ preflight CORS
-                        .requestMatchers("/health", "/actuator/health", "/actuator/**").permitAll()
+                        // S2-11 (S2-SEC-04): solo health; el resto de /actuator queda autenticado (y en prod no se expone)
+                        .requestMatchers("/health", "/actuator/health", "/actuator/health/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
 
-                        // --- FILES (binario via proxy) ---
+                        // S2-06 / A5: internos solo con X-Internal-Secret válido (regla explícita, sin permitAll)
+                        .requestMatchers("/internal/**").hasAuthority(InternalSecretFilter.AUTHORITY)
+                        .requestMatchers("/condos/api/*/internal/**").denyAll()
+
+                        // --- FILES (S2-04: subida multipart con key del servidor; GET con autorización por key) ---
                         .requestMatchers(HttpMethod.GET,  "/condos/api/files/**").authenticated()
-                        .requestMatchers(HttpMethod.POST, "/condos/api/files/**").authenticated()
-                        .requestMatchers(HttpMethod.PUT,  "/condos/api/files/**").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/condos/api/files").authenticated()
 
                         .requestMatchers(HttpMethod.GET, "/condos/api/board/reports/**").authenticated()
                         .requestMatchers(HttpMethod.GET, "/condos/api/board/reports").authenticated()
@@ -52,7 +61,6 @@ public class SecurityConfig {
 
                         // ⚠️ con boardId en la ruta
                         .requestMatchers(HttpMethod.POST,
-                                "/condos/api/board/*/tasks/*/attachments/presign",
                                 "/condos/api/board/*/tasks/*/attachments/complete"
                         ).authenticated()
 
@@ -62,6 +70,7 @@ public class SecurityConfig {
                 )
 
                 // ⬅️ MUY IMPORTANTE: tu filtro antes del AnonymousAuthenticationFilter
+                .addFilterBefore(internalFilter, AnonymousAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthFilter, AnonymousAuthenticationFilter.class);
 
         return http.build();
