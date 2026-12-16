@@ -1,5 +1,7 @@
 package com.condos.user.security;
 
+import com.condos.shared.security.ManagementPolicy;
+
 import com.condos.user.domain.UserProfile;
 import com.condos.user.domain.UserProfileRepository;
 import com.condos.user.model.UserRole;
@@ -93,13 +95,19 @@ public class JwtAuth {
     public boolean canManageUserEverywhere(Authentication auth, String targetUserId) {
         if (auth == null || targetUserId == null) return false;
         UserProfile target = users.findById(targetUserId).orElse(null);
-        if (target == null || target.getOrgAssignments() == null || target.getOrgAssignments().isEmpty()) return false;
-        if (hasSuperadminAssignment(target)) return false;
+        if (target == null || target.getOrgAssignments() == null) return false;
+        // S3-12 (A6): la regla vive en ManagementPolicy (compartida con auth-api).
+        java.util.List<ManagementPolicy.Assignment> assignments = new java.util.ArrayList<>();
         for (UserProfile.OrgAssignment a : target.getOrgAssignments()) {
-            if (a.getOrgId() == null || a.getRole() == null) return false;
-            if (!outranks(auth, a.getOrgId().toHexString(), a.getRole().name())) return false;
+            assignments.add(new ManagementPolicy.Assignment(
+                    a.getOrgId() == null ? null : a.getOrgId().toHexString(),
+                    a.getRole() == null ? null : a.getRole().name()));
         }
-        return true;
+        java.util.Map<String, String> actor = new java.util.HashMap<>();
+        for (Map<String, String> m : orgs(auth)) {
+            if (m.get("orgId") != null) actor.putIfAbsent(m.get("orgId"), m.get("role"));
+        }
+        return ManagementPolicy.canManageEverywhere(actor, assignments);
     }
 
     /** S1-09: ¿puede gestionar una membresía concreta (orgId, rol actual)? */
@@ -166,21 +174,9 @@ public class JwtAuth {
      * por un no-superadmin. Roles desconocidos o null → false (sin NPE de Map.of).
      */
     private static boolean allows(String actorRole, String targetRole) {
-        UserRole actor = parseRole(actorRole);
-        UserRole target = parseRole(targetRole);
-        if (actor == null || target == null) return false;
-        if (target == UserRole.SUPERADMIN && actor != UserRole.SUPERADMIN) return false;
-        return UserRole.canManage(actor, target);
+        return ManagementPolicy.canManage(actorRole, targetRole); // S3-12 (A6)
     }
 
-    private static UserRole parseRole(String role) {
-        if (role == null) return null;
-        try {
-            return UserRole.valueOf(role.trim().toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException e) {
-            return null;
-        }
-    }
 
     /**
      * Devuelve el rol del usuario en un orgId específico, o {@code null} si no

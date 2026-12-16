@@ -7,6 +7,7 @@ import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.nio.charset.StandardCharsets;
@@ -16,6 +17,13 @@ import java.time.LocalDate;
 @RequestMapping("/condos/api/board/reports")
 public class ReportsController {
 
+    /**
+     * S3-12 (SEC-10): el orgId del request es solo un selector; se exige ADMINISTRADOR o SUPERVISOR en esa org
+     * del JWT (o SUPERADMIN). Ninguna pantalla de OPERATIVO/CONDOMINO usa estos endpoints.
+     */
+    static final String STAFF_REPORTS =
+            "@jwtAuth.isSuperadmin(authentication) or @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})";
+
     private final BoardReportsService svc;
 
     public ReportsController(BoardReportsService svc) {
@@ -23,6 +31,7 @@ public class ReportsController {
     }
 
     /* ===================== OVERVIEW ===================== */
+    @PreAuthorize(STAFF_REPORTS)
     @GetMapping
     public BoardReportRes get(
             @RequestParam String orgId,
@@ -34,6 +43,7 @@ public class ReportsController {
 
     /* ===================== EXPORTS ===================== */
 
+    @PreAuthorize(STAFF_REPORTS)
     @GetMapping(value = "/export/csv", produces = "text/csv; charset=UTF-8")
     public ResponseEntity<ByteArrayResource> exportCsv(
             @RequestParam String orgId,
@@ -44,6 +54,7 @@ public class ReportsController {
         return attachment(bytes, "text/csv", fileName(orgId, from, to, "csv"));
     }
 
+    @PreAuthorize(STAFF_REPORTS)
     @GetMapping(value = "/export/xlsx", produces = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     public ResponseEntity<ByteArrayResource> exportXlsx(
             @RequestParam String orgId,
@@ -56,6 +67,7 @@ public class ReportsController {
                 fileName(orgId, from, to, "xlsx"));
     }
 
+    @PreAuthorize(STAFF_REPORTS)
     @GetMapping(value = "/export/pdf", produces = MediaType.APPLICATION_PDF_VALUE)
     public ResponseEntity<ByteArrayResource> exportPdf(
             @RequestParam String orgId,

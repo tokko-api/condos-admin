@@ -56,7 +56,9 @@ public class SecurityConfig {
                                 "/v3/api-docs",
                                 "/v3/api-docs/**"
                         ).access((authn, ctx) -> new org.springframework.security.authorization.AuthorizationDecision(apiDocsEnabled))
+                        // El controller valida el JWT y la regla de SEC-06 (S3-12) en AccountManagementService.
                         .requestMatchers(HttpMethod.PATCH, "/condos/api/auth/users/**").permitAll()
+                        .requestMatchers(HttpMethod.PATCH, "/condos/api/auth/me/password").permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(internalFilter, UsernamePasswordAuthenticationFilter.class);
