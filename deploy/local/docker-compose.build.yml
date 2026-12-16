@@ -1,0 +1,18 @@
+# Overlay LOCAL de build (S3-11, `up.sh --build`): compila las 5 APIs con el Dockerfile común de la raíz
+# (etapa Maven con cache mount de ~/.m2). Rutas relativas a deploy/.
+# MAVEN_IMAGE solo se pasa si está definida en el entorno (p. ej. una imagen de Maven con la CA de un
+# proxy corporativo); si no, se usa la fijada por digest en el Dockerfile.
+x-build: &build
+  context: ..
+  dockerfile: Dockerfile
+services:
+  auth-api:
+    build: { <<: *build, args: [MODULE=auth-api, MAVEN_IMAGE] }
+  user-api:
+    build: { <<: *build, args: [MODULE=user-api, MAVEN_IMAGE] }
+  tenant-api:
+    build: { <<: *build, args: [MODULE=tenant-api, MAVEN_IMAGE] }
+  board-api:
+    build: { <<: *build, args: [MODULE=board-api, MAVEN_IMAGE] }
+  billing-api:
+    build: { <<: *build, args: [MODULE=billing-api, MAVEN_IMAGE] }

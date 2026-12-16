@@ -1,0 +1,122 @@
+# Traefik — configuración dinámica LOCAL (S3-11). La monta deploy/local/docker-compose.local.yml.
+# Misma superficie que deploy/traefik/dynamic.yml (prod), con estas diferencias:
+#  - Hosts api.condomina.localhost / app.condomina.localhost (resuelven a 127.0.0.1 sin configurar nada
+#    en Chrome y curl; Safari necesita /etc/hosts, ver README).
+#  - TLS con el certificado de mkcert (solo el del host; la CA nunca sale del Mac). Sin ACME.
+#  - SIN HSTS (Strict-Transport-Security): un HSTS cacheado para *.localhost rompe otros proyectos.
+#  - CSP de la web con connect-src a la API local (puerto 8443).
+http:
+  middlewares:
+    security-headers:
+      headers:
+        contentTypeNosniff: true
+        frameDeny: true
+        referrerPolicy: "strict-origin-when-cross-origin"
+        permissionsPolicy: "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        customResponseHeaders:
+          Server: ""
+          X-Powered-By: ""
+
+    api-csp:
+      headers:
+        contentSecurityPolicy: "default-src 'none'; frame-ancestors 'none'; sandbox"
+
+    web-csp:
+      headers:
+        contentSecurityPolicy: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://api.condomina.localhost:8443; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
+
+    # Igual que prod (S3-12): 10/min por IP de la conexión, sin confiar en X-Forwarded-For.
+    login-ratelimit:
+      rateLimit:
+        average: 10
+        period: 1m
+        burst: 10
+        sourceCriterion:
+          ipStrategy:
+            depth: 0
+
+  routers:
+    r-auth-login:
+      rule: "Host(`api.condomina.localhost`) && (Path(`/condos/api/auth/login`) || Path(`/condos/api/auth/login/`)) && Method(`POST`) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      priority: 10000
+      service: s-auth
+      entryPoints: ["websecure"]
+      middlewares: ["login-ratelimit", "api-csp"]
+      tls: {}
+
+    r-auth:
+      rule: "Host(`api.condomina.localhost`) && PathPrefix(`/condos/api/auth`) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      service: s-auth
+      entryPoints: ["websecure"]
+      middlewares: ["api-csp"]
+      tls: {}
+
+    r-tenant:
+      rule: "Host(`api.condomina.localhost`) && (PathPrefix(`/condos/api/tenant`) || PathPrefix(`/condos/api/admin/tenant`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      service: s-tenant
+      entryPoints: ["websecure"]
+      middlewares: ["api-csp"]
+      tls: {}
+
+    r-user:
+      rule: "Host(`api.condomina.localhost`) && (PathPrefix(`/condos/api/user`) || PathPrefix(`/condos/api/admin/user`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      service: s-user
+      entryPoints: ["websecure"]
+      middlewares: ["api-csp"]
+      tls: {}
+
+    r-board:
+      rule: "Host(`api.condomina.localhost`) && (PathPrefix(`/condos/api/board`) || PathPrefix(`/condos/api/files`)) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      service: s-board
+      entryPoints: ["websecure"]
+      middlewares: ["api-csp"]
+      tls: {}
+
+    r-billing:
+      rule: "Host(`api.condomina.localhost`) && PathPrefix(`/condos/api/billing`) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      service: s-billing
+      entryPoints: ["websecure"]
+      middlewares: ["api-csp"]
+      tls: {}
+
+    r-frontend:
+      rule: "Host(`app.condomina.localhost`)"
+      service: s-frontend
+      entryPoints: ["websecure"]
+      middlewares: ["web-csp"]
+      tls: {}
+
+  services:
+    s-auth:
+      loadBalancer:
+        servers:
+          - url: "http://auth-api:8080"
+    s-tenant:
+      loadBalancer:
+        servers:
+          - url: "http://tenant-api:8080"
+    s-user:
+      loadBalancer:
+        servers:
+          - url: "http://user-api:8080"
+    s-board:
+      loadBalancer:
+        servers:
+          - url: "http://board-api:8080"
+    s-billing:
+      loadBalancer:
+        servers:
+          - url: "http://billing-api:8080"
+    s-frontend:
+      loadBalancer:
+        servers:
+          - url: "http://frontend:80"
+
+tls:
+  certificates:
+    - certFile: /etc/traefik/certs/condomina.localhost.pem
+      keyFile: /etc/traefik/certs/condomina.localhost-key.pem
+  options:
+    default:
+      minVersion: VersionTLS12
+      sniStrict: true

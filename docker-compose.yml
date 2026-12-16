@@ -1,3 +1,11 @@
+# =====================================================================
+# DEPRECADO PARA USO LOCAL (S3-11 / ARQ-24). Para levantar el sistema en tu equipo usa:
+#     deploy/local/up.sh          (ver deploy/local/README.md)
+# que usa el MISMO compose de producción (deploy/docker-compose.prod.yml) + un overlay local, con
+# .env completo, keyfile, HTTPS con mkcert y verificación de la contraseña de Mongo.
+# Este archivo se conserva solo como referencia; ARQ-24 lo unifica o lo borra en el Sprint 4.
+# No lo uses junto con up.sh: sus contenedores (condos-*) y volúmenes son distintos.
+# =====================================================================
 services:
   # ===========================================
   # Traefik - API Gateway & Reverse Proxy

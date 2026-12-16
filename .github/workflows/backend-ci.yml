@@ -175,10 +175,27 @@ jobs:
           persist-credentials: false
       - name: shellcheck (solo Linux; viene en la imagen del runner)
         if: runner.os == 'Linux'
-        run: shellcheck -x -S warning deploy/*.sh deploy/offsite/*.sh deploy/offsite/tests/*.sh deploy/smoke/*.sh
+        run: shellcheck -x -S warning deploy/*.sh deploy/offsite/*.sh deploy/offsite/tests/*.sh deploy/smoke/*.sh deploy/local/*.sh
       - name: pull-backups (fechas futuras, cuarentena, frescura, copia mensual)
         # /bin/bash: en macOS es el 3.2 del sistema, el mismo que usa launchd.
         run: /bin/bash deploy/offsite/tests/pull-backups-test.sh
+      # S3-11 (QA-S3-11p): up.sh es válido para el bash 3.2 de macOS.
+      - name: up.sh con el bash del sistema (sintaxis)
+        run: /bin/bash -n deploy/local/up.sh
+      # S3-11: --dry-run valida requisitos, genera un .env temporal completo y valida el compose
+      # (prod + MinIO + overlay local, en los dos modos de imágenes). Podman no corre en los runners:
+      # se usa Docker y un mkcert de mentira (no se instala ninguna CA en el runner).
+      - name: up.sh --dry-run (Docker)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/stubs"
+          printf '#!/bin/sh\necho /nonexistent\n' > "$RUNNER_TEMP/stubs/mkcert"
+          chmod +x "$RUNNER_TEMP/stubs/mkcert"
+          export PATH="$RUNNER_TEMP/stubs:$PATH" CONTAINER_ENGINE=docker
+          bash deploy/local/up.sh --dry-run
+          bash deploy/local/up.sh --images ghcr:v0.0.0 --dry-run
+          test ! -e deploy/local/.env   # --dry-run no escribe nada
 
   # No bloqueante: construye la imagen (amd64) de cada servicio con el jar probado y la escanea con Trivy.
   # S3-10: sin Maven en el build de la imagen (named context `build` = ci-jars/<svc>), así que no hay 429.
