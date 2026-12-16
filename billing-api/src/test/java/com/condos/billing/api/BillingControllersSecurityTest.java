@@ -128,7 +128,8 @@ class BillingControllersSecurityTest {
     @Test
     void qa10_accountStatementOfForeignUnitIsDenied() {
         loginAs(auth("u", "A", "ADMINISTRADOR"));
-        assertThatThrownBy(() -> statements.forUnit("A", "B1-1")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> statements.forUnit("A", "B1-1", 0, 100, 0, 100, "asc")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> statements.summary("A", "B1-1")).isInstanceOf(AccessDeniedException.class); // S3-05
         verifyNoInteractions(statementService);
     }
 
@@ -137,23 +138,23 @@ class BillingControllersSecurityTest {
         loginAs(auth("u", "A", "ADMINISTRADOR"));
         charges.list("A", null, "A1", null, 0, 50, "dueDate", null);
         charges.generate("A", new GenerateChargesRequest("A1", "2026-12"), http, SecurityContextHolder.getContext().getAuthentication());
-        statements.forUnit("A", "A1-1");
+        statements.forUnit("A", "A1-1", 0, 100, 0, 100, "asc");
         verify(chargeService).listByBoard(eq("A"), eq("A1"), any(), anyInt(), anyInt(), any(), any());
         verify(chargeService).generateForPeriod("A", "A1", "2026-12", TOKEN, "u");
-        verify(statementService).forUnit("A", "A1-1");
+        verify(statementService).forUnit(eq("A"), eq("A1-1"), anyInt(), anyInt(), anyInt(), anyInt(), any());
     }
 
     @Test
     void positive_residentReadsOwnUnitStatement() {
         loginAs(auth("res", "A", "CONDOMINO"));
-        statements.forUnit("A", "A1-1");
-        verify(statementService).forUnit("A", "A1-1");
+        statements.forUnit("A", "A1-1", 0, 100, 0, 100, "asc");
+        verify(statementService).forUnit(eq("A"), eq("A1-1"), anyInt(), anyInt(), anyInt(), anyInt(), any());
     }
 
     @Test
     void residentCannotReadOtherUnitStatement() {
         loginAs(auth("res", "A", "CONDOMINO"));
-        assertThatThrownBy(() -> statements.forUnit("B", "B1-1")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> statements.forUnit("B", "B1-1", 0, 100, 0, 100, "asc")).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test

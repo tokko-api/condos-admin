@@ -35,24 +35,7 @@ class OverdueBalancesTest {
         return c;
     }
 
-    @Test
-    void statementBalanceIsTheSameBeforeAndAfterOverdue() {
-        ChargeRepository charges = mock(ChargeRepository.class);
-        PaymentRepository payments = mock(PaymentRepository.class);
-        CreditService credits = mock(CreditService.class);
-        when(credits.getBalance(anyString())).thenReturn(BigDecimal.ZERO);
-        when(payments.findByOrgIdAndUnitId(anyString(), anyString(), any(Pageable.class))).thenReturn(new PageImpl<>(List.of()));
-        var svc = new AccountStatementService(charges, payments, credits);
-
-        when(charges.findByOrgIdAndUnitId(anyString(), anyString(), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(charge(ChargeStatus.PENDING, "500.00", "0"))));
-        BigDecimal before = svc.forUnit("A", "U").balance();
-        when(charges.findByOrgIdAndUnitId(anyString(), anyString(), any(Pageable.class)))
-                .thenReturn(new PageImpl<>(List.of(charge(ChargeStatus.OVERDUE, "500.00", "0"))));
-        BigDecimal after = svc.forUnit("A", "U").balance();
-
-        assertThat(after).isEqualByComparingTo(before).isEqualByComparingTo("500.00");
-    }
+    // S3-05: "el saldo es el mismo antes y después de OVERDUE" pasó a AccountStatementIT (agregación real).
 
     @Test
     void collectionCountsOverdueAsBilledAndUsesBusinessPeriod() {

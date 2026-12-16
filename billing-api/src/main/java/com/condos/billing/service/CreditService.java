@@ -28,6 +28,13 @@ public class CreditService {
         return repo.findById(unitId).map(UnitCredit::getBalance).orElse(BigDecimal.ZERO);
     }
 
+    /** S3-05: saldo a favor solo si el registro es de esa org (aislamiento; datos corruptos no suman). */
+    public BigDecimal getBalance(String orgId, String unitId) {
+        return repo.findById(unitId)
+                .filter(c -> orgId != null && orgId.equals(c.getOrgId()))
+                .map(UnitCredit::getBalance).orElse(BigDecimal.ZERO);
+    }
+
     /**
      * Suma {@code amount} (negativo para consumir crédito) al saldo a favor de la unidad.
      * El saldo nunca queda negativo: si el consumo excede el saldo → 409.
