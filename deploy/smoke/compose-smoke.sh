@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 # compose-smoke (S2-07, QA-S2-02g/i/k/l/m, S2-04n, S2-06n, superficie de S2-08;
-# S3-09/S3-12 límite de login 429).
+# S3-09/S3-12 límite de login 429; S3-10 sin root, PID 1 java, memoria y apagado ordenado).
 # Levanta el compose de PRODUCCIÓN (deploy/docker-compose.prod.yml + overlay MinIO) con
 # imágenes construidas localmente, un .env generado al vuelo (openssl rand) y un certificado
 # autofirmado, y verifica con curl lo que debe ver internet.
 #
 # Uso (CI o local con Docker; con Podman: alias docker=podman y `podman compose`):
 #   IMAGE_PREFIX=local/condos API_TAG=v0.0.0 deploy/smoke/compose-smoke.sh
+# Las imágenes se construyen antes con el Dockerfile común (S3-10), p. ej. con los jars de Maven:
+#   mvn -B -ntp -DskipTests package && for m in auth-api user-api tenant-api board-api billing-api; do
+#     mkdir -p ci-jars/$m && cp $m/target/$m-*.jar ci-jars/$m/app.jar
+#     docker buildx build --load --build-arg MODULE=$m --build-context build=./ci-jars/$m -t local/condos-$m:v0.0.0 .; done
 # Variables opcionales: MINIO_IMAGE / MINIO_MC_IMAGE (si no, resuelve el digest de :latest /
 # :latest-dev de Chainguard), WEB_IMAGE/WEB_TAG (default nginx:1.27-alpine), KEEP=1 (no baja
 # el stack al terminar), STRICT_CORS=1 (la verificación de CORS localhost pasa a ser error).
@@ -259,6 +263,39 @@ for v in /condos/api/auth/login/ '/condos/api/auth/%6Cogin' /condos/api/auth//lo
 done
 c="$(code GET /condos/api/auth/me)"
 [[ "$c" != 429 ]] && ok "el resto de /auth no se limita (GET /auth/me -> $c)" || bad "GET /auth/me -> 429"
+
+echo "== S3-10: imágenes sin root, java PID 1, memoria y apagado ordenado (QA-S3-10e/f/g/i/l)"
+APIS="auth-api user-api tenant-api board-api billing-api"
+for svc in $APIS; do
+  cid="$(dc ps -q "$svc")"
+  img="$(docker inspect -f '{{.Config.Image}}' "$cid")"
+  u="$(docker run --rm --entrypoint id "$img" -u)"
+  [[ "$u" == 10001 ]] && ok "$svc: id -u = $u (no root, fijo)" || bad "$svc: id -u = $u (esperado 10001)"
+  cu="$(docker inspect -f '{{.Config.User}}' "$img")"
+  [[ -n "$cu" && "$cu" != 0* && "$cu" != root* ]] && ok "$svc: Config.User=$cu" || bad "$svc: Config.User vacío o root ($cu)"
+  pid1="$(dc exec -T "$svc" cat /proc/1/cmdline | tr '\0' ' ')"
+  [[ "$pid1" == java\ * ]] && ok "$svc: PID 1 es java" || bad "$svc: PID 1 no es java ($pid1)"
+  [[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$cid")" == true ]] && ok "$svc: rootfs de solo lectura" || bad "$svc: rootfs escribible"
+  [[ "$(docker inspect -f '{{.State.Health.Status}}' "$cid")" == healthy ]] && ok "$svc: healthy" || bad "$svc: no healthy"
+  lim="$(docker inspect -f '{{.HostConfig.Memory}}' "$cid")"
+  heap="$(dc exec -T "$svc" java -XX:+PrintFlagsFinal -version 2>/dev/null | awk '$2=="MaxHeapSize"{print $4}')"
+  if (( lim > 0 )) && [[ "$heap" =~ ^[0-9]+$ ]] && (( heap * 100 / lim >= 70 && heap * 100 / lim <= 76 )); then
+    ok "$svc: MaxHeapSize $((heap / 1048576)) MiB = $((heap * 100 / lim)) % de mem_limit $((lim / 1048576)) MiB"
+  else bad "$svc: MaxHeapSize ${heap:-?} vs mem_limit $lim (esperado ~75 %)"; fi
+done
+# Escritura sin root: Tomcat/multipart y hsperfdata usan /tmp (tmpfs); nada de AccessDenied en los logs.
+den="$(dc logs --no-color $APIS 2>&1 | grep -ciE 'AccessDeniedException|Read-only file system|Permission denied' || true)"
+[[ "$den" == 0 ]] && ok "sin errores de permisos de archivos en los logs" || bad "$den errores de permisos de archivos en los logs"
+# Apagado: SIGTERM -> Spring "Graceful shutdown" y salida 143 (no 137 = SIGKILL) en menos de 10 s.
+for svc in billing-api board-api tenant-api user-api auth-api; do
+  cid="$(dc ps -q "$svc")"
+  t0="$(date +%s%N)"; docker stop -t 10 "$cid" >/dev/null; t1="$(date +%s%N)"
+  ms=$(( (t1 - t0) / 1000000 ))
+  rc="$(docker inspect -f '{{.State.ExitCode}}' "$cid")"
+  g="$(docker logs "$cid" 2>&1 | grep -c 'Graceful shutdown complete' || true)"
+  if [[ "$rc" == 143 ]] && (( ms < 10000 )) && (( g > 0 )); then ok "$svc: docker stop en ${ms} ms, exit 143, graceful"
+  else bad "$svc: docker stop ${ms} ms, exit $rc, 'Graceful shutdown complete' x$g"; fi
+done
 
 echo "== Puertos publicados: solo Traefik 80/443"
 pub="$(docker ps --filter label=com.docker.compose.project=condos --format '{{.Names}} {{.Ports}}' | grep -- '->' | grep -v traefik || true)"

@@ -21,10 +21,17 @@ x-logging: &logging
     max-size: "10m"
     max-file: "5"
 
+# S3-10: imágenes sin root (UID 10001), java como PID 1, sistema de archivos de solo lectura con /tmp
+# en memoria (Tomcat y multipart escriben ahí; 10 MB por subida en board-api). El límite de memoria va
+# por servicio (384m / 512m) y la JVM usa el 75 % (JAVA_TOOL_OPTIONS en x-java-env). Ver DEPLOY.md.
 x-java-service: &java-service
   restart: unless-stopped
   logging: *logging
-  mem_limit: 768m
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  # La imagen apaga ordenado en ≤ 5 s (server.shutdown=graceful); 10 s es el margen antes de SIGKILL.
+  stop_grace_period: 10s
   security_opt:
     - no-new-privileges:true
   networks:
@@ -36,7 +43,9 @@ x-java-env: &java-env
   SPRING_DATA_MONGODB_URI: ${SPRING_DATA_MONGODB_URI:?SPRING_DATA_MONGODB_URI es obligatorio (con replicaSet=rs0)}
   JWT_SECRET: ${JWT_SECRET:?JWT_SECRET es obligatorio}
   JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
-  JAVA_OPTS: "-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError -Duser.timezone=UTC"
+  # S3-10: la imagen arranca `java` en forma exec (sin sh -c), así que las opciones van por
+  # JAVA_TOOL_OPTIONS, que solo se fija aquí (no viene del .env ni del usuario).
+  JAVA_TOOL_OPTIONS: "-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError -Duser.timezone=UTC"
   # CORS: una sola capa (Spring, shared-lib CorsConfig lee esta variable desde S2-02b;
   # rechaza comodines y orígenes sin http(s)://). Traefik no agrega cabeceras CORS.
   APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
@@ -157,6 +166,7 @@ services:
   # -------------------------------------------------------------------
   auth-api:
     <<: *java-service
+    mem_limit: 384m
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-auth-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
@@ -176,6 +186,7 @@ services:
 
   user-api:
     <<: *java-service
+    mem_limit: 384m
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-user-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
@@ -186,7 +197,7 @@ services:
       BOOTSTRAP_SUPERADMIN_EMAIL: ${BOOTSTRAP_SUPERADMIN_EMAIL:-}
       BOOTSTRAP_SUPERADMIN_PASSWORD: ${BOOTSTRAP_SUPERADMIN_PASSWORD:-}
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/actuator/health"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -199,6 +210,7 @@ services:
 
   tenant-api:
     <<: *java-service
+    mem_limit: 384m
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-tenant-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
@@ -214,6 +226,7 @@ services:
 
   board-api:
     <<: *java-service
+    mem_limit: 512m
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-board-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
@@ -232,7 +245,7 @@ services:
       USER_API_URL: http://user-api:8080/condos/api/user
       PUBLIC_API_BASE: https://api.condosadmin.site
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/actuator/health"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 15s
       timeout: 5s
       retries: 6
@@ -243,6 +256,7 @@ services:
 
   billing-api:
     <<: *java-service
+    mem_limit: 512m
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-billing-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
@@ -255,7 +269,7 @@ services:
       MAILGUN_DOMAIN: ${MAILGUN_DOMAIN:?MAILGUN_DOMAIN es obligatorio}
       MAIL_FROM: ${MAIL_FROM:-noreply@condosadmin.site}
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:8080/actuator/health"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 15s
       timeout: 5s
       retries: 6
