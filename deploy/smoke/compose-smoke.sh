@@ -16,6 +16,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 STACK="$(mktemp -d "${RUNNER_TEMP:-/tmp}/condos-smoke.XXXXXX")"
 API_HOST=api.condosadmin.site
+# Puertos del host para Traefik en el smoke: en los runners de GitHub el 443 puede estar ocupado.
+HTTP_PORT="${SMOKE_HTTP_PORT:-18080}"
+HTTPS_PORT="${SMOKE_HTTPS_PORT:-18443}"
 FAILS=0
 ok()   { printf '  OK    %s\n' "$*"; }
 bad()  { printf '  FALLA %s\n' "$*"; FAILS=$((FAILS + 1)); }
@@ -85,8 +88,17 @@ EOF
 chmod 600 "$STACK/.env"
 envv() { grep -E "^$1=" "$STACK/.env" | cut -d= -f2-; }
 
+# Overlay solo del smoke: Traefik publica en puertos altos de loopback (prod sigue en 80/443).
+cat > "$STACK/docker-compose.smoke-ports.yml" <<EOF2
+services:
+  traefik:
+    ports: !override
+      - "127.0.0.1:${HTTP_PORT}:80"
+      - "127.0.0.1:${HTTPS_PORT}:443"
+EOF2
 dc() { docker compose --project-name condos --env-file "$STACK/.env" \
-         -f "$STACK/docker-compose.prod.yml" -f "$STACK/docker-compose.minio.yml" "$@"; }
+         -f "$STACK/docker-compose.prod.yml" -f "$STACK/docker-compose.minio.yml" \
+         -f "$STACK/docker-compose.smoke-ports.yml" "$@"; }
 cleanup() {
   local rc=$?
   if (( rc != 0 || FAILS > 0 )); then
@@ -125,10 +137,10 @@ done
 ok "todos los servicios sanos; minio-init terminó con 0"
 dc ps
 
-code() {  # code <método> <ruta> [args curl...] -> código HTTP vía Traefik (443)
+code() {  # code <método> <ruta> [args curl...] -> código HTTP vía Traefik (HTTPS_PORT)
   local m="$1" p="$2"; shift 2
-  curl -sk -o /dev/null -w '%{http_code}' --path-as-is --resolve "$API_HOST:443:127.0.0.1" \
-    -X "$m" "$@" "https://$API_HOST$p"
+  curl -sk -o /dev/null -w '%{http_code}' --path-as-is --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" \
+    -X "$m" "$@" "https://$API_HOST:$HTTPS_PORT$p"
 }
 expect() {  # expect <código> <método> <ruta> [args]
   local want="$1" got; shift
@@ -151,11 +163,11 @@ done
 for p in /condos/api/auth/internal%2Faccounts '/condos/api/auth/internal%3Bx/accounts' /condos/api/auth/internal%5Caccounts; do
   expect 400 GET "$p"
 done
-redir="$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $API_HOST" http://127.0.0.1/condos/api/auth/ping)"
+redir="$(curl -s -o /dev/null -w '%{http_code}' -H "Host: $API_HOST" "http://127.0.0.1:$HTTP_PORT/condos/api/auth/ping")"
 [[ "$redir" =~ ^30[178]$ ]] && ok "HTTP -> HTTPS ($redir)" || bad "HTTP no redirige a HTTPS ($redir)"
 
 echo "== Headers de seguridad (S2-08 §3)"
-h="$(curl -sk -D - -o /dev/null --resolve "$API_HOST:443:127.0.0.1" "https://$API_HOST/condos/api/auth/ping" | tr -d '\r')"
+h="$(curl -sk -D - -o /dev/null --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" "https://$API_HOST:$HTTPS_PORT/condos/api/auth/ping" | tr -d '\r')"
 for hdr in 'strict-transport-security: max-age=31536000; includesubdomains' 'x-content-type-options: nosniff' \
            'x-frame-options: deny' 'referrer-policy: strict-origin-when-cross-origin' 'permissions-policy:' \
            "content-security-policy: default-src 'none'"; do
@@ -164,8 +176,8 @@ done
 grep -qi '^server:' <<<"$h" && bad "se expone el header Server" || ok "sin header Server"
 
 echo "== CORS (S2-08 §2: lista exacta, una capa)"
-acao() { curl -sk -D - -o /dev/null --resolve "$API_HOST:443:127.0.0.1" -X OPTIONS \
-  -H "Origin: $1" -H 'Access-Control-Request-Method: GET' "https://$API_HOST/condos/api/auth/me" \
+acao() { curl -sk -D - -o /dev/null --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -X OPTIONS \
+  -H "Origin: $1" -H 'Access-Control-Request-Method: GET' "https://$API_HOST:$HTTPS_PORT/condos/api/auth/me" \
   | tr -d '\r' | grep -i '^access-control-allow-origin:' || true; }
 [[ -z "$(acao https://evil.example)" ]] && ok "evil.example sin ACAO" || bad "evil.example recibe ACAO"
 [[ -n "$(acao https://condosadmin.site)" ]] && ok "condosadmin.site con ACAO" || bad "condosadmin.site sin ACAO"
@@ -211,7 +223,15 @@ echo "== MinIO: usuario de servicio acotado (QA-S2-02m)"
 svc_env="$STACK/.svc.env"
 printf 'MC_HOST_svc=http://%s:%s@minio:9000\n' "$(envv S3_ACCESS_KEY)" "$(envv S3_SECRET_KEY)" > "$svc_env"
 mc_svc() { docker run --rm --network condos_backend --env-file "$svc_env" --entrypoint mc "$MINIO_MC_IMAGE" "$@"; }
-mc_svc ls svc/ >/dev/null 2>&1 && bad "el usuario de servicio puede ListBuckets" || ok "ListBuckets denegado"
+# MinIO responde ListBuckets solo con los buckets a los que el usuario tiene acceso (no lo niega).
+# Lo que importa: no ve ni puede leer buckets ajenos. Se crea uno ajeno con root y se comprueba.
+mc_root() { docker run --rm --network condos_backend \
+  -e "MC_HOST_root=http://$(dc exec -T minio printenv MINIO_ROOT_USER | tr -d '\r'):$(dc exec -T minio printenv MINIO_ROOT_PASSWORD | tr -d '\r')@minio:9000" \
+  --entrypoint mc "$MINIO_MC_IMAGE" "$@"; }
+mc_root mb --ignore-existing root/smoke-ajeno >/dev/null 2>&1 || bad "no se pudo crear el bucket ajeno de prueba"
+vis="$(mc_svc ls svc/ 2>/dev/null || true)"
+[[ "$vis" == *smoke-ajeno* ]] && bad "el usuario de servicio ve buckets ajenos" || ok "ListBuckets no muestra buckets ajenos"
+mc_svc ls svc/smoke-ajeno >/dev/null 2>&1 && bad "el usuario de servicio puede listar un bucket ajeno" || ok "listar bucket ajeno denegado"
 mc_svc mb svc/otro-bucket >/dev/null 2>&1 && bad "el usuario de servicio puede crear buckets" || ok "crear bucket denegado"
 echo hola | mc_svc pipe svc/condos-attachments/ci/probe.txt >/dev/null 2>&1 && ok "PutObject en su bucket permitido" || bad "PutObject en su bucket denegado"
 
