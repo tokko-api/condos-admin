@@ -136,6 +136,26 @@ jobs:
             --ignore-gitleaks-allow \
             --log-opts="${range}" .
 
+  # S3-09 (QA-S3-09g): pruebas de los scripts de operación en Linux (GNU) y macOS (BSD date, bash 3.2).
+  ops-scripts:
+    name: Scripts de operación (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: shellcheck (solo Linux; viene en la imagen del runner)
+        if: runner.os == 'Linux'
+        run: shellcheck -x -S warning deploy/*.sh deploy/offsite/*.sh deploy/offsite/tests/*.sh deploy/smoke/*.sh
+      - name: pull-backups (fechas futuras, cuarentena, frescura, copia mensual)
+        # /bin/bash: en macOS es el 3.2 del sistema, el mismo que usa launchd.
+        run: /bin/bash deploy/offsite/tests/pull-backups-test.sh
+
   # No bloqueante: construye la imagen de cada servicio y la escanea con Trivy.
   docker:
     name: Imagen ${{ matrix.service }}

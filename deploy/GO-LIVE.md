@@ -203,6 +203,7 @@ install -m 700 deploy/offsite/pull-backups.sh ~/bin/condomina-pull-backups.sh
 #   RETENTION_DAYS=30
 #   MIN_KEEP=7
 #   MAX_AGE_HOURS=26
+#   MONTHLY_KEEP=12
 #   AGE_VERIFY=1
 chmod 600 ~/.config/condomina/offsite.conf
 security add-generic-password -U -s condomina-spaces-ro -a "<id de condos-backups-m2-ro>" -w      # pide el secreto
@@ -220,7 +221,23 @@ cat ~/Library/Logs/condomina/pull-backups.status
   Corre a diario a las **03:30 CDMX** (el backup del droplet es a las 03:20 UTC = 21:20 CDMX del día anterior). Es un
   *LaunchAgent*: la sesión de Jorge debe estar iniciada en la M2 (Llavero y notificaciones).
   Códigos: `0` OK · `1` falló la descarga · `2` backup más reciente con más de 26 h (o ninguno) · `3` no se pudo descifrar ·
-  `4` suma incorrecta (archivo en `quarantine/`) · `78` configuración. Todos los ≠ 0 muestran una notificación de macOS.
+  `4` suma incorrecta (archivo en `quarantine/`) · `5` archivo con **fecha futura** (> now + 1 h) o sin fecha válida en el
+  nombre (a `quarantine/`) · `6` hay archivos en `quarantine/` **sin revisar** · `78` configuración. Todos los ≠ 0 escriben
+  `ALERT` en `pull-backups.status` y muestran una notificación de macOS.
+- **S3-09 (ARQ-16) · Cuarentena:** nunca borra. Cada archivo apartado lleva un `X.reason` con el motivo. La alerta (y la
+  pausa de la retención) sigue hasta que una persona lo revisa y lo marca: `mv X.reason X.reason.reviewed`. Lo que está en
+  cuarentena no se vuelve a descargar. Un archivo con el mismo nombre que uno ya apartado entra como `X.dupN` (no lo pisa).
+- **S3-09 (ARQ-16) · Copia mensual:** el **primer backup verificado de cada mes** se enlaza en `monthly/AAAA-MM/` (hard link,
+  sin duplicar espacio; dentro de `LOCAL_DIR`, chmod 700, cifrado con age y en disco con FileVault). La retención de 30 días
+  no lo toca; se conservan 12 meses (`MONTHLY_KEEP=12`; a los 13 se poda el más viejo, y solo si todo está al día).
+- **Residual de autenticidad (aceptado, S3-09):** el droplet cifra con la llave **pública** age, así que un droplet
+  comprometido puede subir backups **válidos pero falsos** (bien cifrados, con su `.sha256` y fecha correcta). Ni la suma ni
+  la prueba de descifrado lo detectan; la fecha futura y la cuarentena solo cubren el caso de reloj/nombre manipulado. Lo
+  mitigan: (1) la copia mensual y los 30 días de historia permiten volver a un punto anterior al compromiso; (2) la
+  restauración de prueba (`restore.sh --verify`) compara conteos y montos, así que un backup vacío o truncado se nota;
+  (3) tras un incidente en el droplet, se restaura desde un backup **anterior** a la fecha estimada del compromiso. Firmar
+  los backups con una llave que no viva en el droplet queda fuera del alcance (backlog). R: J acepta. ________
+  Pruebas automatizadas: `bash deploy/offsite/tests/pull-backups-test.sh` (reloj simulado; Linux y macOS, job `ops-scripts`).
 - [ ] **La llave de la M2 no puede escribir** (debe fallar con AccessDenied). R: SEC.
 ```bash
 RCLONE_CONFIG_RO_TYPE=s3 RCLONE_CONFIG_RO_PROVIDER=DigitalOcean RCLONE_CONFIG_RO_ENDPOINT=<región>.digitaloceanspaces.com \
@@ -240,8 +257,11 @@ CONTAINER_ENGINE=podman deploy/restore.sh --verify ~/CondominaBackups/files/<arc
 
 ## 8. Borde: Traefik, TLS, headers, CORS y superficie
 - [ ] DNS de prueba: en el Mac, `/etc/hosts` con `<IP> api.condosadmin.site condosadmin.site` para validar antes del corte (§10). R: DO.
-- [ ] **Traefik en la última 3.x fijada por digest** (S2-SEC-05): `traefik:v3.8.2@sha256:2726607832a1f9475c4b011547ccc27bba3d29bca70841696e46fd3f3cdaf267`,
-  descargada y probada el 2026-12-15 con `deploy/traefik/dynamic.yml` (404 de `/internal` y Swagger, headers, `sniStrict`).
+- [ ] **Traefik en la última 3.x fijada por digest** (S2-SEC-05, S3-09/ARQ-18): `traefik:v3.8.2@sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968`
+  (índice multi-arquitectura; la imagen oficial `v3.8.2` se **reconstruyó** el 2026-12-16 sobre alpine 3.25, por eso cambia
+  el digest frente al del 2026-12-15 `2726…`). Verificada el 2026-12-16 con `docker buildx imagetools inspect traefik:v3.8.2`
+  (v3.8.2 sigue siendo el último parche 3.x) y probada con `compose-smoke` (404 de `/internal` y Swagger, 400 de `%2F`/`%3B`/`%5C`,
+  headers, `sniStrict`, límite de login 429).
   Antes del go-live, revisar si hay un parche 3.8.x más nuevo; si lo hay, actualizar **tag y digest juntos**
   (`docker buildx imagetools inspect traefik:v3.8.x`), correr `compose-smoke` y anotar la versión. R: DO. Versión en prod: ________
 - [ ] Traefik rechaza rutas con caracteres codificados (`encodedCharacters.*=false`) y borra cabeceras alias (`aliasHeadersStrategy=delete`). R: SEC.

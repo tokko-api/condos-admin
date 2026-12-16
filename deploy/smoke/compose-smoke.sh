@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# compose-smoke (S2-07, QA-S2-02g/i/k/l/m, S2-04n, S2-06n, superficie de S2-08).
+# compose-smoke (S2-07, QA-S2-02g/i/k/l/m, S2-04n, S2-06n, superficie de S2-08;
+# S3-09/S3-12 límite de login 429).
 # Levanta el compose de PRODUCCIÓN (deploy/docker-compose.prod.yml + overlay MinIO) con
 # imágenes construidas localmente, un .env generado al vuelo (openssl rand) y un certificado
 # autofirmado, y verifica con curl lo que debe ver internet.
@@ -234,6 +235,30 @@ vis="$(mc_svc ls svc/ 2>/dev/null || true)"
 mc_svc ls svc/smoke-ajeno >/dev/null 2>&1 && bad "el usuario de servicio puede listar un bucket ajeno" || ok "listar bucket ajeno denegado"
 mc_svc mb svc/otro-bucket >/dev/null 2>&1 && bad "el usuario de servicio puede crear buckets" || ok "crear bucket denegado"
 echo hola | mc_svc pipe svc/condos-attachments/ci/probe.txt >/dev/null 2>&1 && ok "PutObject en su bucket permitido" || bad "PutObject en su bucket denegado"
+
+echo "== S3-12 / SEC-12: límite de intentos de login en Traefik (QA-S3-12d)"
+# 10/min por IP de la conexión con ráfaga de 10: el 11.º seguido da 429. Las 2 de "Cuentas" ya se
+# repusieron (1 cada 6 s). Se usan credenciales inválidas: no importa el resultado, solo el 429.
+bad_login='{"email":"nadie@ci.invalid","password":"x"}'
+codes=()
+for _ in $(seq 1 11); do
+  codes+=("$(code POST /condos/api/auth/login -H 'Content-Type: application/json' --data "$bad_login")")
+done
+n429=0; for c in "${codes[@]}"; do [[ "$c" == 429 ]] && n429=$((n429 + 1)); done
+[[ "${codes[0]}" != 429 ]] && ok "1.er intento no limitado (${codes[0]})" || bad "1.er intento ya da 429"
+[[ "${codes[10]}" == 429 ]] && ok "11.º intento en el mismo minuto -> 429" || bad "11.º intento esperado 429, obtuvo ${codes[10]} (${codes[*]})"
+(( n429 <= 1 )) && ok "solo se limitó lo que excede 10 ($n429 x 429)" || bad "se limitaron $n429 de 11 (${codes[*]})"
+# Sin confiar en cabeceras del cliente: cambiar X-Forwarded-For / X-Real-IP no da otra cuota.
+c="$(code POST /condos/api/auth/login -H 'Content-Type: application/json' -H 'X-Forwarded-For: 203.0.113.7' \
+      -H 'X-Real-IP: 203.0.113.8' --data "$bad_login")"
+[[ "$c" == 429 ]] && ok "X-Forwarded-For/X-Real-IP falsos no evitan el límite (429)" || bad "con X-Forwarded-For falso -> $c (esperado 429)"
+# Variantes de la ruta que podrían saltarse el router r-auth-login: nunca deben llegar al login sin límite.
+for v in /condos/api/auth/login/ '/condos/api/auth/%6Cogin' /condos/api/auth//login /condos/api/auth/./login; do
+  c="$(code POST "$v" -H 'Content-Type: application/json' --data "$bad_login")"
+  [[ "$c" == 429 || "$c" == 400 || "$c" == 404 || "$c" == 405 ]] && ok "POST $v -> $c (sin login sin límite)" || bad "POST $v -> $c (¿login sin límite?)"
+done
+c="$(code GET /condos/api/auth/me)"
+[[ "$c" != 429 ]] && ok "el resto de /auth no se limita (GET /auth/me -> $c)" || bad "GET /auth/me -> 429"
 
 echo "== Puertos publicados: solo Traefik 80/443"
 pub="$(docker ps --filter label=com.docker.compose.project=condos --format '{{.Names}} {{.Ports}}' | grep -- '->' | grep -v traefik || true)"

@@ -48,10 +48,10 @@ services:
   # Traefik: único contenedor con puertos publicados (80/443).
   # -------------------------------------------------------------------
   traefik:
-    # S2-13 (S2-SEC-05): última 3.x (v3.8.2, 2026-12-15) fijada por digest del índice multi-arquitectura,
-    # descargada y probada con deploy/traefik/dynamic.yml (routers, 404 de /internal y Swagger, headers,
-    # sniStrict). Actualizar SIEMPRE tag y digest juntos.
-    image: traefik:v3.8.2@sha256:2726607832a1f9475c4b011547ccc27bba3d29bca70841696e46fd3f3cdaf267
+    # S3-09 (ARQ-18): última 3.x (v3.8.2; la imagen oficial se reconstruyó el 2026-12-16 sobre alpine 3.25)
+    # fijada por digest del ÍNDICE multi-arquitectura (verificado con `docker buildx imagetools inspect
+    # traefik:v3.8.2`) y probada con compose-smoke. Actualizar SIEMPRE tag y digest juntos.
+    image: traefik:v3.8.2@sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968
     restart: unless-stopped
     logging: *logging
     security_opt:
