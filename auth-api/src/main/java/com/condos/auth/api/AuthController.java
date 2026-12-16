@@ -102,31 +102,37 @@ public class AuthController {
 
     @Operation(summary = "Quién soy", security = { @SecurityRequirement(name = "bearerAuth") })
     @GetMapping("/me")
-    public Map<String,Object> me(@RequestHeader("Authorization") String authorization) {
-        if (authorization == null || !authorization.startsWith("Bearer ")) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+    public Map<String,Object> me(@RequestHeader(value = "Authorization", required = false) String authorization) {
+        // SEC-25: sin token, token inválido o sin sub → 401 (antes, 500 por cabecera faltante o claims nulos).
+        var claims = claims(authorization);
+        String userId = claims.getSubject();
+        if (userId == null || userId.isBlank()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        String email  = claims.get("email") instanceof String e ? e : null;
+        List<Map<String, String>> orgsFromToken = new ArrayList<>();
+        if (claims.get("orgs") instanceof Collection<?> col) {
+            for (Object o : col) {
+                if (o instanceof Map<?, ?> m && m.get("orgId") != null && m.get("role") != null) {
+                    orgsFromToken.add(Map.of("orgId", String.valueOf(m.get("orgId")), "role", String.valueOf(m.get("role"))));
+                }
+            }
         }
-        var jws = jwt.parse(authorization.substring(7));
-        String userId = jws.getBody().getSubject();
-        String email  = (String) jws.getBody().get("email");
-        @SuppressWarnings("unchecked")
-        List<Map<String, String>> orgsFromToken = (List<Map<String, String>>) jws.getBody().get("orgs");
-        Long ver = ((Number) jws.getBody().get("ver")).longValue();
+        long ver = claims.get("ver") instanceof Number n ? n.longValue() : 1L;
 
         // --- Enriquecer con nombres de colonia ---
         Map<String, String> nameByOrg = new HashMap<>();
-        try {
-            // Asegúrate de que UserApiClient devuelva también orgName
-            var assignments = userApi.getAssignmentsByEmail(email).block(Duration.ofSeconds(3));
-            if (assignments != null) {
-                assignments.forEach(a -> {
-                    String id = a.orgId();
-                    String nm = a.orgName() != null && !a.orgName().isBlank() ? a.orgName() : id;
-                    nameByOrg.put(id, nm);
-                });
+        if (email != null) {
+            try {
+                var assignments = userApi.getAssignmentsByEmail(email).block(Duration.ofSeconds(3));
+                if (assignments != null) {
+                    assignments.forEach(a -> {
+                        String id = a.orgId();
+                        String nm = a.orgName() != null && !a.orgName().isBlank() ? a.orgName() : id;
+                        if (id != null) nameByOrg.put(id, nm);
+                    });
+                }
+            } catch (Exception ex) {
+                // si falla el user-api, devolvemos los IDs como fallback
             }
-        } catch (Exception ignored) {
-            // si falla el user-api, devolvemos los IDs como fallback
         }
 
         List<Map<String, String>> orgs = orgsFromToken.stream()
@@ -138,12 +144,12 @@ public class AuthController {
                 })
                 .toList();
 
-        return Map.of(
-                "id", userId,
-                "email", email,
-                "orgs", orgs,
-                "ver", ver
-        );
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", userId);
+        out.put("email", email);
+        out.put("orgs", orgs);
+        out.put("ver", ver);
+        return out;
     }
 
     // ===== Helpers =====
