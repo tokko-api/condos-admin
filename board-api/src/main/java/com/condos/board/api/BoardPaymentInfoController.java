@@ -51,6 +51,16 @@ public class BoardPaymentInfoController {
         return service.put(authentication, id, req, requestId(http.getHeader("X-Request-Id")), clientIp(http));
     }
 
+    /** S3-SEC-02: aviso en el panel del administrador cuando cambian los datos de pago (últimos 7 días). */
+    @GetMapping("/payment-info/recent-changes")
+    @PreAuthorize("""
+        @jwtAuth.isSuperadmin(authentication) or
+        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})
+    """)
+    public java.util.List<PaymentInfoService.RecentChange> recentChanges(@RequestParam String orgId) {
+        return service.recentChanges(orgId);
+    }
+
     @ExceptionHandler(PaymentInfoValidationException.class)
     @ResponseStatus(HttpStatus.BAD_REQUEST)
     public Map<String, String> onInvalid(PaymentInfoValidationException ex) {

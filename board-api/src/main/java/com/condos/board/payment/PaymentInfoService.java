@@ -86,6 +86,19 @@ public class PaymentInfoService {
         return new PaymentInfoResponse(true, p.bankName, p.accountHolder, p.clabe, p.instructions, p.updatedAt, null, refs);
     }
 
+    /** S3-SEC-02: cambios recientes (7 días) de CLABE o titular en los boards de la org, para el panel. */
+    public java.util.List<RecentChange> recentChanges(String orgId) {
+        var out = new java.util.ArrayList<RecentChange>();
+        for (var e : audit.recentSensitiveChangesByOrg(orgId, clock.instant().minus(ADMIN_NOTICE))) {
+            var b = boards.findById(e.boardId()).orElse(null);
+            if (b == null || !Objects.equals(b.orgId, orgId)) continue; // solo boards de la org validada
+            out.add(new RecentChange(e.boardId(), b.name, e.at(), e.newLast4()));
+        }
+        return out;
+    }
+
+    public record RecentChange(String boardId, String boardName, java.time.Instant at, String last4) {}
+
     public PaymentInfoResponse put(Authentication auth, String boardId, PaymentInfoRequest req, String requestId, String ip) {
         Board b = board(boardId);
         PaymentInfoValidator.validate(req);

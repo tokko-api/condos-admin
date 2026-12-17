@@ -111,4 +111,18 @@ class PaymentInfoSecurityTest {
         get(auth("admB", "B", "ADMINISTRADOR"), "A1", false);
         get(auth("res", "A", "CONDOMINO"), "NOPE", false);
     }
+
+    @Test
+    void recentChangesMatrix() {
+        java.util.function.BiConsumer<org.springframework.security.core.Authentication, Boolean> check = (a, ok) -> {
+            login(a);
+            if (ok) assertAllowed(() -> ctl.recentChanges("A")); else assertDenied(() -> ctl.recentChanges("A"));
+        };
+        check.accept(auth("adm", "A", "ADMINISTRADOR"), true);
+        check.accept(auth("sup", "A", "SUPERVISOR"), true);
+        check.accept(auth("root", ROOT, "SUPERADMIN"), true);
+        check.accept(auth("op", "A", "OPERATIVO"), false);
+        check.accept(auth("res", "A", "CONDOMINO"), false);
+        check.accept(auth("admB", "B", "ADMINISTRADOR"), false);
+    }
 }

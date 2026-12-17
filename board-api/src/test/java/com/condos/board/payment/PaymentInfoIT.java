@@ -86,7 +86,7 @@ class PaymentInfoIT {
                 f.getRepository(ReservationRepository.class), f.getRepository(AnnouncementRepository.class));
         service = new PaymentInfoService(boards, units, jwt, new PaymentInfoAuditStore(mongo), mongo,
                 Clock.fixed(Instant.parse("2026-12-15T16:42:00Z"), ZoneOffset.UTC));
-        boardService = new BoardServiceImpl(boards);
+        boardService = new BoardServiceImpl(boards, mongo);
         var b1 = new Board(); b1.orgId = "A"; b1.name = "Los Arcos"; a1 = boards.save(b1).id;
         var b2 = new Board(); b2.orgId = "A"; b2.name = "Otro"; a2 = boards.save(b2).id;
         units.save(Unit.newUnit("A", a1, "Torre A-302", null, "res", null));
@@ -176,5 +176,61 @@ class PaymentInfoIT {
                 .isInstanceOf(PaymentInfoValidationException.class).hasMessage("La CLABE no es válida");
         assertThat(boards.findById(a1).orElseThrow().paymentInfo).isNull();
         assertThat(mongo.getCollection("payment_info_audit").countDocuments()).isZero();
+    }
+
+    /** S3-SEC-01: ediciones de board concurrentes con un cambio de CLABE no la revierten. */
+    @Test
+    void concurrentBoardEditsDoNotRevertClabe() throws Exception {
+        service.put(auth("adm", "A", "ADMINISTRADOR"), a1, req(CLABE_1, "Titular"), "rq-1", null);
+        var pool = java.util.concurrent.Executors.newFixedThreadPool(4);
+        var start = new java.util.concurrent.CountDownLatch(1);
+        var futures = new java.util.ArrayList<java.util.concurrent.Future<?>>();
+        for (int t = 0; t < 3; t++) {
+            int n = t;
+            futures.add(pool.submit(() -> {
+                start.await();
+                for (int i = 0; i < 30; i++) {
+                    boardService.update(a1, "Nombre " + n + "-" + i, null, null, null);
+                    if (i % 10 == 0) { boardService.archive(a1); boardService.activate(a1); }
+                }
+                return null;
+            }));
+        }
+        futures.add(pool.submit(() -> { start.await(); Thread.sleep(5);
+            service.put(auth("adm", "A", "ADMINISTRADOR"), a1, req(CLABE_2, "Titular"), "rq-2", null); return null; }));
+        start.countDown();
+        for (var f : futures) f.get(30, java.util.concurrent.TimeUnit.SECONDS);
+        pool.shutdown();
+        assertThat(boards.findById(a1).orElseThrow().paymentInfo.clabe).isEqualTo(CLABE_2);
+        // y un stale save() ya no existe: update no lee el documento
+        Board stale = boards.findById(a1).orElseThrow();
+        service.put(auth("adm", "A", "ADMINISTRADOR"), a1, req(CLABE_1, "Titular"), "rq-3", null);
+        boardService.update(stale.id, "Otro", null, null, null);
+        assertThat(boards.findById(a1).orElseThrow().paymentInfo.clabe).isEqualTo(CLABE_1);
+        assertThatThrownBy(() -> boardService.update("64f0aa11bb22cc33dd44ee55", "x", null, null, null))
+                .isInstanceOf(ResponseStatusException.class);
+        // [mut] determinista: la edición nunca reescribe el documento completo (save) — volver a repo.save falla aquí
+        BoardRepository spyRepo = org.mockito.Mockito.mock(BoardRepository.class);
+        var svc = new BoardServiceImpl(spyRepo, mongo);
+        svc.update(a1, "X", "d", "", null);
+        svc.archive(a1);
+        svc.activate(a1);
+        org.mockito.Mockito.verify(spyRepo, org.mockito.Mockito.never()).save(org.mockito.ArgumentMatchers.any());
+        assertThat(boards.findById(a1).orElseThrow().paymentInfo.clabe).isEqualTo(CLABE_1);
+    }
+
+    /** S3-SEC-02: cambios recientes por org para el panel (solo boards de esa org). */
+    @Test
+    void recentChangesForAdminPanel() {
+        service.put(auth("adm", "A", "ADMINISTRADOR"), a1, req(CLABE_1, "Titular"), "rq-1", null);
+        service.put(auth("adm", "A", "ADMINISTRADOR"), a1, req(CLABE_2, "Titular"), "rq-2", null);
+        var list = service.recentChanges("A");
+        assertThat(list).singleElement().satisfies(c -> {
+            assertThat(c.boardName()).isEqualTo("Los Arcos");
+            assertThat(c.last4()).isEqualTo("0012");
+        });
+        assertThat(service.recentChanges("B")).isEmpty();
+        // la vista del condómino trae updatedAt (aviso "Datos actualizados el …")
+        assertThat(service.get(auth("res", "A", "CONDOMINO"), a1).updatedAt()).isNotNull();
     }
 }

@@ -42,13 +42,31 @@ public class PaymentInfoAuditStore {
                 .append("holderChanged", e.holderChanged()), COLLECTION);
     }
 
+    /**
+     * S3-SEC-02: último cambio de CLABE o titular por board de la org desde {@code since} (aviso en el panel del
+     * administrador). Filtra por la org validada.
+     */
+    public java.util.List<Entry> recentSensitiveChangesByOrg(String orgId, Instant since) {
+        Query q = new Query(Criteria.where("orgId").is(orgId).and("at").gte(Date.from(since))
+                .orOperator(Criteria.where("clabeChanged").is(true), Criteria.where("holderChanged").is(true)))
+                .with(Sort.by(Sort.Direction.DESC, "at").and(Sort.by(Sort.Direction.DESC, "_id")));
+        java.util.Map<String, Entry> latest = new java.util.LinkedHashMap<>();
+        for (Document d : mongo.find(q, Document.class, COLLECTION)) {
+            latest.putIfAbsent(d.getString("boardId"), toEntry(d));
+        }
+        return new java.util.ArrayList<>(latest.values());
+    }
+
     /** Último cambio de CLABE o titular desde {@code since} (para el aviso a la administración). */
     public Entry lastSensitiveChange(String boardId, Instant since) {
         Query q = new Query(Criteria.where("boardId").is(boardId).and("at").gte(Date.from(since))
                 .orOperator(Criteria.where("clabeChanged").is(true), Criteria.where("holderChanged").is(true)))
                 .with(Sort.by(Sort.Direction.DESC, "at").and(Sort.by(Sort.Direction.DESC, "_id"))).limit(1);
         Document d = mongo.findOne(q, Document.class, COLLECTION);
-        if (d == null) return null;
+        return d == null ? null : toEntry(d);
+    }
+
+    private static Entry toEntry(Document d) {
         return new Entry(d.getString("boardId"), d.getString("orgId"), d.getString("by"), d.getDate("at").toInstant(),
                 d.getString("requestId"), d.getString("ip"), d.getString("oldLast4"), d.getString("newLast4"),
                 Boolean.TRUE.equals(d.getBoolean("clabeChanged")), Boolean.TRUE.equals(d.getBoolean("bankChanged")),
