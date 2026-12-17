@@ -264,6 +264,19 @@ done
 c="$(code GET /condos/api/auth/me)"
 [[ "$c" != 429 ]] && ok "el resto de /auth no se limita (GET /auth/me -> $c)" || bad "GET /auth/me -> 429"
 
+echo "== Sprint 3: rutas nuevas sin token -> 401 (SEC-25, S3-04, S3-05, S3-12)"
+OID=000000000000000000000001
+expect 401 GET  /condos/api/auth/me
+expect 401 PATCH /condos/api/auth/me/password -H 'Content-Type: application/json' --data '{}'
+expect 401 GET  "/condos/api/board/boards/$OID/payment-info"
+expect 401 PUT  "/condos/api/board/boards/$OID/payment-info" -H 'Content-Type: application/json' --data '{}'
+expect 401 GET  "/condos/api/billing/account-statement/summary?orgId=$OID&unitId=$OID"
+expect 401 GET  "/condos/api/board/reports?orgId=$OID&from=2026-01-01&to=2026-01-31"
+expect 401 GET  "/condos/api/board/tasks/stats/open-count?orgId=$OID"
+# PUT /internal/users/{id}/email (S3-12) es interno: por Traefik nunca se enruta.
+expect 404 PUT  "/internal/users/$OID/email" -H 'Content-Type: application/json' --data '{}'
+# Pendiente (requiere sembrar 2 orgs con usuarios): reportes y payment-info con 403 cruzado, CONDOMINO PUT 403.
+
 echo "== S3-10: imágenes sin root, java PID 1, memoria y apagado ordenado (QA-S3-10e/f/g/i/l)"
 APIS="auth-api user-api tenant-api board-api billing-api"
 for svc in $APIS; do
