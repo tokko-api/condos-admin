@@ -4,6 +4,7 @@ import com.condos.auth.accounts.AuthAccount;
 import com.condos.auth.accounts.AuthAccountRepository;
 import com.condos.auth.api.UserApiClient;
 import com.condos.shared.security.ManagementPolicy;
+import com.condos.shared.security.PasswordPolicy;
 import io.jsonwebtoken.Claims;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -39,21 +40,28 @@ public class AccountManagementService {
     private final PasswordEncoder passwordEncoder;
     private final UserApiClient userApi;
     private final AccountAuditStore audit;
+    private final AttemptLimiter ownAttempts;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public AccountManagementService(AuthAccountRepository accounts, PasswordEncoder passwordEncoder,
                                     UserApiClient userApi, AccountAuditStore audit) {
+        this(accounts, passwordEncoder, userApi, audit, java.time.Clock.systemUTC());
+    }
+
+    AccountManagementService(AuthAccountRepository accounts, PasswordEncoder passwordEncoder,
+                             UserApiClient userApi, AccountAuditStore audit, java.time.Clock clock) {
         this.accounts = accounts;
         this.passwordEncoder = passwordEncoder;
         this.userApi = userApi;
         this.audit = audit;
+        this.ownAttempts = new AttemptLimiter(clock);
     }
 
     public void changePasswordOf(Claims actor, String targetId, String newPassword, String requestId) {
         authorize(actor, targetId);
-        String pwd = requirePassword(newPassword);
         AuthAccount acc = accounts.findById(targetId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN, FORBIDDEN_MSG));
-        setPassword(acc, pwd);
+        setPassword(acc, requirePassword(newPassword, acc.email));
         audit.record(actor.getSubject(), targetId, AccountAuditStore.Action.PASSWORD, requestId);
         log.info("Cambio de contraseña: actor={} objetivo={} requestId={}", actor.getSubject(), targetId, requestId);
     }
@@ -91,12 +99,22 @@ public class AccountManagementService {
 
     public void changeOwnPassword(Claims actor, String currentPassword, String newPassword, String requestId) {
         String sub = actor.getSubject();
+        if (sub != null && ownAttempts.isLimited(sub)) {
+            // S3-SEC-04: límite de intentos fallidos sobre la contraseña actual (por usuario).
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Demasiados intentos. Espera unos minutos e inténtalo de nuevo.");
+        }
         AuthAccount acc = sub == null ? null : accounts.findById(sub).orElse(null);
         if (acc == null || acc.passwordHash == null || currentPassword == null
                 || !passwordEncoder.matches(currentPassword, acc.passwordHash)) {
+            if (sub != null) ownAttempts.fail(sub);
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid current password");
         }
-        setPassword(acc, requirePassword(newPassword));
+        String pwd = requirePassword(newPassword, acc.email);
+        if (passwordEncoder.matches(pwd, acc.passwordHash)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La contraseña nueva debe ser distinta de la actual.");
+        }
+        ownAttempts.reset(sub);
+        setPassword(acc, pwd);
         audit.record(sub, sub, AccountAuditStore.Action.PASSWORD, requestId);
     }
 
@@ -146,11 +164,49 @@ public class AccountManagementService {
         return acc.accountVersion == null ? 2L : acc.accountVersion + 1;
     }
 
-    private static String requirePassword(String pwd) {
-        if (pwd == null || pwd.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "password required");
-        }
+    /** S3-16 (D9): 10+ caracteres, no común, sin el correo. 400 con el motivo en español. */
+    private static String requirePassword(String pwd, String email) {
+        PasswordPolicy.violation(pwd, email).ifPresent(msg -> {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, msg);
+        });
         return pwd.trim();
+    }
+
+    /**
+     * S3-SEC-04: máximo {@code MAX_FAILS} fallos de la contraseña actual por usuario en {@code WINDOW}; después,
+     * 429 hasta que pase la ventana. En memoria (una instancia de auth-api); Traefik limita además por IP.
+     */
+    static final class AttemptLimiter {
+        static final int MAX_FAILS = 5;
+        static final Duration WINDOW = Duration.ofMinutes(15);
+        private final java.util.concurrent.ConcurrentHashMap<String, java.util.Deque<java.time.Instant>> fails = new java.util.concurrent.ConcurrentHashMap<>();
+        private final java.time.Clock clock;
+
+        AttemptLimiter(java.time.Clock clock) { this.clock = clock; }
+
+        boolean isLimited(String key) {
+            var q = fails.get(key);
+            if (q == null) return false;
+            synchronized (q) {
+                prune(q);
+                return q.size() >= MAX_FAILS;
+            }
+        }
+
+        void fail(String key) {
+            var q = fails.computeIfAbsent(key, k -> new java.util.ArrayDeque<>());
+            synchronized (q) {
+                prune(q);
+                q.addLast(clock.instant());
+            }
+        }
+
+        void reset(String key) { fails.remove(key); }
+
+        private void prune(java.util.Deque<java.time.Instant> q) {
+            var limit = clock.instant().minus(WINDOW);
+            while (!q.isEmpty() && q.peekFirst().isBefore(limit)) q.pollFirst();
+        }
     }
 
     private static String requireEmail(String email) {

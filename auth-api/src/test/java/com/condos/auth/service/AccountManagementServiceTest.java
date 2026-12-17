@@ -30,7 +30,7 @@ class AccountManagementServiceTest {
     AccountAuditStore audit = mock(AccountAuditStore.class);
     AccountManagementService svc = new AccountManagementService(accounts, encoder, userApi, audit);
 
-    static final String PWD = "p".repeat(12);
+    static final String PWD = "gato verde en la azotea"; // frase sin apariencia de secreto (DoD gitleaks)
 
     static Claims actor(String sub, String... orgRole) {
         List<Map<String, String>> orgs = new ArrayList<>();
@@ -174,5 +174,54 @@ class AccountManagementServiceTest {
         assertThat(acc.accountVersion).isEqualTo(2L);
         verify(audit).record("u1", "u1", AccountAuditStore.Action.PASSWORD, "r");
         assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "good", " ", "r"), HttpStatus.BAD_REQUEST);
+    }
+
+    /** S3-16 (D9): la política aplica en cambios por admin y en /me/password. */
+    @Test
+    void passwordPolicyIsEnforced() {
+        targetIn("op1", "A", "OPERATIVO");
+        var acc = account("op1", "operador@example.com", 1L);
+        when(accounts.findById("op1")).thenReturn(Optional.of(acc));
+        var adm = actor("adm", "A", "ADMINISTRADOR");
+        assertThatThrownBy(() -> svc.changePasswordOf(adm, "op1", "corta", "r"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).contains("10 caracteres");
+                });
+        assertStatus(() -> svc.changePasswordOf(adm, "op1", "1234567890", "r"), HttpStatus.BAD_REQUEST);
+        assertStatus(() -> svc.changePasswordOf(adm, "op1", "soyoperador2026", "r"), HttpStatus.BAD_REQUEST);
+        verify(accounts, never()).save(any());
+
+        var me = account("u1", "u@example.com", 1L);
+        when(accounts.findById("u1")).thenReturn(Optional.of(me));
+        when(encoder.matches(eq("actual"), anyString())).thenReturn(true);
+        assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "actual", "qwertyuiop", "r"), HttpStatus.BAD_REQUEST);
+        // la nueva igual a la actual → 400
+        when(encoder.matches(eq(PWD), anyString())).thenReturn(true);
+        assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "actual", PWD, "r"), HttpStatus.BAD_REQUEST);
+    }
+
+    /** S3-SEC-04: 5 fallos de la contraseña actual → 429 durante 15 minutos (por usuario). */
+    @Test
+    void ownPasswordAttemptsAreLimited() {
+        var clock = new java.util.concurrent.atomic.AtomicReference<>(java.time.Instant.parse("2026-12-17T12:00:00Z"));
+        java.time.Clock c = new java.time.Clock() {
+            public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            public java.time.Clock withZone(java.time.ZoneId z) { return this; }
+            public java.time.Instant instant() { return clock.get(); }
+        };
+        var limited = new AccountManagementService(accounts, encoder, userApi, audit, c);
+        when(accounts.findById("u1")).thenReturn(Optional.of(account("u1", "u@example.com", 1L)));
+        when(encoder.matches(eq("mala"), anyString())).thenReturn(false);
+        when(encoder.matches(eq("buena"), anyString())).thenReturn(true);
+        for (int i = 0; i < 5; i++) {
+            assertStatus(() -> limited.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "mala", PWD, "r"), HttpStatus.UNAUTHORIZED);
+        }
+        assertStatus(() -> limited.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "buena", PWD, "r"), HttpStatus.TOO_MANY_REQUESTS);
+        // otro usuario no se ve afectado
+        when(accounts.findById("u2")).thenReturn(Optional.of(account("u2", "v@example.com", 1L)));
+        limited.changeOwnPassword(actor("u2", "A", "CONDOMINO"), "buena", PWD, "r");
+        clock.set(clock.get().plusSeconds(16 * 60));
+        limited.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "buena", PWD, "r");
     }
 }

@@ -19,6 +19,10 @@ public class AccountsService {
     private final PasswordEncoder passwordEncoder;
 
     public Resp create(CreateReq req) {
+        // S3-16 (D9): la política también aplica en el alta (defensa en profundidad; user-api valida antes).
+        com.condos.shared.security.PasswordPolicy.violation(req.password(), req.email()).ifPresent(msg -> {
+            throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, msg);
+        });
         var acc = new AuthAccount();
         acc.id = java.util.UUID.randomUUID().toString();
         acc.email = req.email();
