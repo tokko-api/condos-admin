@@ -45,6 +45,8 @@ http:
         sourceCriterion:
           ipStrategy:
             depth: 0
+            # S3-SEC-05: con IPv6, todo el /64 del cliente cuenta como una sola fuente.
+            ipv6Subnet: 64
 
   routers:
     # S3-12: solo POST /condos/api/auth/login (con o sin "/" final). Prioridad explícita mayor que la de
