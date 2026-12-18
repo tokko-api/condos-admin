@@ -59,7 +59,6 @@ tls:
 EOF
 
 r() { openssl rand -hex "$1"; }
-APP_U="app$(r 4)"; APP_P="$(r 24)"
 BOOT_EMAIL="root-$(r 3)@ci.condosadmin.site"; BOOT_PWD="Ci-$(r 12)"
 cat > "$STACK/.env" <<EOF
 ACME_EMAIL=ci@condosadmin.site
@@ -67,11 +66,18 @@ APP_CORS_ALLOWED_ORIGINS=https://condosadmin.site
 MONGO_KEYFILE=$STACK/secrets/mongo-keyfile
 MONGO_INITDB_ROOT_USERNAME=root$(r 4)
 MONGO_INITDB_ROOT_PASSWORD=$(r 24)
-APP_MONGO_USER=$APP_U
-APP_MONGO_PASSWORD=$APP_P
 MONGO_BACKUP_USER=backup$(r 4)
 MONGO_BACKUP_PASSWORD=$(r 24)
-SPRING_DATA_MONGODB_URI=mongodb://$APP_U:$APP_P@mongo:27017/condos?replicaSet=rs0&authSource=condos
+MONGO_AUTH_API_USER=auth$(r 4)
+MONGO_AUTH_API_PASSWORD=$(r 32)
+MONGO_USER_API_USER=user$(r 4)
+MONGO_USER_API_PASSWORD=$(r 32)
+MONGO_TENANT_API_USER=tenant$(r 4)
+MONGO_TENANT_API_PASSWORD=$(r 32)
+MONGO_BOARD_API_USER=board$(r 4)
+MONGO_BOARD_API_PASSWORD=$(r 32)
+MONGO_BILLING_API_USER=billing$(r 4)
+MONGO_BILLING_API_PASSWORD=$(r 32)
 JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')
 INTERNAL_AUTH_USER_SECRET=$(r 32)
 INTERNAL_BOARD_SECRET=$(r 32)
@@ -209,6 +215,46 @@ leaks="$(dc logs --no-color 2>&1 | grep -cF "$BOOT_PWD" || true)"
 [[ "$leaks" == "0" ]] && ok "la contraseña de bootstrap no aparece en logs" || bad "la contraseña de bootstrap aparece $leaks veces en logs"
 rs="$(mongo_eval 'print(db.hello().setName)' | tail -n1)"
 [[ "$rs" == "rs0" ]] && ok "Mongo en replica set rs0" || bad "Mongo sin replica set ($rs)"
+
+echo "== S5-04 (ARQ-26): un usuario de Mongo por servicio con mínimo privilegio"
+# Usuario con el que arrancó cada servicio (de su URI; nunca se imprime la contraseña).
+svc_mongo_user() { dc exec -T "$1" printenv SPRING_DATA_MONGODB_URI | tr -d '\r' | sed -E 's#^mongodb://([^:@/]+):.*#\1#'; }
+for pair in auth-api:AUTH user-api:USER tenant-api:TENANT board-api:BOARD billing-api:BILLING; do
+  svc="${pair%%:*}"; S="${pair#*:}"
+  [[ "$(svc_mongo_user "$svc")" == "$(envv "MONGO_${S}_API_USER")" ]] \
+    && ok "$svc se conecta con su usuario (MONGO_${S}_API_USER) y está healthy" || bad "$svc no usa MONGO_${S}_API_USER"
+done
+# mongosh como el usuario del servicio: credenciales desde el entorno del contenedor mongo (sin argv).
+as_svc() {  # as_svc <AUTH|USER|TENANT|BOARD|BILLING> <js con `c` = db condos>
+  dc exec -T -e "SVC=$1" mongo mongosh --quiet --norc --eval \
+    'const c = db.getSiblingDB("condos"); c.auth(process.env["MONGO_" + process.env.SVC + "_API_USER"], process.env["MONGO_" + process.env.SVC + "_API_PASSWORD"]);'"$2" | tail -n1 | tr -d '\r'
+}
+try_js() { printf 'try { %s; print("PERMITIDO") } catch (e) { print("DENEGADO " + e.code) }' "$1"; }
+expect_denied() {  # expect_denied <SVC> <operación js> <descripción>
+  local out; out="$(as_svc "$1" "$(try_js "$2")")"
+  [[ "$out" == "DENEGADO 13" ]] && ok "$3 -> Unauthorized" || bad "$3 -> $out (esperado DENEGADO 13)"
+}
+expect_allowed() {
+  local out; out="$(as_svc "$1" "$(try_js "$2")")"
+  [[ "$out" == "PERMITIDO" ]] && ok "$3 -> permitido" || bad "$3 -> $out (esperado PERMITIDO)"
+}
+expect_allowed BOARD 'c.payment_info_audit.insertOne({smoke: true, at: new Date()})' "board-api: insert en payment_info_audit"
+expect_allowed BOARD 'c.payment_info_audit.countDocuments({})' "board-api: find en payment_info_audit"
+expect_denied BOARD 'c.payment_info_audit.deleteMany({})' "board-api: deleteMany en payment_info_audit"
+expect_denied BOARD 'c.payment_info_audit.updateMany({}, {$set: {smoke: false}})' "board-api: updateMany en payment_info_audit"
+expect_denied BOARD 'c.payment_info_audit.drop()' "board-api: drop de payment_info_audit"
+expect_denied AUTH 'c.account_audit.deleteMany({})' "auth-api: deleteMany en account_audit"
+expect_denied BOARD 'c.charges.findOne()' "board-api: leer charges (de billing)"
+expect_denied BILLING 'c.boards.findOne()' "billing-api: leer boards (de board)"
+expect_denied USER 'c.auth_account.findOne()' "user-api: leer auth_account (de auth)"
+expect_denied TENANT 'c.user_profile.findOne()' "tenant-api: leer user_profile (de user)"
+expect_denied BILLING 'c.getSiblingDB("admin").system.users.findOne()' "billing-api: leer admin.system.users"
+n="$(mongo_eval 'print(db.getSiblingDB("condos").getUsers().users.length)' | tail -n1)"
+[[ "$n" == 5 ]] && ok "condos tiene exactamente 5 usuarios (uno por servicio, sin usuario de app compartido)" || bad "condos tiene $n usuarios (esperado 5)"
+den="$(dc logs --no-color auth-api user-api tenant-api board-api billing-api 2>&1 | grep -ciE 'not authorized on condos|Unauthorized.*code=13|error 13 \(Unauthorized\)' || true)"
+[[ "$den" == 0 ]] && ok "sin errores de autorización de Mongo en los logs de las APIs" || bad "$den errores de autorización de Mongo en los logs de las APIs"
+out="$(dc exec -T mongo mongosh --quiet --norc --file /docker-entrypoint-initdb.d/03-service-users.js 2>&1 | tail -n1 | tr -d '\r')"
+[[ "$out" == *"billing-api -> rol condos_billing_api"* ]] && ok "migrate-users idempotente (2.ª corrida sin error)" || bad "2.ª corrida de 03-service-users.js: $out"
 
 echo "== Internos por la red de Docker (A5: filtro de secreto, QA-S2-02j/k, S2-06n)"
 in_code() {  # in_code <servicio-origen> <url> [header-var]

@@ -175,12 +175,15 @@ gen_value() {  # gen_value <CLAVE> <archivo-env> -> valor local nuevo (nunca de 
     APP_CORS_ALLOWED_ORIGINS) echo "https://$APP_HOST:$HTTPS_PORT,http://localhost:8081" ;;
     MONGO_KEYFILE) echo "$KEYFILE" ;;
     MONGO_INITDB_ROOT_USERNAME) echo "root$(rand_hex 4)" ;;
-    APP_MONGO_USER) echo "app$(rand_hex 4)" ;;
     MONGO_BACKUP_USER) echo "backup$(rand_hex 4)" ;;
-    MONGO_INITDB_ROOT_PASSWORD|APP_MONGO_PASSWORD|MONGO_BACKUP_PASSWORD|MINIO_ROOT_PASSWORD) rand_hex 32 ;;
-    SPRING_DATA_MONGODB_URI)
-      # Se arma con el usuario/contraseña de app QUE YA ESTÁN en el .env (se generan antes).
-      echo "mongodb://$(env_get "$f" APP_MONGO_USER):$(env_get "$f" APP_MONGO_PASSWORD)@mongo:27017/condos?replicaSet=rs0&authSource=condos" ;;
+    # S5-04 (ARQ-26): un usuario de Mongo por servicio (el compose arma cada URI).
+    MONGO_AUTH_API_USER) echo "auth$(rand_hex 4)" ;;
+    MONGO_USER_API_USER) echo "user$(rand_hex 4)" ;;
+    MONGO_TENANT_API_USER) echo "tenant$(rand_hex 4)" ;;
+    MONGO_BOARD_API_USER) echo "board$(rand_hex 4)" ;;
+    MONGO_BILLING_API_USER) echo "billing$(rand_hex 4)" ;;
+    MONGO_INITDB_ROOT_PASSWORD|MONGO_BACKUP_PASSWORD|MINIO_ROOT_PASSWORD) rand_hex 32 ;;
+    MONGO_AUTH_API_PASSWORD|MONGO_USER_API_PASSWORD|MONGO_TENANT_API_PASSWORD|MONGO_BOARD_API_PASSWORD|MONGO_BILLING_API_PASSWORD) rand_hex 32 ;;
     JWT_SECRET) openssl rand -base64 48 | tr -d '\n'; echo ;;
     INTERNAL_AUTH_USER_SECRET|INTERNAL_BOARD_SECRET|INTERNAL_AUTH_TENANT_SECRET|INTERNAL_AUTH_BOARD_SECRET|INTERNAL_AUTH_BILLING_SECRET) rand_hex 32 ;;
     OBJECT_STORAGE) echo minio ;;
@@ -205,9 +208,8 @@ invalid_reason() {  # invalid_reason <CLAVE> <valor> <archivo>
   if [[ -z "$v" && "$OPTIONAL_EMPTY_KEYS" != *" $k "* ]]; then echo "está vacía"; return; fi
   case "$k" in
     MONGO_KEYFILE) [[ "$v" == "$KEYFILE" ]] || echo "no apunta al keyfile local de este repo" ;;
-    SPRING_DATA_MONGODB_URI)
-      [[ "$v" == *"replicaSet=rs0"* && "$v" == *"authSource=condos"* ]] || { echo "le falta replicaSet=rs0&authSource=condos"; return; }
-      [[ "$v" == "mongodb://$(env_get "$f" APP_MONGO_USER):"* ]] || echo "no usa APP_MONGO_USER" ;;
+    MONGO_*_API_USER) [[ "$v" =~ ^[A-Za-z0-9]{4,64}$ ]] || echo "debe ser alfanumérico (4-64)" ;;
+    MONGO_*_API_PASSWORD) [[ "$v" =~ ^[A-Za-z0-9]{24,128}$ ]] || echo "debe ser alfanumérica de 24 a 128" ;;
     OBJECT_STORAGE) [[ "$v" == minio ]] || echo "en local debe ser minio" ;;
     S3_ENDPOINT) [[ "$v" == "http://minio:9000" ]] || echo "en local debe ser http://minio:9000" ;;
     MINIO_IMAGE|MINIO_MC_IMAGE) [[ "$v" == *@sha256:* ]] || echo "debe ir fijada por digest" ;;
@@ -525,6 +527,11 @@ if [[ -n "$WEB_DIR" ]]; then
 fi
 
 mongo_preflight
+# S5-04 (ARQ-26): usuarios de Mongo por servicio también en un volumen EXISTENTE (idempotente; sin argv).
+info "Mongo: usuarios por servicio (deploy/mongo/migrate-users.sh)"
+# shellcheck source=../mongo/migrate-users.sh
+source "$DEPLOY/mongo/migrate-users.sh"
+mongo_migrate_users dc | sed 's/^/    /' || die "no se pudieron crear/actualizar los usuarios de Mongo por servicio"
 info "Levantando $PROJECT_NAME"
 hub_guard dc up -d --no-build --remove-orphans
 wait_healthy

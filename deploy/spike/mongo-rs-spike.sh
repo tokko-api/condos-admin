@@ -7,7 +7,7 @@
 #   ENGINE=docker deploy/spike/mongo-rs-spike.sh     # Linux / droplet / CI
 #
 # Verifica:
-#   1. initdb (deploy/mongo/initdb/01-app-user.js) corre con --replSet + --keyFile
+#   1. initdb (deploy/mongo/initdb/03-service-users.js, S5-04) corre con --replSet + --keyFile
 #      (docker-entrypoint.sh los quita en el arranque temporal de initdb).
 #   2. El healthcheck inicia rs0 y queda healthy solo como PRIMARY.
 #   3. El usuario de app (readWrite en condos) autentica con ?replicaSet=rs0&authSource=condos.
@@ -30,15 +30,24 @@ bad() { echo "  FALLA $*"; fail=$((fail + 1)); }
 cp -R "$ROOT/deploy/." "$WORK/"
 openssl rand -base64 756 > "$WORK/mongo-keyfile"; chmod 400 "$WORK/mongo-keyfile"
 r() { openssl rand -hex "$1"; }
-ROOT_U="root$(r 3)"; ROOT_P="$(r 16)"; APP_U="app$(r 3)"; APP_P="$(r 16)"
+ROOT_U="root$(r 3)"; ROOT_P="$(r 16)"; APP_U="billing$(r 3)"; APP_P="$(r 16)"  # S5-04: usuario de billing-api
 # El compose de prod interpola todas las variables: valores ficticios para los demás servicios.
 cat > "$WORK/.env" <<EOF
 MONGO_KEYFILE=$WORK/mongo-keyfile
 MONGO_INITDB_ROOT_USERNAME=$ROOT_U
 MONGO_INITDB_ROOT_PASSWORD=$ROOT_P
-APP_MONGO_USER=$APP_U
-APP_MONGO_PASSWORD=$APP_P
-SPRING_DATA_MONGODB_URI=unused
+MONGO_BILLING_API_USER=$APP_U
+MONGO_BILLING_API_PASSWORD=$APP_P
+MONGO_AUTH_API_USER=auth$(r 3)
+MONGO_AUTH_API_PASSWORD=$(r 16)
+MONGO_USER_API_USER=user$(r 3)
+MONGO_USER_API_PASSWORD=$(r 16)
+MONGO_TENANT_API_USER=tenant$(r 3)
+MONGO_TENANT_API_PASSWORD=$(r 16)
+MONGO_BOARD_API_USER=board$(r 3)
+MONGO_BOARD_API_PASSWORD=$(r 16)
+MONGO_BACKUP_USER=backup$(r 3)
+MONGO_BACKUP_PASSWORD=$(r 16)
 ACME_EMAIL=spike@example.invalid
 JWT_SECRET=unused
 INTERNAL_AUTH_USER_SECRET=unused
@@ -82,16 +91,16 @@ wait_healthy && ok "mongo healthy (PRIMARY)" || { bad "mongo no quedó healthy";
 out="$(msh "$ROOT_U" "$ROOT_P" admin 'print(rs.status().set + " " + rs.status().members[0].stateStr + " " + rs.conf().members[0].host)')"
 [[ "$out" == "rs0 PRIMARY mongo:27017" ]] && ok "rs.status: $out" || bad "rs.status inesperado: $out"
 
-echo "== 3. Usuario de app"
-out="$(msh "$APP_U" "$APP_P" condos 'db.spike.insertOne({a:1}); print(db.spike.countDocuments())')"
-[[ "$out" == "1" ]] && ok "app user autentica y escribe en condos" || bad "app user: $out"
+echo "== 3. Usuario de servicio (billing-api, S5-04)"
+out="$(msh "$APP_U" "$APP_P" condos 'db.charges.insertOne({a:1}); print(db.charges.countDocuments())')"
+[[ "$out" == "1" ]] && ok "usuario de billing autentica y escribe en condos.charges" || bad "app user: $out"
 
 echo "== 4. Transacciones"
 out="$(msh "$APP_U" "$APP_P" condos '
-  const s = db.getMongo().startSession(); const c = s.getDatabase("condos").spike;
+  const s = db.getMongo().startSession(); const c = s.getDatabase("condos").charges;
   s.startTransaction(); c.insertOne({tx:"commit"}); c.insertOne({tx:"commit"}); s.commitTransaction();
   s.startTransaction(); c.insertOne({tx:"abort"}); s.abortTransaction(); s.endSession();
-  print(db.spike.countDocuments({tx:"commit"}) + "/" + db.spike.countDocuments({tx:"abort"}))')"
+  print(db.charges.countDocuments({tx:"commit"}) + "/" + db.charges.countDocuments({tx:"abort"}))')"
 [[ "$out" == "2/0" ]] && ok "commit=2 abort=0" || bad "transacciones: $out"
 
 echo "== 5. Mínimo privilegio"
@@ -103,7 +112,7 @@ if "$ENGINE" port "$(dc ps -q mongo)" 27017 >/dev/null 2>&1; then bad "27017 pub
 echo "== 6. Reinicio"
 dc restart mongo >/dev/null
 wait_healthy && ok "healthy tras reinicio" || bad "no volvió a healthy"
-out="$(msh "$APP_U" "$APP_P" condos 'print(db.spike.countDocuments())')"
+out="$(msh "$APP_U" "$APP_P" condos 'print(db.charges.countDocuments())')"
 [[ "$out" == "3" ]] && ok "datos intactos (3 docs)" || bad "datos tras reinicio: $out"
 out="$(dc exec -T mongo sh -c 'mongosh --quiet --norc -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin /opt/condos/rs-init.js; echo rc=$?')"
 [[ "$out" == *"rc=0"* && "$out" != *initiate* ]] && ok "rs-init idempotente (no re-inicia)" || bad "rs-init: $out"
