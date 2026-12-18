@@ -53,7 +53,8 @@ class BoardControllersSecurityTest {
     @Configuration
     @EnableMethodSecurity
     @Import({ReservationController.class, TaskController.class, BoardController.class, UnitController.class,
-            AmenityController.class, AnnouncementController.class, TaskCommentController.class, FilesController.class})
+            AmenityController.class, AnnouncementController.class, TaskCommentController.class, FilesController.class,
+            WorkReportController.class})
     static class Cfg {
         @Bean BoardRepository boardRepository() { return mock(BoardRepository.class); }
         @Bean TaskRepository taskRepository() { return mock(TaskRepository.class); }
@@ -71,6 +72,8 @@ class BoardControllersSecurityTest {
         @Bean io.minio.MinioClient minioClient() { return mock(io.minio.MinioClient.class); }
         @Bean com.condos.board.files.FileStorageService fileStorageService() { return mock(com.condos.board.files.FileStorageService.class); }
         @Bean com.condos.board.evidence.EvidenceService evidenceService() { return mock(com.condos.board.evidence.EvidenceService.class); }
+        @Bean com.condos.board.report.WorkReportService workReportService() { return mock(com.condos.board.report.WorkReportService.class); }
+        @Bean com.condos.board.report.ReportImages reportImages() { return mock(com.condos.board.report.ReportImages.class); }
 
         @Bean
         JwtAuth jwtAuth(BoardRepository b, TaskRepository t, UnitRepository u, AmenityRepository a,
@@ -89,6 +92,7 @@ class BoardControllersSecurityTest {
     @Autowired AnnouncementController announcements;
     @Autowired TaskCommentController taskComments;
     @Autowired FilesController files;
+    @Autowired WorkReportController workReport;
     @Autowired BoardRepository boardRepo;
     @Autowired UnitRepository unitRepo;
     @Autowired ReservationRepository reservationRepo;
@@ -303,6 +307,18 @@ class BoardControllersSecurityTest {
         assertDenied(() -> taskComments.changePhase("A1", "t2", "x", null, adm));
         assertDenied(() -> taskComments.events("A1", "t2"));
         assertAllowed(() -> taskComments.events("A2", "t2"));
+    }
+
+    @Test
+    void workReportOnlyForAdminSuperadminAndSupervisorOfTheBoard() {
+        // S8-03: el supervisor de A1 sí; el de A1 en A2 no; operativo y condómino no; otra org no.
+        assertAllowed(() -> workReport.get("A1", "2026-12-01", "2026-12-31", login(auth("sup", "A", "SUPERVISOR"))));
+        assertDenied(() -> workReport.get("A2", "2026-12-01", "2026-12-31", login(auth("sup", "A", "SUPERVISOR"))));
+        assertDenied(() -> workReport.pdf("A2", "2026-12-01", "2026-12-31", login(auth("sup", "A", "SUPERVISOR"))));
+        assertDenied(() -> workReport.get("A1", "2026-12-01", "2026-12-31", login(auth("op", "A", "OPERATIVO"))));
+        assertDenied(() -> workReport.get("A1", "2026-12-01", "2026-12-31", login(auth("res", "A", "CONDOMINO"))));
+        assertDenied(() -> workReport.get("A1", "2026-12-01", "2026-12-31", login(auth("adm", "B", "ADMINISTRADOR"))));
+        assertAllowed(() -> workReport.get("A2", "2026-12-01", "2026-12-31", login(auth("adm", "A", "ADMINISTRADOR"))));
     }
 
     @Test

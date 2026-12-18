@@ -494,6 +494,19 @@ if [[ -z "${TS:-}" || -z "${BOARD_S:-}" || -z "${BOARD_A:-}" ]]; then bad "sin s
     [[ "$who" == "EVIDENCE_REMOVED/Smoke SUPERVISOR" ]] && ok "bitácora: EVIDENCE_REMOVED por Smoke SUPERVISOR" || bad "bitácora = $who (esperado EVIDENCE_REMOVED/Smoke SUPERVISOR)"
     expect 404 POST "/condos/api/board/$BOARD_S/tasks/$T_S/attachments/$ATT/remove" "${HS[@]}" -H 'Content-Type: application/json' --data '{}'
   fi
+
+  echo "== S8-03: reporte de trabajo para el comité (JSON y PDF) con el alcance del supervisor"
+  M_FROM="$(TZ=America/Mexico_City date +%Y-%m-01)"; M_TO="$(TZ=America/Mexico_City date +%Y-%m-%d)"
+  expect 200 GET "/condos/api/board/boards/$BOARD_S/work-report?from=$M_FROM&to=$M_TO" "${HS[@]}"
+  expect 403 GET "/condos/api/board/boards/$BOARD_A/work-report?from=$M_FROM&to=$M_TO" "${HS[@]}"
+  expect 403 GET "/condos/api/board/boards/$BOARD_A/work-report/pdf?from=$M_FROM&to=$M_TO" "${HS[@]}"
+  expect 400 GET "/condos/api/board/boards/$BOARD_S/work-report?from=2026-12-10&to=2026-12-01" "${HS[@]}"
+  hdr="$(curl -sk --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -D - -o "$STACK/report.pdf" -H "Authorization: Bearer $TS" \
+    "https://$API_HOST:$HTTPS_PORT/condos/api/board/boards/$BOARD_S/work-report/pdf?from=$M_FROM&to=$M_TO" | tr -d '\r')"
+  if grep -qi '^content-type: application/pdf' <<<"$hdr" && [[ "$(head -c 5 "$STACK/report.pdf")" == "%PDF-" ]] \
+     && grep -qi '^content-disposition: attachment; filename=.*reporte-trabajo-smoke-a2-' <<<"$hdr" && grep -qi '^cache-control: no-store' <<<"$hdr"; then
+    ok "PDF del reporte: application/pdf, attachment reporte-trabajo-smoke-a2-…, no-store"
+  else bad "PDF del reporte con cabeceras inesperadas: $(grep -iE '^(content-type|content-disposition|cache-control):' <<<"$hdr" | tr '\n' ' ')"; fi
 fi
 
 echo "== S6-04 (ARQ-32): el límite de PATCH /auth/me/password sobrevive a un reinicio de auth-api"
