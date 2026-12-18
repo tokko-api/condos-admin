@@ -26,6 +26,7 @@ public class TaskController {
     private final TaskService tasks;
     private final BoardService boards; // para resolver orgId del board
     private final JwtAuth jwtAuth;
+    private final com.condos.board.service.OrgTaskQueryService orgTasks;
 
     // ======== CREATE ========
     @PostMapping("/boards/{boardId}/tasks")
@@ -75,6 +76,45 @@ public class TaskController {
                 ? tasks.list(boardId, q, page, size, sortBy, dir)
                 : tasks.listActive(boardId, q, page, size, sortBy, dir);
         return result.map(TaskResponse::from);
+    }
+
+    // ======== TAREAS-ORG: todas las tareas de la org (ADMINISTRADOR / SUPERVISOR) ========
+    // orgId se valida contra el JWT en @PreAuthorize; con boardId, además, el board debe ser de esa org y, para un
+    // SUPERVISOR, uno de los suyos (S7-01) -> si no, 403. Sin boardId, el SUPERVISOR solo recibe sus condominios.
+    // OPERATIVO y CONDOMINO -> 403 (el operativo usa "Mis tareas": GET /tasks?assigneeId=me).
+    @GetMapping("/tasks/org")
+    @PreAuthorize("""
+        @jwtAuth.isSuperadmin(authentication) or (
+          @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'}) and
+          (#boardId == null or #boardId.isBlank() or
+           @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR'}))
+        )
+    """)
+    public Page<TaskResponse> listOrg(@RequestParam String orgId,
+                                      @RequestParam(required = false) String boardId,
+                                      @RequestParam(required = false) java.util.List<TaskStatus> status,
+                                      @RequestParam(required = false) String assigneeId,
+                                      @RequestParam(defaultValue = "false") boolean unassigned,
+                                      @RequestParam(defaultValue = "false") boolean overdue,
+                                      @RequestParam(required = false) String q,
+                                      @RequestParam(defaultValue = "0") int page,
+                                      @RequestParam(defaultValue = "50") int size,
+                                      @RequestParam(defaultValue = "createdAt") String sortBy,
+                                      @RequestParam(defaultValue = "DESC") Sort.Direction dir,
+                                      Authentication authentication) {
+        if (q != null && q.length() > 100) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "q demasiado largo");
+        String board = boardId == null || boardId.isBlank() ? null : boardId;
+        if (board != null && jwtAuth.isSuperadmin(authentication)) {
+            // SUPERADMIN: el board debe existir y ser de la org pedida (evita mezclar orgs en la consulta).
+            var b = boards.get(board).orElse(null);
+            if (b == null || !java.util.Objects.equals(b.orgId, orgId)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
+        java.util.Set<String> scope = jwtAuth.supervisorBoardScope(authentication, orgId,
+                java.util.List.of("ADMINISTRADOR", "SUPERVISOR"));
+        if (board != null && scope != null && !scope.contains(board)) throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        var f = new com.condos.board.service.OrgTaskQueryService.Filter(orgId, board, scope, status,
+                assigneeId, unassigned, overdue, q);
+        return orgTasks.list(f, page, size, sortBy, dir).map(TaskResponse::from);
     }
 
     // ======== READ ONE ========

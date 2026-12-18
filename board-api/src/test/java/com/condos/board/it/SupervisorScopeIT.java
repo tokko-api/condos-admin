@@ -209,4 +209,55 @@ class SupervisorScopeIT {
         var reopened = taskService.changeStatus(taskMine, TaskStatus.OPEN);
         assertThat(reopened.getCompletedAt()).isNull();
     }
+
+    @Test
+    void orgTasksQueryFiltersInMongo() {
+        // TAREAS-ORG con Mongo real: el admin ve las tareas de los 2 boards; con el alcance del supervisor, solo el suyo.
+        var q = new com.condos.board.service.OrgTaskQueryService(mongo);
+        tasks.save(Task.newTask("B", "board-b", "Ajena", null, null, null, "x"));          // otra org: nunca
+        var unassigned = tasks.save(Task.newTask("A", other, "Pintura", "fachada norte", null, null, "adm"));
+        var archived = Task.newTask("A", mine, "Vieja", null, null, null, "adm");
+        archived.setStatus(TaskStatus.ARCHIVED);
+        tasks.save(archived);
+        var future = Task.newTask("A", mine, "Jardín", null, "op-1", Instant.now().plus(5, ChronoUnit.DAYS), "adm");
+        tasks.save(future);
+
+        java.util.function.Function<com.condos.board.service.OrgTaskQueryService.Filter, List<String>> run =
+                f -> q.list(f, 0, 50, "createdAt", Sort.Direction.ASC).getContent().stream().map(Task::getTitle).toList();
+        var all = new com.condos.board.service.OrgTaskQueryService.Filter("A", null, null, null, null, false, false, null);
+        assertThat(run.apply(all)).containsExactlyInAnyOrder("Fuga", "Poda", "Pintura", "Jardín");  // sin ARCHIVED ni org B
+
+        var supScope = jwt.supervisorBoardScope(auth("sup-1", "A", "SUPERVISOR"), "A", MANAGERS);
+        assertThat(supScope).containsExactly(mine);
+        assertThat(jwt.supervisorBoardScope(auth("adm", "A", "ADMINISTRADOR"), "A", MANAGERS)).isNull();
+        assertThat(run.apply(new com.condos.board.service.OrgTaskQueryService.Filter("A", null, supScope, null, null, false, false, null)))
+                .containsExactlyInAnyOrder("Fuga", "Jardín");
+        assertThat(run.apply(new com.condos.board.service.OrgTaskQueryService.Filter("A", null, Set.of(), null, null, false, false, null))).isEmpty();
+
+        assertThat(run.apply(new com.condos.board.service.OrgTaskQueryService.Filter("A", other, null, null, null, false, false, null)))
+                .containsExactlyInAnyOrder("Poda", "Pintura");
+        assertThat(run.apply(new com.condos.board.service.OrgTaskQueryService.Filter("A", null, null, null, null, true, false, null)))
+                .containsExactly("Pintura");
+        assertThat(run.apply(new com.condos.board.service.OrgTaskQueryService.Filter("A", null, null, null, "op-1", false, false, null)))
+                .containsExactlyInAnyOrder("Fuga", "Jardín");
+        assertThat(run.apply(new com.condos.board.service.OrgTaskQueryService.Filter("A", null, null, null, null, false, true, null)))
+                .containsExactlyInAnyOrder("Fuga", "Poda");                                 // vencidas (hace 2 días)
+        assertThat(run.apply(new com.condos.board.service.OrgTaskQueryService.Filter("A", null, null, List.of(TaskStatus.ARCHIVED), null, false, false, null)))
+                .containsExactly("Vieja");
+        assertThat(run.apply(new com.condos.board.service.OrgTaskQueryService.Filter("A", null, null, null, null, false, false, "FACHADA")))
+                .containsExactly("Pintura");
+        assertThat(run.apply(new com.condos.board.service.OrgTaskQueryService.Filter("A", null, null, null, null, false, false, "a.*")))
+                .isEmpty();                                                                 // regex escapada
+        // Por fecha límite: sin fecha al final (ASC y DESC), paginado en la consulta.
+        assertThat(q.list(all, 0, 50, "dueDate", Sort.Direction.ASC).getContent().stream().map(Task::getTitle).toList())
+                .containsExactly("Fuga", "Poda", "Jardín", "Pintura");
+        assertThat(q.list(all, 0, 50, "dueDate", Sort.Direction.DESC).getContent().stream().map(Task::getTitle).toList())
+                .endsWith("Pintura").startsWith("Jardín");
+        assertThat(q.list(all, 1, 3, "dueDate", Sort.Direction.ASC).getContent().stream().map(Task::getTitle).toList())
+                .containsExactly("Pintura");
+        var page = q.list(all, 0, 2, "createdAt", Sort.Direction.ASC);
+        assertThat(page.getTotalElements()).isEqualTo(4);
+        assertThat(page.getContent()).hasSize(2);
+        assertThat(unassigned.getId()).isNotNull();
+    }
 }

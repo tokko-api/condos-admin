@@ -509,6 +509,17 @@ if [[ -z "${TS:-}" || -z "${BOARD_S:-}" || -z "${BOARD_A:-}" ]]; then bad "sin s
      && grep -qi '^content-disposition: attachment; filename=.*reporte-trabajo-smoke-a2-' <<<"$hdr" && grep -qi '^cache-control: no-store' <<<"$hdr"; then
     ok "PDF del reporte: application/pdf, attachment reporte-trabajo-smoke-a2-…, no-store"
   else bad "PDF del reporte con cabeceras inesperadas: $(grep -iE '^(content-type|content-disposition|cache-control):' <<<"$hdr" | tr '\n' ' ')"; fi
+
+  echo "== TAREAS-ORG: GET /board/tasks/org (todas las tareas de la org; SUPERVISOR solo sus condominios)"
+  T_A="$(api POST "/condos/api/board/boards/$BOARD_A/tasks" "$TA" '{"title":"Smoke tarea A1"}' | jid)"
+  [[ -n "$T_A" ]] || bad "no se sembró la tarea del board A1"
+  bs="$(api GET "/condos/api/board/tasks/org?orgId=$ORG_A&size=200" "$TA" | jq -r '[.content[].boardId] | unique | length' 2>/dev/null)"
+  [[ "$bs" == 2 ]] && ok "el admin A ve tareas de sus 2 condominios" || bad "el admin A ve tareas de $bs condominios (esperado 2)"
+  bs="$(api GET "/condos/api/board/tasks/org?orgId=$ORG_A&size=200" "$TS" | jq -r '[.content[].boardId] | unique | join(",")' 2>/dev/null)"
+  [[ "$bs" == "$BOARD_S" ]] && ok "el supervisor solo recibe tareas de su condominio" || bad "el supervisor recibe tareas de [$bs] (esperado solo $BOARD_S)"
+  expect 403 GET "/condos/api/board/tasks/org?orgId=$ORG_A&boardId=$BOARD_A" "${HS[@]}"
+  expect 403 GET "/condos/api/board/tasks/org?orgId=$ORG_A" "${HC[@]}"
+  expect 403 GET "/condos/api/board/tasks/org?orgId=$ORG_A" "${HB[@]}"
 fi
 
 echo "== S6-04 (ARQ-32): el límite de PATCH /auth/me/password sobrevive a un reinicio de auth-api"

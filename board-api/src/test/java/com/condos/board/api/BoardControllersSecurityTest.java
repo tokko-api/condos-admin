@@ -38,6 +38,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.*;
 
 /**
@@ -64,6 +65,7 @@ class BoardControllersSecurityTest {
         @Bean AnnouncementRepository announcementRepository() { return mock(AnnouncementRepository.class); }
         @Bean ReservationService reservationService() { return mock(ReservationService.class); }
         @Bean TaskService taskService() { return mock(TaskService.class); }
+        @Bean com.condos.board.service.OrgTaskQueryService orgTaskQueryService() { return mock(com.condos.board.service.OrgTaskQueryService.class); }
         @Bean BoardService boardService() { return mock(BoardService.class); }
         @Bean com.condos.board.service.UnitService unitService() { return mock(com.condos.board.service.UnitService.class); }
         @Bean com.condos.board.service.AmenityService amenityService() { return mock(com.condos.board.service.AmenityService.class); }
@@ -99,6 +101,7 @@ class BoardControllersSecurityTest {
     @Autowired TaskRepository taskRepo;
     @Autowired TaskService taskService;
     @Autowired BoardService boardService;
+    @Autowired com.condos.board.service.OrgTaskQueryService orgTaskQuery;
 
     static Authentication auth(String userId, String... orgRolePairs) {
         List<Map<String, Object>> orgs = new ArrayList<>();
@@ -146,7 +149,7 @@ class BoardControllersSecurityTest {
 
     @BeforeEach
     void data() {
-        reset(boardRepo, unitRepo, reservationRepo, taskRepo, taskService);
+        reset(boardRepo, unitRepo, reservationRepo, taskRepo, taskService, orgTaskQuery);
         var a1 = new Board();
         a1.id = "A1";
         a1.orgId = "A";
@@ -376,5 +379,58 @@ class BoardControllersSecurityTest {
         var adm = login(auth("adm", "A", "ADMINISTRADOR"));
         boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, "sup2", "Otro"), adm);
         verify(boardService).update("A1", "X", null, "sup2", "Otro");
+    }
+
+    // ===================== TAREAS-ORG: GET /tasks/org =====================
+
+    private com.condos.board.service.OrgTaskQueryService.Filter listOrgFilter(String orgId, String boardId, Authentication a) {
+        when(orgTaskQuery.list(any(), anyInt(), anyInt(), any(), any()))
+                .thenReturn(new org.springframework.data.domain.PageImpl<>(List.of()));
+        tasks.listOrg(orgId, boardId, null, null, false, false, null, 0, 50, "createdAt",
+                org.springframework.data.domain.Sort.Direction.DESC, a);
+        var cap = org.mockito.ArgumentCaptor.forClass(com.condos.board.service.OrgTaskQueryService.Filter.class);
+        verify(orgTaskQuery, atLeastOnce()).list(cap.capture(), anyInt(), anyInt(), any(), any());
+        reset(orgTaskQuery);
+        return cap.getValue();
+    }
+
+    @Test
+    void orgTasks_adminSeesWholeOrgAndAnyOwnBoard() {
+        var adm = login(auth("adm", "A", "ADMINISTRADOR"));
+        var f = listOrgFilter("A", null, adm);
+        org.assertj.core.api.Assertions.assertThat(f.orgId()).isEqualTo("A");
+        org.assertj.core.api.Assertions.assertThat(f.boardScope()).isNull();   // las 2 boards de la org
+        org.assertj.core.api.Assertions.assertThat(listOrgFilter("A", "A2", adm).boardId()).isEqualTo("A2");
+        // board de otra org u org ajena → 403
+        assertDenied(() -> tasks.listOrg("A", "B1", null, null, false, false, null, 0, 50, "createdAt", null, adm));
+        assertDenied(() -> tasks.listOrg("B", null, null, null, false, false, null, 0, 50, "createdAt", null, adm));
+    }
+
+    @Test
+    void orgTasks_supervisorOnlyOwnBoards() {
+        var a1 = boardRepo.findById("A1").orElseThrow();
+        when(boardRepo.findByOrgIdAndSupervisorUserId("A", "sup")).thenReturn(List.of(a1));
+        var sup = login(auth("sup", "A", "SUPERVISOR"));
+        org.assertj.core.api.Assertions.assertThat(listOrgFilter("A", null, sup).boardScope()).containsExactly("A1");
+        org.assertj.core.api.Assertions.assertThat(listOrgFilter("A", "A1", sup).boardId()).isEqualTo("A1");
+        assertForbidden(() -> tasks.listOrg("A", "A2", null, null, false, false, null, 0, 50, "createdAt", null, sup));
+        verifyNoInteractions(orgTaskQuery);
+        // SUPERVISOR + OPERATIVO en la org: en este endpoint (solo ADMINISTRADOR/SUPERVISOR) sigue con su alcance.
+        var supOp = login(auth("sup", "A", "SUPERVISOR", "A", "OPERATIVO"));
+        org.assertj.core.api.Assertions.assertThat(listOrgFilter("A", null, supOp).boardScope()).containsExactly("A1");
+    }
+
+    @Test
+    void orgTasks_operativoCondominoAndOtherOrgDenied() {
+        var op = login(auth("op", "A", "OPERATIVO"));
+        assertDenied(() -> tasks.listOrg("A", null, null, null, false, false, null, 0, 50, "createdAt", null, op));
+        var res = login(auth("res", "A", "CONDOMINO"));
+        assertDenied(() -> tasks.listOrg("A", null, null, null, false, false, null, 0, 50, "createdAt", null, res));
+        var admB = login(auth("adm", "B", "ADMINISTRADOR"));
+        assertDenied(() -> tasks.listOrg("A", null, null, null, false, false, null, 0, 50, "createdAt", null, admB));
+        verifyNoInteractions(orgTaskQuery);
+        var root = login(auth("root", ROOT, "SUPERADMIN"));
+        org.assertj.core.api.Assertions.assertThat(listOrgFilter("A", null, root).boardScope()).isNull();
+        assertForbidden(() -> tasks.listOrg("A", "B1", null, null, false, false, null, 0, 50, "createdAt", null, root));
     }
 }
