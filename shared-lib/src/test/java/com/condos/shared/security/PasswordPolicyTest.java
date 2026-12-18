@@ -32,4 +32,12 @@ class PasswordPolicyTest {
         assertThat(PasswordPolicy.violation("soyANA.LOPEZ2026", "ana.lopez@example.com")).contains(PasswordPolicy.HAS_EMAIL);
         assertThat(PasswordPolicy.violation("gato verde azotea", "al@example.com")).isEmpty(); // parte local < 3
     }
+    /** QA ronda 2 (mutante vivo MIN=9): el borde es exactamente 10 caracteres, contados tras recortar espacios. */
+    @Test
+    void boundaryIsExactlyTenAfterTrim() {
+        assertThat(PasswordPolicy.violation("gatoverde", null)).contains(PasswordPolicy.TOO_SHORT);   // 9
+        assertThat(PasswordPolicy.violation("  gatoverde  ", null)).contains(PasswordPolicy.TOO_SHORT); // 9 tras trim
+        assertThat(PasswordPolicy.violation("gatoverdes", null)).isEmpty();                          // 10
+        assertThat(PasswordPolicy.violation("ab".repeat(64), null)).isEmpty();                        // 128
+    }
 }
