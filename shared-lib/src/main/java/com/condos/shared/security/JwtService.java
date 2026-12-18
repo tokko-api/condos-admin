@@ -36,6 +36,10 @@ public class JwtService {
     @Value("${auth.api.internal-url:}") private String authApiInternalUrl;
     @Value("${app.security.account-version.secret:}") private String versionSecret;
     @Value("${app.security.account-version.cache-seconds:30}") private long versionCacheSeconds;
+    /** S4-05 (S4-SEC-01): timeouts hacia auth-api (topes 1000/2000 ms) y ventana de la caché negativa. */
+    @Value("${app.security.account-version.connect-timeout-ms:1000}") private long versionConnectTimeoutMs;
+    @Value("${app.security.account-version.read-timeout-ms:2000}") private long versionReadTimeoutMs;
+    @Value("${app.security.account-version.failure-cache-seconds:5}") private long versionFailureCacheSeconds;
 
     private AccountVersionChecker versionChecker;
 
@@ -76,7 +80,10 @@ public class JwtService {
                 InternalSecretFilter.requireSecret("app.security.account-version.secret (INTERNAL_AUTH_*_SECRET)",
                         versionSecret, InternalSecretFilter.MIN_SECRET_BYTES);
                 long seconds = Math.max(1, Math.min(60, versionCacheSeconds)); // ≤ 60 s por criterio de S4-02
-                versionChecker = RemoteAccountVersionChecker.http(authApiInternalUrl, versionSecret, Duration.ofSeconds(seconds));
+                long failureSeconds = Math.max(1, Math.min(seconds, versionFailureCacheSeconds));
+                versionChecker = RemoteAccountVersionChecker.http(authApiInternalUrl, versionSecret, Duration.ofSeconds(seconds),
+                        Duration.ofMillis(versionConnectTimeoutMs), Duration.ofMillis(versionReadTimeoutMs),
+                        Duration.ofSeconds(failureSeconds));
             }
             default -> throw new IllegalStateException("app.security.account-version.mode inválido: " + mode);
         }
