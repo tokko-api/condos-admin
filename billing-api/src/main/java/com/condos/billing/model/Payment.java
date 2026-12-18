@@ -35,6 +35,10 @@ public class Payment {
     private String reconciledBy;
     private Instant reconciledAt;
 
+    /** S5-01 (S3-08): motivo del rechazo (texto plano 3–300, lo ve el condómino) y quién rechazó (sub). */
+    private String rejectionReason;
+    private String rejectedBy;
+
     private Instant reportedAt;
     private Instant createdAt;
     private Instant updatedAt;

@@ -210,7 +210,7 @@ class ReconciliationConcurrencyIT extends AbstractMongoIT {
         var c = charge("100.00", "2099-01-01T06:00:00Z");
         var ok = payment("100.00", List.of(c.getId()));
         var done = payment("10.00", List.of(c.getId()));
-        payments.reconcile(done.getId(), false, "admin");
+        payments.reconcile(done.getId(), false, "Monto no coincide", "admin");
 
         var rows = payments.bulkReconcile("org", List.of(done.getId(), ok.getId()), true, "admin");
         assertThat(rows).extracting(r -> r.status()).containsExactly("ERROR", "OK");

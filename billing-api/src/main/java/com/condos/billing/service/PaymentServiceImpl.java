@@ -55,7 +55,9 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
-    public Payment reconcile(String id, boolean approve, String reconciledBy) {
+    public Payment reconcile(String id, boolean approve, String rejectionReason, String reconciledBy) {
+        // S5-01: rechazar exige motivo válido (400) ANTES de leer o escribir nada.
+        String reason = approve ? null : RejectionReason.validate(rejectionReason);
         Payment p = payments.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "payment not found: " + id));
 
@@ -68,7 +70,12 @@ public class PaymentServiceImpl implements PaymentService {
         // FUERA de la transacción. Si se agotan: 409 genérico, la transacción revirtió y el pago sigue
         // PENDING (reprocesable). La autorización ya se evaluó en el controller y no se re-evalúa.
         try {
-            return retry.run(() -> tx.reconcile(id, approve, reconciledBy));
+            Payment done = retry.run(() -> tx.reconcile(id, approve, reason, reconciledBy));
+            if (!approve) {
+                // S5-01: sin datos personales ni el texto del motivo en el log.
+                log.info("Pago rechazado con motivo; paymentId={} rejectedBy={}", id, reconciledBy);
+            }
+            return done;
         } catch (ConcurrencyRetry.ExhaustedException ex) {
             log.warn("Conciliación con conflicto de concurrencia tras {} intentos; paymentId={}",
                     ConcurrencyRetry.MAX_ATTEMPTS, id);
@@ -78,7 +85,9 @@ public class PaymentServiceImpl implements PaymentService {
     }
 
     @Override
-    public List<BulkResultRow> bulkReconcile(String orgId, List<String> paymentIds, boolean approve, String reconciledBy) {
+    public List<BulkResultRow> bulkReconcile(String orgId, List<String> paymentIds, boolean approve,
+                                             String rejectionReason, String reconciledBy) {
+        String reason = approve ? null : RejectionReason.validate(rejectionReason); // S5-01: 400 para todo el lote
         List<BulkResultRow> results = new ArrayList<>();
         for (String id : paymentIds) {
             try {
@@ -95,7 +104,7 @@ public class PaymentServiceImpl implements PaymentService {
                     results.add(BulkResultRow.error(id, alreadyProcessedMessage(p)));
                     continue;
                 }
-                reconcile(id, approve, reconciledBy);
+                reconcile(id, approve, reason, reconciledBy);
                 results.add(BulkResultRow.ok(id, approve ? "Conciliado" : "Rechazado", id, null));
             } catch (ResponseStatusException e) {
                 // error de negocio controlado (409, 404…): su mensaje es seguro de mostrar

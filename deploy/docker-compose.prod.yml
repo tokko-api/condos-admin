@@ -40,7 +40,8 @@ x-java-service: &java-service
 
 x-java-env: &java-env
   SPRING_PROFILES_ACTIVE: prod
-  SPRING_DATA_MONGODB_URI: ${SPRING_DATA_MONGODB_URI:?SPRING_DATA_MONGODB_URI es obligatorio (con replicaSet=rs0)}
+  # S5-04 (ARQ-26): SPRING_DATA_MONGODB_URI ya no es común: cada servicio se conecta con SU usuario de Mongo
+  # (rol limitado a sus colecciones, ver deploy/mongo/initdb/03-service-users.js).
   JWT_SECRET: ${JWT_SECRET:?JWT_SECRET es obligatorio}
   JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
   # S3-10: la imagen arranca `java` en forma exec (sin sh -c), así que las opciones van por
@@ -134,8 +135,17 @@ services:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?MONGO_INITDB_ROOT_USERNAME es obligatorio}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?MONGO_INITDB_ROOT_PASSWORD es obligatorio}
       MONGO_INITDB_DATABASE: condos
-      APP_MONGO_USER: ${APP_MONGO_USER:?APP_MONGO_USER es obligatorio}
-      APP_MONGO_PASSWORD: ${APP_MONGO_PASSWORD:?APP_MONGO_PASSWORD es obligatorio}
+      # S5-04 (ARQ-26): un usuario por servicio; initdb (volumen nuevo) y migrate-users.sh (existente) los crean.
+      MONGO_AUTH_API_USER: ${MONGO_AUTH_API_USER:?MONGO_AUTH_API_USER es obligatorio}
+      MONGO_AUTH_API_PASSWORD: ${MONGO_AUTH_API_PASSWORD:?MONGO_AUTH_API_PASSWORD es obligatorio}
+      MONGO_USER_API_USER: ${MONGO_USER_API_USER:?MONGO_USER_API_USER es obligatorio}
+      MONGO_USER_API_PASSWORD: ${MONGO_USER_API_PASSWORD:?MONGO_USER_API_PASSWORD es obligatorio}
+      MONGO_TENANT_API_USER: ${MONGO_TENANT_API_USER:?MONGO_TENANT_API_USER es obligatorio}
+      MONGO_TENANT_API_PASSWORD: ${MONGO_TENANT_API_PASSWORD:?MONGO_TENANT_API_PASSWORD es obligatorio}
+      MONGO_BOARD_API_USER: ${MONGO_BOARD_API_USER:?MONGO_BOARD_API_USER es obligatorio}
+      MONGO_BOARD_API_PASSWORD: ${MONGO_BOARD_API_PASSWORD:?MONGO_BOARD_API_PASSWORD es obligatorio}
+      MONGO_BILLING_API_USER: ${MONGO_BILLING_API_USER:?MONGO_BILLING_API_USER es obligatorio}
+      MONGO_BILLING_API_PASSWORD: ${MONGO_BILLING_API_PASSWORD:?MONGO_BILLING_API_PASSWORD es obligatorio}
       # S2-11 (S2-SEC-10): usuario de respaldo (roles backup + clusterMonitor), lo usa backup.sh en vez del root.
       MONGO_BACKUP_USER: ${MONGO_BACKUP_USER:?MONGO_BACKUP_USER es obligatorio}
       MONGO_BACKUP_PASSWORD: ${MONGO_BACKUP_PASSWORD:?MONGO_BACKUP_PASSWORD es obligatorio}
@@ -170,6 +180,8 @@ services:
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-auth-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
+      # S5-04: usuario de Mongo propio de auth-api
+      SPRING_DATA_MONGODB_URI: "mongodb://${MONGO_AUTH_API_USER:?MONGO_AUTH_API_USER es obligatorio}:${MONGO_AUTH_API_PASSWORD:?MONGO_AUTH_API_PASSWORD es obligatorio}@mongo:27017/condos?replicaSet=rs0&authSource=condos"
       INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
       # Alias con el nombre previo a S2-02 (ventana de rollback, A5/S2-07). Mismo valor.
       INTERNAL_API_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
@@ -194,6 +206,8 @@ services:
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-user-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
+      # S5-04: usuario de Mongo propio de user-api
+      SPRING_DATA_MONGODB_URI: "mongodb://${MONGO_USER_API_USER:?MONGO_USER_API_USER es obligatorio}:${MONGO_USER_API_PASSWORD:?MONGO_USER_API_PASSWORD es obligatorio}@mongo:27017/condos?replicaSet=rs0&authSource=condos"
       INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
       INTERNAL_API_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
@@ -218,6 +232,8 @@ services:
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-tenant-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
+      # S5-04: usuario de Mongo propio de tenant-api
+      SPRING_DATA_MONGODB_URI: "mongodb://${MONGO_TENANT_API_USER:?MONGO_TENANT_API_USER es obligatorio}:${MONGO_TENANT_API_PASSWORD:?MONGO_TENANT_API_PASSWORD es obligatorio}@mongo:27017/condos?replicaSet=rs0&authSource=condos"
       # S4-02: verificación del claim ver contra auth-api (secreto del par tenant -> auth).
       INTERNAL_AUTH_TENANT_SECRET: ${INTERNAL_AUTH_TENANT_SECRET:?INTERNAL_AUTH_TENANT_SECRET es obligatorio}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
@@ -239,6 +255,8 @@ services:
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-board-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
+      # S5-04: usuario de Mongo propio de board-api
+      SPRING_DATA_MONGODB_URI: "mongodb://${MONGO_BOARD_API_USER:?MONGO_BOARD_API_USER es obligatorio}:${MONGO_BOARD_API_PASSWORD:?MONGO_BOARD_API_PASSWORD es obligatorio}@mongo:27017/condos?replicaSet=rs0&authSource=condos"
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET es obligatorio}
       # S4-02: verificación del claim ver contra auth-api (secreto del par board -> auth).
       INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET es obligatorio}
@@ -274,6 +292,8 @@ services:
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-billing-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
+      # S5-04: usuario de Mongo propio de billing-api
+      SPRING_DATA_MONGODB_URI: "mongodb://${MONGO_BILLING_API_USER:?MONGO_BILLING_API_USER es obligatorio}:${MONGO_BILLING_API_PASSWORD:?MONGO_BILLING_API_PASSWORD es obligatorio}@mongo:27017/condos?replicaSet=rs0&authSource=condos"
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET es obligatorio}
       # S4-02: verificación del claim ver contra auth-api (secreto del par billing -> auth).
       INTERNAL_AUTH_BILLING_SECRET: ${INTERNAL_AUTH_BILLING_SECRET:?INTERNAL_AUTH_BILLING_SECRET es obligatorio}

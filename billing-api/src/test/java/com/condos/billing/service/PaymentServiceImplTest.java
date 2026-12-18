@@ -132,13 +132,27 @@ class PaymentServiceImplTest {
         verify(mongo, times(1)).findAndModify(any(Query.class), any(Update.class), any(FindAndModifyOptions.class), eq(Payment.class));
     }
 
+    /** S5-01: rechazar sin motivo válido → 400 antes de leer o escribir nada (individual y masivo). */
+    @Test
+    void s501_rejectWithoutValidReasonIs400AndNothingIsTouched() {
+        for (String bad : new String[]{null, "", "ab", "ver https://x.test"}) {
+            assertThatThrownBy(() -> service.reconcile("p1", false, bad, "admin"))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(e -> assertThat(status(e)).isEqualTo(HttpStatus.BAD_REQUEST.value()));
+            assertThatThrownBy(() -> service.bulkReconcile("A", List.of("p1"), false, bad, "admin"))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .satisfies(e -> assertThat(status(e)).isEqualTo(HttpStatus.BAD_REQUEST.value()));
+        }
+        verifyNoInteractions(paymentRepo, chargeRepo, credits, mongo);
+    }
+
     @Test
     void qa02_rejectingReconciledPaymentIs409AndStateUnchanged() {
         var p = pending("p1", "A", new BigDecimal("10.00"), List.of());
         p.setReconciliationStatus(ReconciliationStatus.RECONCILED);
         when(paymentRepo.findById("p1")).thenReturn(Optional.of(p));
 
-        assertThatThrownBy(() -> service.reconcile("p1", false, "admin"))
+        assertThatThrownBy(() -> service.reconcile("p1", false, "Comprobante ilegible", "admin"))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(e -> assertThat(status(e)).isEqualTo(HttpStatus.CONFLICT.value()));
         assertThat(p.getReconciliationStatus()).isEqualTo(ReconciliationStatus.RECONCILED);

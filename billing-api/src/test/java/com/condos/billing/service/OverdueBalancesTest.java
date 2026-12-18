@@ -40,7 +40,7 @@ class OverdueBalancesTest {
     @Test
     void collectionCountsOverdueAsBilledAndUsesBusinessPeriod() {
         ChargeRepository charges = mock(ChargeRepository.class);
-        var stats = new BillingStatsService(charges, mock(ExpenseRepository.class), CAL);
+        var stats = new BillingStatsService(charges, mock(ExpenseRepository.class), CAL, mock(com.condos.billing.stats.BillingSummaryQueries.class));
         when(charges.findByOrgIdAndPeriod("A", "2027-02")).thenReturn(List.of(
                 charge(ChargeStatus.OVERDUE, "100.00", "40.00"),
                 charge(ChargeStatus.PAID, "100.00", "100.00"),

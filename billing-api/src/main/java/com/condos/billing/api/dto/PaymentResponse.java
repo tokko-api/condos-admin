@@ -22,13 +22,16 @@ public record PaymentResponse(
         Instant reconciledAt,
         Instant reportedAt,
         Instant createdAt,
-        Instant updatedAt
+        Instant updatedAt,
+        String rejectionReason, // S5-01
+        String rejectedBy
 ) {
     public static PaymentResponse from(Payment p) {
         return new PaymentResponse(
                 p.getId(), p.getBoardId(), p.getOrgId(), p.getUnitId(), p.getChargeIds(), p.getAmount(),
                 p.getMethod(), p.getReceiptFileId(), p.getReconciliationStatus(), p.getReconciledBy(),
-                p.getReconciledAt(), p.getReportedAt(), p.getCreatedAt(), p.getUpdatedAt()
+                p.getReconciledAt(), p.getReportedAt(), p.getCreatedAt(), p.getUpdatedAt(),
+                p.getRejectionReason(), p.getRejectedBy()
         );
     }
 }

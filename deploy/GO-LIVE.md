@@ -90,14 +90,18 @@ S# cp deploy/env.prod.example .env && chmod 600 .env && nano .env
 Generar cada valor con el comando indicado en la plantilla (`openssl rand -hex 32` para contraseñas de
 Mongo/MinIO —hex evita caracteres que rompen URIs—, `openssl rand -base64 48` para `JWT_SECRET`).
 `INTERNAL_AUTH_USER_SECRET` ≠ `INTERNAL_BOARD_SECRET` ≠ `INTERNAL_AUTH_TENANT_SECRET` ≠ `INTERNAL_AUTH_BOARD_SECRET` ≠
-`INTERNAL_AUTH_BILLING_SECRET` (S4-02: los tres últimos son nuevos y obligatorios; sin ellos el compose no valida). `SPRING_DATA_MONGODB_URI` con el usuario de app,
-`replicaSet=rs0&authSource=condos`. Mailgun: **API key nueva** de envío restringida al dominio y **revocar** la anterior.
+`INTERNAL_AUTH_BILLING_SECRET` (S4-02: los tres últimos son nuevos y obligatorios; sin ellos el compose no valida).
+**S5-04 (ARQ-26):** un usuario de Mongo **por servicio** (`MONGO_{AUTH,USER,TENANT,BOARD,BILLING}_API_USER` / `_PASSWORD`):
+usuarios distintos, solo alfanuméricos (`<servicio>` + `openssl rand -hex 4`) y contraseñas `openssl rand -hex 32`. El compose
+arma la URI de cada servicio (`replicaSet=rs0&authSource=condos`); `APP_MONGO_*` y `SPRING_DATA_MONGODB_URI` ya no se usan
+(bórralos del `.env`). `deploy.sh` rechaza valores no alfanuméricos o repetidos. Mailgun: **API key nueva** de envío restringida al dominio y **revocar** la anterior.
 - [ ] Evidencia (sin mostrar valores). R: DO.
 ```bash
 S# chown root:root .env && chmod 600 .env                               # S2-SEC-07: deploy.sh rechaza otro dueño
 S# stat -c '%a %U %n' .env secrets/mongo-keyfile                       # 600 root / 400 root
 S# grep -cE '<|changeme|change-me|minioadmin|dsfgsdfg|ASDFJ|SDFGM' .env  # 0
 S# awk -F= '/^(JWT_SECRET|INTERNAL_.*_SECRET)=/{print $1, length($2)}' .env   # JWT >= 44, internos 64
+S# awk -F= '/^MONGO_.*_API_PASSWORD=/{print $1, length($2)}' .env               # S5-04: 5 líneas, 64 cada una
 S# API_TAG=v0.2.0 WEB_TAG=v0.2.0 docker compose -p condos --env-file .env -f deploy/docker-compose.prod.yml config -q && echo OK
 ```
 
@@ -106,17 +110,43 @@ S# API_TAG=v0.2.0 WEB_TAG=v0.2.0 docker compose -p condos --env-file .env -f dep
 > prod es **vacía** y no se migran datos, así que no hay `orgId` ni membresías legados que auditar. Si algún día se migra una
 > org (D3 opción c), el script vuelve al backlog como requisito previo de esa migración.
 - [ ] Volúmenes **nuevos** (droplet nuevo: `docker volume ls` sin `condos_mongo_data` antes del primer deploy). R: DO.
-- [ ] Tras el primer deploy (§9): replica set con keyfile y auth, usuario de app limitado, sin puerto publicado. R: DO.
+- [ ] Tras el primer deploy (§9): replica set con keyfile y auth, un usuario por servicio con su rol limitado, sin puerto publicado. R: DO.
 ```bash
 S# cd /opt/condos && export API_TAG=v0.2.0 WEB_TAG=v0.2.0
 S# docker compose -p condos --env-file .env -f deploy/docker-compose.prod.yml exec -T mongo sh -c \
    'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval \
-   "print(rs.status().set, rs.status().members[0].stateStr); printjson(db.getSiblingDB(\"condos\").getUsers().users.map(u=>u.roles))"'
-#  rs0 PRIMARY ; [ [ { role: 'readWrite', db: 'condos' } ] ]
+   "print(rs.status().set, rs.status().members[0].stateStr); printjson(db.getSiblingDB(\"condos\").getUsers().users.map(u=>u.roles[0].role))"'
+#  rs0 PRIMARY ; [ 'condos_auth_api', 'condos_billing_api', 'condos_board_api', 'condos_tenant_api', 'condos_user_api' ] (S5-04)
 S# docker compose ... exec -T mongo mongosh --quiet --eval 'db.adminCommand({listDatabases:1})'   # sin credenciales -> error de auth
 S# docker compose ... exec -T mongo sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "db.getSiblingDB(\"condos\").charges.getIndexes().map(i=>i.name)"'
 #  incluye uq_regular_unit_schedule_period (índice anti-duplicado, S2-06/S2-08 punto 8)
 ```
+
+### 5.1 Usuarios de Mongo por servicio (S5-04, ARQ-26)
+Cada API se conecta con **su** usuario; su rol (`condos_<servicio>_api`, en la base `condos`) solo da acceso a **sus**
+colecciones y nunca `dropCollection`/`dropDatabase`. Las auditorías son de **solo inserción**: `board-api` tiene `find` +
+`insert` en `payment_info_audit` (sin `update` ni `remove`: la auditoría de CLABE no se puede borrar desde la app) y `auth-api`
+lo mismo en `account_audit`. La definición está en `deploy/mongo/initdb/03-service-users.js`.
+- **Volumen nuevo:** initdb los crea en el primer arranque.
+- **Volumen existente** (prod ya en marcha, la Mac de Jorge): `deploy.sh`/`rollback.sh`/`restore.sh` levantan primero `mongo`,
+  corren `deploy/mongo/migrate-users.sh` (idempotente) y después las APIs; `deploy/local/up.sh` hace lo mismo tras su
+  preflight. A mano: `sudo /opt/condos/deploy/mongo/migrate-users.sh` (con `mongo` ya recreado con el `.env` nuevo).
+  Sin contraseñas en argv: el script corre el mismo `.js` dentro del contenedor y lee las credenciales de su entorno.
+- [ ] Agregar las 10 variables al `.env` (§4.2), desplegar y verificar que las 5 APIs quedan sanas. R: DO.
+- [ ] Prueba negativa: el usuario de board-api **no** puede borrar la auditoría (debe imprimir `13`). R: DO/SEC.
+```bash
+S# docker compose -p condos --env-file .env -f deploy/docker-compose.prod.yml exec -T mongo mongosh --quiet --norc --eval \
+   'const c=db.getSiblingDB("condos"); c.auth(process.env.MONGO_BOARD_API_USER, process.env.MONGO_BOARD_API_PASSWORD);
+    try { c.payment_info_audit.deleteMany({}); print("PERMITIDO") } catch (e) { print(e.code) }'
+```
+- [ ] Usuario de app compartido anterior (`APP_MONGO_USER`, `readWrite` en todo `condos`): `migrate-users.sh` lo reporta como
+  "usuarios de condos que no son de servicio". Cuando las 5 APIs estén sanas con sus usuarios, bórralo y quita
+  `APP_MONGO_*`/`SPRING_DATA_MONGODB_URI` del `.env`. R: DO.
+```bash
+S# docker compose ... exec -T mongo sh -c 'mongosh --quiet -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "db.getSiblingDB(\"condos\").dropUser(\"<APP_MONGO_USER>\")"'
+```
+- Si una API agrega una colección, se agrega a su lista en `03-service-users.js` (si no, la operación falla con
+  `Unauthorized`, código 13, y el compose-smoke lo detecta en los logs).
 
 ## 6. Adjuntos: DO Spaces (recomendado) — decisión DEVOPS-S2-D5 *pendiente de aprobación*
 MinIO archivó su edición comunitaria (sin imágenes nuevas; `quay.io/minio` rechaza pulls anónimos desde 2026-09-24).

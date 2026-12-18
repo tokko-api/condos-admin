@@ -48,6 +48,21 @@ check_env_file() {
     *) die "OBJECT_STORAGE debe ser 'spaces' o 'minio'" ;;
   esac
   [[ "$(env_get MC_IMAGE)" == *@sha256:* ]] || die "MC_IMAGE (cliente mc para backups) debe ir fijada por digest"
+  check_mongo_service_users
+}
+
+# S5-04 (ARQ-26): un usuario de Mongo por servicio. Van dentro de la URI de cada servicio sin escapar:
+# solo alfanuméricos (openssl rand -hex), contraseñas de 24+ y usuarios distintos entre sí. No imprime valores.
+MONGO_SERVICES=(AUTH USER TENANT BOARD BILLING)
+check_mongo_service_users() {
+  local s u p seen=" "
+  for s in "${MONGO_SERVICES[@]}"; do
+    u="$(env_get "MONGO_${s}_API_USER")"; p="$(env_get "MONGO_${s}_API_PASSWORD")"
+    [[ "$u" =~ ^[A-Za-z0-9]{4,64}$ ]] || die "MONGO_${s}_API_USER falta o no es alfanumérico (4-64; ver GO-LIVE §4.2)"
+    [[ "$p" =~ ^[A-Za-z0-9]{24,128}$ ]] || die "MONGO_${s}_API_PASSWORD falta o no es alfanumérica de 24+ (openssl rand -hex 32)"
+    [[ "$seen" != *" $u "* ]] || die "MONGO_${s}_API_USER repite el usuario de otro servicio"
+    seen="$seen$u "
+  done
 }
 
 # spaces (default, DO Spaces) | minio (overlay docker-compose.minio.yml)
@@ -123,8 +138,14 @@ rollback_target() {
 }
 
 # Levanta (api, web) sin build y espera healthchecks. Devuelve el código de compose.
+# S5-04: primero mongo (sano) y sus usuarios por servicio (idempotente; en un volumen existente los crea),
+# después todo lo demás: así ninguna API arranca con un usuario que todavía no existe.
 compose_up() {
   local api="$1" web="$2"
+  API_TAG="$api" WEB_TAG="$web" dc up -d --no-build --pull never --wait --wait-timeout "$WAIT_TIMEOUT" mongo || return $?
+  # shellcheck source=mongo/migrate-users.sh
+  source "$DEPLOY_DIR/mongo/migrate-users.sh"
+  API_TAG="$api" WEB_TAG="$web" mongo_migrate_users dc || return $?
   API_TAG="$api" WEB_TAG="$web" dc up -d --no-build --pull never --remove-orphans \
     --wait --wait-timeout "$WAIT_TIMEOUT"
 }
