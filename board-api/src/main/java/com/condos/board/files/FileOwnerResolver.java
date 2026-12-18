@@ -16,8 +16,9 @@ import java.util.Optional;
  * <pre>
  * task-attachment  → attachments.key            → tasks.boardId (y el taskId para reportero/asignado)
  * announcement     → announcements.attachmentFileId → boardId
- * expense-receipt  → expenses.receiptFileId     → boardId   (colección de billing-api, misma base)
- * charge-act       → charges.assemblyRef.attachmentFileId → boardId (colección de billing-api, misma base)
+ * expense-receipt,
+ * charge-act       → sin resolver: sus documentos son de billing-api y board-api NO tiene permiso de leer esas
+ *                    colecciones (S5-04, mínimo privilegio). Quedan con la regla conservadora (solo ADMINISTRADOR).
  * </pre>
  * Si la key aparece en documentos de MÁS de un board (no debería: desde S8-02 los recursos nuevos exigen keys con
  * board) no se resuelve: el llamador aplica la regla conservadora.
@@ -38,8 +39,8 @@ public class FileOwnerResolver {
         return switch (purpose) {
             case TASK_ATTACHMENT -> taskAttachment(key);
             case ANNOUNCEMENT -> single("announcements", "attachmentFileId", key);
-            case EXPENSE_RECEIPT -> single("expenses", "receiptFileId", key);
-            case CHARGE_ACT -> single("charges", "assemblyRef.attachmentFileId", key);
+            // S5-04: board-api no lee colecciones de billing → regla conservadora en FileStorageService.
+            case EXPENSE_RECEIPT, CHARGE_ACT -> Optional.empty();
             case PAYMENT_RECEIPT -> Optional.empty(); // se autoriza por la unidad de la key
         };
     }

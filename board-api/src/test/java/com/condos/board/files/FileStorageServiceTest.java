@@ -408,20 +408,20 @@ class FileStorageServiceTest {
 
     @Test
     void legacyKeysResolveTheBoardFromTheOwnerDocument() {
-        String legacy = "orgs/" + A + "/expense-receipt/0b7c1a52-3c1e-4b8a-9f5e-1a2b3c4d5e6f.pdf";
+        String legacy = "orgs/" + A + "/announcement/0b7c1a52-3c1e-4b8a-9f5e-1a2b3c4d5e6f.pdf";
         objects.put(legacy, new HashMap<>(Map.of("org", A, "detected-type", "application/pdf")));
         // sin documento dueño: solo ADMINISTRADOR de la org
         assertThat(get(user("adm", A, "ADMINISTRADOR"), legacy).getStatus()).isEqualTo(200);
         assertThatThrownBy(() -> get(user("sup1", A, "SUPERVISOR"), legacy)).isInstanceOf(FileAccessDeniedException.class);
         assertThatThrownBy(() -> get(user("op", A, "OPERATIVO"), legacy)).isInstanceOf(FileAccessDeniedException.class);
-        // con el egreso dueño en BOARD_A: su supervisor sí, el de otro board no
-        when(owners.resolve(FilePurpose.EXPENSE_RECEIPT, legacy))
+        // con el comunicado dueño en BOARD_A: su supervisor sí, el de otro board no
+        when(owners.resolve(FilePurpose.ANNOUNCEMENT, legacy))
                 .thenReturn(Optional.of(new FileOwnerResolver.Owner(A, BOARD_A, null)));
         assertThat(get(user("sup1", A, "SUPERVISOR"), legacy).getStatus()).isEqualTo(200);
         assertThat(get(user("op", A, "OPERATIVO"), legacy).getStatus()).isEqualTo(200);
         assertThatThrownBy(() -> get(user("sup2", A, "SUPERVISOR"), legacy)).isInstanceOf(FileAccessDeniedException.class);
         // dueño en un board de OTRA org: no se usa (regla conservadora)
-        when(owners.resolve(FilePurpose.EXPENSE_RECEIPT, legacy))
+        when(owners.resolve(FilePurpose.ANNOUNCEMENT, legacy))
                 .thenReturn(Optional.of(new FileOwnerResolver.Owner(B, BOARD_B, null)));
         assertThatThrownBy(() -> get(user("sup1", A, "SUPERVISOR"), legacy)).isInstanceOf(FileAccessDeniedException.class);
     }

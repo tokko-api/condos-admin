@@ -156,17 +156,12 @@ class BoardFilesScopeIT {
         var supMine = auth("sup-mine", org, "SUPERVISOR");
         var supOther = auth("sup-other", org, "SUPERVISOR");
 
-        String expense = legacy("expense-receipt");      // egreso de billing-api en "mine"
+        // egreso legado (su documento es de billing-api; board-api no lee esa colección, S5-04): solo ADMINISTRADOR
+        String expense = legacy("expense-receipt");
         mongo.insert(new Document(Map.of("orgId", org, "boardId", mine, "receiptFileId", expense)), "expenses");
-        assertThat(read(supMine, expense)).isEqualTo(200);
+        assertThat(read(auth("adm", org, "ADMINISTRADOR"), expense)).isEqualTo(200);
+        assertThatThrownBy(() -> read(supMine, expense)).isInstanceOf(FileAccessDeniedException.class);
         assertThatThrownBy(() -> read(supOther, expense)).isInstanceOf(FileAccessDeniedException.class);
-
-        String act = legacy("charge-act");               // acta de una cuota extraordinaria en "other"
-        mongo.insert(new Document(Map.of("orgId", org, "boardId", other,
-                "assemblyRef", new Document("attachmentFileId", act))), "charges");
-        assertThat(read(supOther, act)).isEqualTo(200);
-        assertThatThrownBy(() -> read(supMine, act)).isInstanceOf(FileAccessDeniedException.class);
-        assertThatThrownBy(() -> read(auth("res-mine", org, "CONDOMINO"), act)).isInstanceOf(FileAccessDeniedException.class);
 
         String ann = legacy("announcement");             // comunicado de "mine": su residente sí
         mongo.save(Announcement.newAnnouncement(org, mine, "Aviso", "x", ann, "a.pdf", "application/pdf", "adm"));
