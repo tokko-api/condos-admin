@@ -13,6 +13,7 @@ import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
@@ -74,8 +75,10 @@ public class BillingSummaryQueries {
      * @param period       "yyyy-MM" ya validado
      * @param periodEnd    00:00 CDMX del primer día del mes siguiente a {@code period}
      * @param startOfToday 00:00 CDMX de hoy
+     * @param boardScope   S6-01: null = toda la org; si no, {@code boardId ∈ boardScope} en el primer $match
      */
-    public ChargeSummary charges(String orgId, String period, Instant periodEnd, Instant startOfToday) {
+    public ChargeSummary charges(String orgId, Collection<String> boardScope, String period, Instant periodEnd,
+                                 Instant startOfToday) {
         Document amount = new Document("$toDecimal", new Document("$ifNull", List.of("$amount", "0")));
         Document paid = new Document("$toDecimal", new Document("$ifNull", List.of("$paidAmount", "0")));
         Document isOverdue = new Document("$or", List.of(
@@ -87,7 +90,7 @@ public class BillingSummaryQueries {
                         new Document("$lt", List.of("$dueDate", Date.from(startOfToday)))))));
 
         List<Document> pipeline = List.of(
-                new Document("$match", new Document("orgId", orgId)
+                new Document("$match", scoped(orgId, boardScope)
                         .append("status", new Document("$ne", ChargeStatus.CANCELLED.name()))
                         .append("$or", List.of(
                                 new Document("period", new Document("$lte", period)),
@@ -147,10 +150,12 @@ public class BillingSummaryQueries {
     }
 
     /** Recaudado del mes [from, to), del mes anterior [prevFrom, from) y pagos por conciliar. */
-    public PaymentSummary payments(String orgId, Instant prevFrom, Instant from, Instant to) {
+    /** S6-01: {@code boardScope} como en {@link #charges}. */
+    public PaymentSummary payments(String orgId, Collection<String> boardScope, Instant prevFrom, Instant from,
+                                   Instant to) {
         Document amount = new Document("$toDecimal", new Document("$ifNull", List.of("$amount", "0")));
         List<Document> pipeline = List.of(
-                new Document("$match", new Document("orgId", orgId)),
+                new Document("$match", scoped(orgId, boardScope)),
                 new Document("$facet", new Document()
                         .append("collected", reconciledBetween(from, to, amount))
                         .append("previous", reconciledBetween(prevFrom, from, amount))
@@ -173,6 +178,13 @@ public class BillingSummaryQueries {
         return new PaymentSummary(money(first(out, "collected").get("total")),
                 money(first(out, "previous").get("total")),
                 n instanceof Number nb ? nb.longValue() : 0L, money(pending.get("total")), byBoard);
+    }
+
+    /** Primer $match: orgId autorizado y, si hay alcance, {@code boardId ∈ boardScope}. */
+    private static Document scoped(String orgId, Collection<String> boardScope) {
+        Document m = new Document("orgId", orgId);
+        if (boardScope != null) m.append("boardId", new Document("$in", new ArrayList<>(boardScope)));
+        return m;
     }
 
     private static Document pendingMatch() {
