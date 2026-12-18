@@ -33,6 +33,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
  * S7-01 (ARQ-39b) con Mongo real: un SUPERVISOR asignado a 1 de 2 boards de su org solo alcanza ese board en cada
  * familia de recursos (board, unidades, amenidades, reservas, comunicados, tareas y sus sub-recursos), los listados
  * y agregados (boards, tareas de otra persona, stats, reportes) solo traen el suyo; el ADMINISTRADOR ve ambos.
+ * BE-4: completedAt se fija al pasar a DONE y se limpia al reabrir.
  */
 @Tag("it")
 class SupervisorScopeIT {
@@ -172,5 +173,15 @@ class SupervisorScopeIT {
                 .getContent()).isEmpty();
         assertThat(taskService.listByAssignee("A", "op-1", null, false, null, 0, 50, "dueDate", Sort.Direction.ASC, scope)
                 .getContent()).hasSize(1);
+    }
+
+    @Test
+    void completedAtFollowsDone() {
+        var taskService = new TaskService(tasks);
+        var done = taskService.changeStatus(taskMine, TaskStatus.DONE);
+        assertThat(done.getCompletedAt()).isNotNull();
+        assertThat(tasks.findById(taskMine).orElseThrow().getCompletedAt()).isNotNull();
+        var reopened = taskService.changeStatus(taskMine, TaskStatus.OPEN);
+        assertThat(reopened.getCompletedAt()).isNull();
     }
 }

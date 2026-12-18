@@ -96,18 +96,13 @@ public class AttachService {
                 .size(stored.size())
                 .createdAt(Instant.now())
                 .createdBy(user)
+                .phase(req.phase())
                 .build();
 
         return attachmentRepo.save(doc)
                 .map(saved -> {
                     String readUrl = "%s/condos/api/files/%s".formatted(publicApiBase, saved.getKey());
-                    return new AttachmentDto(
-                            saved.getId(),
-                            saved.getKey(),
-                            saved.getContentType(),
-                            saved.getSize(),
-                            readUrl
-                    );
+                    return toDto(saved, readUrl);
                 });
     }
 
@@ -118,12 +113,12 @@ public class AttachService {
     public Flux<AttachmentDto> listAttachments(String taskId, int page, int size) {
         var pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
         return attachmentRepo.findByTaskId(taskId, pageable)
-                .map(doc -> new AttachmentDto(
-                        doc.getId(),
-                        doc.getKey(),
-                        doc.getContentType(),
-                        doc.getSize(),
-                        String.format("%s/condos/api/files/%s", publicApiBase, doc.getKey())
-                ));
+                .map(doc -> toDto(doc, String.format("%s/condos/api/files/%s", publicApiBase, doc.getKey())));
+    }
+
+    /** BE-1/BE-2 (S7): quién y cuándo subió la evidencia, y su fase (antes/después; null = otros). */
+    private static AttachmentDto toDto(AttachmentDoc doc, String url) {
+        return new AttachmentDto(doc.getId(), doc.getKey(), doc.getContentType(), doc.getSize(), url,
+                doc.getCreatedAt(), doc.getCreatedBy(), doc.getPhase());
     }
 }

@@ -70,8 +70,12 @@ public class TaskService {
 
     public Task changeStatus(String id, TaskStatus status) {
         Task t = repo.findById(id).orElseThrow(NoSuchElementException::new);
+        Instant now = Instant.now();
+        // BE-4: completedAt se fija al pasar a DONE y se limpia al salir de DONE.
+        if (status == TaskStatus.DONE && t.getStatus() != TaskStatus.DONE) t.setCompletedAt(now);
+        else if (status != TaskStatus.DONE) t.setCompletedAt(null);
         t.setStatus(status);
-        t.setUpdatedAt(Instant.now());
+        t.setUpdatedAt(now);
         return repo.save(t);
     }
 
