@@ -385,8 +385,13 @@ if [[ -z "$ORG_A" || -z "$ORG_B" ]]; then bad "no se pudieron crear las orgs A y
         [[ "$c" =~ ^2 ]] && ok "control: el admin de B -> $c en ${rq#* }" || bad "control: el admin de B -> $c en ${rq#* } (esperado 2xx)"
       done
       expect 403 PUT "/condos/api/board/boards/$BOARD_B/payment-info" "${HA[@]}" "${JS[@]}"
+      # S6-05 (S6-REV-02): control, el admin de B sí pasa la autorización (400 por el cuerpo vacío es válido).
+      c="$(code PUT "/condos/api/board/boards/$BOARD_B/payment-info" "${HB[@]}" "${JS[@]}")"
+      [[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "control: el admin de B -> $c en PUT payment-info de B" || bad "control: el admin de B -> $c en PUT payment-info de B (esperado no 401/403)"
       # Mismo org, rol sin permiso: el CONDOMINO de A no puede cambiar los datos de pago de su org.
       expect 403 PUT "/condos/api/board/boards/$BOARD_A/payment-info" "${HC[@]}" "${JS[@]}"
+      c="$(code PUT "/condos/api/board/boards/$BOARD_A/payment-info" "${HA[@]}" "${JS[@]}")"
+      [[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "control: el admin de A -> $c en PUT payment-info de A" || bad "control: el admin de A -> $c en PUT payment-info de A (esperado no 401/403)"
     fi
   fi
 fi
@@ -405,6 +410,24 @@ if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el l�
   [[ "$c" == 429 ]] && ok "tras reiniciar auth-api, el 6.º intento -> 429 (contador en Mongo)" || bad "tras reiniciar auth-api, el 6.º intento -> $c (esperado 429)"
   n="$(mongo_eval 'const c = db.getSiblingDB("condos").password_change_attempts; print(c.getIndexes().filter(i => i.name === "ttl_at" && i.expireAfterSeconds === 900).length)' | tail -n1 | tr -d '\r')"
   [[ "$n" == 1 ]] && ok "password_change_attempts con índice TTL de 900 s" || bad "falta el índice TTL de 900 s en password_change_attempts ($n)"
+
+  echo "== S6-05 (S6-REV-01): 15 PATCH /auth/me/password en paralelo -> como máximo 5 llegan a verificar"
+  mongo_eval 'db.getSiblingDB("condos").password_change_attempts.deleteMany({})' >/dev/null
+  PAR="$STACK/par-pwd"; mkdir -p "$PAR"
+  for i in $(seq 1 15); do
+    code PATCH /condos/api/auth/me/password -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' --data "$wrong" >"$PAR/$i" &
+  done
+  wait
+  pcodes="$(cat "$PAR"/* | tr '\n' ' ')"
+  n401=0; n429=0; nother=0
+  for i in $(seq 1 15); do
+    case "$(cat "$PAR/$i")" in 401) n401=$((n401 + 1));; 429) n429=$((n429 + 1));; *) nother=$((nother + 1));; esac
+  done
+  (( n401 >= 1 && n401 <= 5 && n429 == 15 - n401 && nother == 0 )) \
+    && ok "en paralelo: $n401 x 401 y $n429 x 429 (como máximo 5 no-429)" \
+    || bad "en paralelo: $n401 x 401, $n429 x 429, $nother otros (esperado <= 5 x 401 y el resto 429): $pcodes"
+  n="$(mongo_eval 'print(db.getSiblingDB("condos").password_change_attempts.countDocuments({}))' | tail -n1 | tr -d '\r')"
+  [[ "$n" == "$n401" ]] && ok "intentos registrados en Mongo = $n (uno por fallo)" || bad "intentos en Mongo = $n (esperado $n401)"
 fi
 
 # Margen para que el cubo del límite de login (1 cada 6 s) se reponga antes de su propia verificación

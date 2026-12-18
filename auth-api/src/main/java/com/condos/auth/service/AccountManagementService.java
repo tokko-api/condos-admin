@@ -93,16 +93,17 @@ public class AccountManagementService {
 
     public void changeOwnPassword(Claims actor, String currentPassword, String newPassword, String requestId) {
         String sub = actor.getSubject();
-        if (sub != null && ownAttempts.isLimited(sub)) {
-            // S3-SEC-04 / S6-04: límite de intentos fallidos sobre la contraseña actual (por usuario, en Mongo).
-            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Demasiados intentos. Espera unos minutos e inténtalo de nuevo.");
-        }
-        AuthAccount acc = sub == null ? null : accounts.findById(sub).orElse(null);
+        if (sub == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid current password");
+        // S3-SEC-04 / S6-04 / S6-05: se RESERVA el intento antes de verificar (atómico en Mongo); sin ranura → 429
+        // sin llegar a bcrypt, aunque lleguen muchas peticiones en paralelo.
+        PasswordAttemptStore.Reservation attempt = ownAttempts.reserve(sub).orElseThrow(() ->
+                new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Demasiados intentos. Espera unos minutos e inténtalo de nuevo."));
+        AuthAccount acc = accounts.findById(sub).orElse(null);
         if (acc == null || acc.passwordHash == null || currentPassword == null
                 || !passwordEncoder.matches(currentPassword, acc.passwordHash)) {
-            if (sub != null) ownAttempts.fail(sub);
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid current password");
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "invalid current password"); // la reserva queda como fallo
         }
+        ownAttempts.release(attempt); // la actual es correcta: no cuenta (un 400 por la nueva tampoco)
         String pwd = requirePassword(newPassword, acc.email);
         if (passwordEncoder.matches(pwd, acc.passwordHash)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La contraseña nueva debe ser distinta de la actual.");

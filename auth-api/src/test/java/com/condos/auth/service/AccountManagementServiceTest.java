@@ -57,7 +57,10 @@ class AccountManagementServiceTest {
     @BeforeEach
     void defaults() {
         when(encoder.encode(anyString())).thenReturn("enc");
+        when(attempts.reserve(anyString())).thenReturn(Optional.of(SLOT));
     }
+
+    static final PasswordAttemptStore.Reservation SLOT = new PasswordAttemptStore.Reservation("u1#0", new Date(0));
 
     private static void assertStatus(Runnable r, HttpStatus st) {
         assertThatThrownBy(r::run).isInstanceOfSatisfying(ResponseStatusException.class,
@@ -206,7 +209,8 @@ class AccountManagementServiceTest {
         assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "actual", PWD, "r"), HttpStatus.BAD_REQUEST);
     }
 
-    /** S3-SEC-04 / S6-04: fallo → se cuenta; límite alcanzado → 429 sin tocar la cuenta; éxito → se reinicia. */
+    /** S3-SEC-04 / S6-04 / S6-05: se reserva ANTES de verificar; fallo → la reserva queda; sin ranura → 429 sin
+     *  tocar la cuenta; actual correcta → se libera (aunque la nueva sea inválida); éxito → se reinicia. */
     @Test
     void ownPasswordAttemptsAreLimited() {
         when(accounts.findById("u1")).thenReturn(Optional.of(account("u1", "u@example.com", 1L)));
@@ -214,16 +218,31 @@ class AccountManagementServiceTest {
         when(encoder.matches(eq("buena"), anyString())).thenReturn(true);
         when(encoder.encode(anyString())).thenReturn("h");
         assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "mala", PWD, "r"), HttpStatus.UNAUTHORIZED);
-        verify(attempts).fail("u1");
+        var order = inOrder(attempts, encoder);
+        order.verify(attempts).reserve("u1");
+        order.verify(encoder).matches(eq("mala"), anyString());
+        verify(attempts, never()).release(any());
 
-        when(attempts.isLimited("u1")).thenReturn(true);
-        clearInvocations(accounts);
+        when(attempts.reserve("u1")).thenReturn(Optional.empty());
+        clearInvocations(accounts, encoder);
         assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "buena", PWD, "r"), HttpStatus.TOO_MANY_REQUESTS);
-        verifyNoInteractions(accounts);
+        verifyNoInteractions(accounts, encoder);
 
-        when(attempts.isLimited("u1")).thenReturn(false);
+        when(attempts.reserve("u1")).thenReturn(Optional.of(SLOT));
+        assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "buena", "corta", "r"), HttpStatus.BAD_REQUEST);
+        verify(attempts).release(SLOT);
+        verify(attempts, never()).reset(any());
+
         when(encoder.matches(eq(PWD), anyString())).thenReturn(false);
         svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "buena", PWD, "r");
+        verify(attempts, times(2)).release(SLOT);
         verify(attempts).reset("u1");
+    }
+
+    /** Sin sub en el token → 401 sin reservar nada. */
+    @Test
+    void ownPasswordWithoutSubIs401() {
+        assertStatus(() -> svc.changeOwnPassword(Jwts.claims().build(), "x", PWD, "r"), HttpStatus.UNAUTHORIZED);
+        verifyNoInteractions(attempts, accounts);
     }
 }
