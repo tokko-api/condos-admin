@@ -245,7 +245,12 @@ public class JwtAuth {
      * la org (SUPERADMIN, ADMINISTRADOR u OPERATIVO de esa org); SUPERVISOR = los boards que tiene asignados.
      */
     public Set<String> supervisorBoardScope(Authentication auth, String orgId) {
-        if (!isSupervisorScoped(auth, orgId, List.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO"))) return null;
+        return supervisorBoardScope(auth, orgId, List.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO"));
+    }
+
+    /** Igual, para un endpoint que admite {@code rolesReq} (p. ej. TAREAS-ORG: solo ADMINISTRADOR y SUPERVISOR). */
+    public Set<String> supervisorBoardScope(Authentication auth, String orgId, Collection<String> rolesReq) {
+        if (!isSupervisorScoped(auth, orgId, rolesReq)) return null;
         Set<String> out = new TreeSet<>();
         for (var b : boards.findByOrgIdAndSupervisorUserId(orgId, auth.getName())) out.add(b.id);
         return out;
