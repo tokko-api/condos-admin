@@ -92,7 +92,9 @@ class BillingControllersSecurityTest {
         reset(boardApi, chargeService, statementService, statsService, paymentService, bulkImport,
                 scheduleService, expenseService, reminderService);
         http.addHeader("Authorization", "Bearer " + TOKEN);
-        when(boardApi.getBoard("A1", TOKEN)).thenReturn(new BoardRef("A1", "A"));
+        when(boardApi.getBoard("A1", TOKEN)).thenReturn(new BoardRef("A1", "A", "u"));      // S7-01: A1 lo supervisa "u"
+        when(boardApi.getBoard("A2", TOKEN)).thenReturn(new BoardRef("A2", "A", "otro"));   // misma org, otro supervisor
+        when(boardApi.getUnit("A2-1", TOKEN)).thenReturn(new UnitRef("A2-1", "201", "res2", "A2", "A"));
         when(boardApi.getBoard("B1", TOKEN)).thenReturn(new BoardRef("B1", "B"));
         when(boardApi.getUnit("A1-1", TOKEN)).thenReturn(new UnitRef("A1-1", "101", "res", "A1", "A"));
         when(boardApi.getUnit("B1-1", TOKEN)).thenReturn(new UnitRef("B1-1", "101", "otro", "B1", "B"));
@@ -242,6 +244,26 @@ class BillingControllersSecurityTest {
                 .isInstanceOf(AccessDeniedException.class);
         assertThatThrownBy(() -> paymentsCtl.list("A", null, "B1", null, 0, 50, "createdAt", null))
                 .isInstanceOf(AccessDeniedException.class);
+        // S7-01 (ARQ-39b): board/unidad de la MISMA org que no supervisa → 403
+        assertThatThrownBy(() -> paymentsCtl.list("A", null, "A2", null, 0, 50, "createdAt", null))
+                .isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> paymentsCtl.list("A", "A2-1", null, null, 0, 50, "createdAt", null))
+                .isInstanceOf(AccessDeniedException.class);
+        // El ADMINISTRADOR sí entra a A2
+        loginAs(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> paymentsCtl.list("A", null, "A2", null, 0, 50, "createdAt", null));
+    }
+
+    @Test
+    void supervisorScope_boardApiDown_failsClosedWith503() {
+        // S7-01 / ARQ-47: si board-api no responde al resolver el board del supervisor → 503, nunca acceso.
+        when(boardApi.getBoard("A1", TOKEN)).thenThrow(new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "down"));
+        loginAs(auth("u", "A", "SUPERVISOR"));
+        assertThatThrownBy(() -> paymentsCtl.list("A", null, "A1", null, 0, 50, "createdAt", null))
+                .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                .extracting(e -> ((org.springframework.web.server.ResponseStatusException) e).getStatusCode().value())
+                .isEqualTo(503);
     }
 
     @Test

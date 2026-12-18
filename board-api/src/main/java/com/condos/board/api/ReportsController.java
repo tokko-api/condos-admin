@@ -25,9 +25,11 @@ public class ReportsController {
             "@jwtAuth.isSuperadmin(authentication) or @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})";
 
     private final BoardReportsService svc;
+    private final com.condos.board.security.JwtAuth jwtAuth;
 
-    public ReportsController(BoardReportsService svc) {
+    public ReportsController(BoardReportsService svc, com.condos.board.security.JwtAuth jwtAuth) {
         this.svc = svc;
+        this.jwtAuth = jwtAuth;
     }
 
     /* ===================== OVERVIEW ===================== */
@@ -36,9 +38,11 @@ public class ReportsController {
     public BoardReportRes get(
             @RequestParam String orgId,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            org.springframework.security.core.Authentication authentication
     ) {
-        return svc.buildReport(orgId, from, to);
+        var scope = jwtAuth.supervisorBoardScope(authentication, orgId); // S7-01
+        return svc.buildReport(orgId, from, to, scope);
     }
 
     /* ===================== EXPORTS ===================== */
@@ -48,9 +52,11 @@ public class ReportsController {
     public ResponseEntity<ByteArrayResource> exportCsv(
             @RequestParam String orgId,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            org.springframework.security.core.Authentication authentication
     ) {
-        byte[] bytes = svc.buildCsv(orgId, from, to).getBytes(StandardCharsets.UTF_8);
+        var scope = jwtAuth.supervisorBoardScope(authentication, orgId); // S7-01
+        byte[] bytes = svc.buildCsv(orgId, from, to, scope).getBytes(StandardCharsets.UTF_8);
         return attachment(bytes, "text/csv", fileName(orgId, from, to, "csv"));
     }
 
@@ -59,9 +65,11 @@ public class ReportsController {
     public ResponseEntity<ByteArrayResource> exportXlsx(
             @RequestParam String orgId,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            org.springframework.security.core.Authentication authentication
     ) {
-        byte[] bytes = svc.buildXlsx(orgId, from, to); // <- byte[]
+        var scope = jwtAuth.supervisorBoardScope(authentication, orgId); // S7-01
+        byte[] bytes = svc.buildXlsx(orgId, from, to, scope); // <- byte[]
         return attachment(bytes,
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 fileName(orgId, from, to, "xlsx"));
@@ -72,9 +80,11 @@ public class ReportsController {
     public ResponseEntity<ByteArrayResource> exportPdf(
             @RequestParam String orgId,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            org.springframework.security.core.Authentication authentication
     ) {
-        byte[] bytes = svc.buildPdf(orgId, from, to); // <- byte[]
+        var scope = jwtAuth.supervisorBoardScope(authentication, orgId); // S7-01
+        byte[] bytes = svc.buildPdf(orgId, from, to, scope); // <- byte[]
         return attachment(bytes, MediaType.APPLICATION_PDF_VALUE, fileName(orgId, from, to, "pdf"));
     }
 

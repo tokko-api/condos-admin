@@ -87,7 +87,8 @@ public class JwtAuth {
         if (scheduleId == null) return false;
         var s = schedules.findById(scheduleId).orElse(null);
         if (s == null) return false;
-        return hasRoleInOrg(auth, s.getOrgId(), rolesReq);
+        return hasRoleInOrg(auth, s.getOrgId(), rolesReq)
+                && boardInSupervisorScope(auth, s.getOrgId(), s.getBoardId(), rolesReq);
     }
 
     /** ¿Tiene alguno de los roles requeridos en el org dueño de este cargo? */
@@ -95,7 +96,8 @@ public class JwtAuth {
         if (chargeId == null) return false;
         var c = charges.findById(chargeId).orElse(null);
         if (c == null) return false;
-        return hasRoleInOrg(auth, c.getOrgId(), rolesReq);
+        return hasRoleInOrg(auth, c.getOrgId(), rolesReq)
+                && boardInSupervisorScope(auth, c.getOrgId(), c.getBoardId(), rolesReq);
     }
 
     /** ¿Tiene alguno de los roles requeridos en el org dueño de este pago? */
@@ -103,7 +105,8 @@ public class JwtAuth {
         if (paymentId == null) return false;
         var p = payments.findById(paymentId).orElse(null);
         if (p == null) return false;
-        return hasRoleInOrg(auth, p.getOrgId(), rolesReq);
+        return hasRoleInOrg(auth, p.getOrgId(), rolesReq)
+                && boardInSupervisorScope(auth, p.getOrgId(), p.getBoardId(), rolesReq);
     }
 
     /** ¿Tiene alguno de los roles requeridos en el org dueño de este egreso? */
@@ -111,7 +114,8 @@ public class JwtAuth {
         if (expenseId == null) return false;
         var e = expenses.findById(expenseId).orElse(null);
         if (e == null) return false;
-        return hasRoleInOrg(auth, e.getOrgId(), rolesReq);
+        return hasRoleInOrg(auth, e.getOrgId(), rolesReq)
+                && boardInSupervisorScope(auth, e.getOrgId(), e.getBoardId(), rolesReq);
     }
 
     // ===================== S1-04: pertenencia board/unidad ↔ org =====================
@@ -132,10 +136,13 @@ public class JwtAuth {
         if (token == null) return false;
         try {
             var board = boardApi.getBoard(boardId, token);
-            return board != null && orgId.equals(board.orgId());
+            if (board == null || !orgId.equals(board.orgId())) return false;
+            // S7-01 (ARQ-39b): un SUPERVISOR solo entra a los boards que tiene asignados.
+            return !isSupervisorScoped(auth, orgId, rolesReq) || auth.getName().equals(board.supervisorUserId());
         } catch (Exception e) {
             log.warn("No se pudo validar boardId={} contra board-api ({}); se niega el acceso",
                     boardId, e.getClass().getSimpleName());
+            if (isSupervisorScoped(auth, orgId, rolesReq)) throw boardApiUnavailable();
             return false;
         }
     }
@@ -145,7 +152,8 @@ public class JwtAuth {
         if (orgId == null || unitId == null) return false;
         if (!isSuperadmin(auth) && !hasRoleInOrg(auth, orgId, rolesReq)) return false;
         var unit = resolveUnit(auth, unitId);
-        return unit != null && orgId.equals(unit.orgId());
+        return unit != null && orgId.equals(unit.orgId())
+                && boardInSupervisorScope(auth, orgId, unit.boardId(), rolesReq);
     }
 
     /**
@@ -230,6 +238,47 @@ public class JwtAuth {
             }
         }
         return out;
+    }
+
+    // ===================== S7-01 (ARQ-39b): una sola regla para el SUPERVISOR =====================
+
+    /**
+     * ¿El acceso a esta org se lo da SOLO el rol SUPERVISOR? (no es SUPERADMIN, tiene SUPERVISOR en la org, el
+     * endpoint admite SUPERVISOR y no tiene otro de los roles admitidos). En ese caso aplica el alcance por board.
+     */
+    public boolean isSupervisorScoped(Authentication auth, String orgId, Collection<String> rolesReq) {
+        if (auth == null || isSuperadmin(auth) || rolesReq == null || !rolesReq.contains("SUPERVISOR")) return false;
+        if (!hasRoleInOrg(auth, orgId, List.of("SUPERVISOR"))) return false;
+        var others = new ArrayList<>(rolesReq);
+        others.remove("SUPERVISOR");
+        return others.isEmpty() || !hasRoleInOrg(auth, orgId, others);
+    }
+
+    /**
+     * true si no aplica el alcance del supervisor; si aplica, el board debe estar asignado al {@code sub}
+     * (resuelto en board-api con GET /boards/{id}). Board inexistente o ajeno → false (403). board-api caído →
+     * 503 (fail-closed, nunca la org completa).
+     */
+    public boolean boardInSupervisorScope(Authentication auth, String orgId, String boardId, Collection<String> rolesReq) {
+        if (!isSupervisorScoped(auth, orgId, rolesReq)) return true;
+        if (boardId == null) return false;
+        String token = token(auth);
+        if (token == null) return false;
+        BoardApiClient.BoardRef board;
+        try {
+            board = boardApi.getBoard(boardId, token);
+        } catch (Exception e) {
+            log.warn("No se pudo resolver el board del supervisor en board-api ({}); se niega el acceso",
+                    e.getClass().getSimpleName());
+            throw boardApiUnavailable();
+        }
+        return board != null && orgId.equals(board.orgId()) && auth.getName().equals(board.supervisorUserId());
+    }
+
+    private static org.springframework.web.server.ResponseStatusException boardApiUnavailable() {
+        return new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                "board-api no disponible para resolver los condominios del supervisor");
     }
 
     private BoardApiClient.UnitRef resolveUnit(Authentication auth, String unitId) {

@@ -129,6 +129,12 @@ public class BillingStatsService {
 
     /** Desglose de egresos por categoría de una colonia (boardId) en un periodo. */
     public List<ExpenseCategoryBreakdownRes> expensesByCategory(String orgId, String boardId, String period) {
+        return expensesByCategory(orgId, boardId, period, null);
+    }
+
+    /** S7-01: {@code scope} != null limita a esos boards (alcance del SUPERVISOR); null = toda la org. */
+    public List<ExpenseCategoryBreakdownRes> expensesByCategory(String orgId, String boardId, String period,
+                                                                java.util.Set<String> scope) {
         String effectivePeriod = (period != null && !period.isBlank())
                 ? period
                 : calendar.currentPeriod().toString();
@@ -139,6 +145,7 @@ public class BillingStatsService {
         for (Expense e : expenses) {
             if (e.getStatus() == ExpenseStatus.CANCELLED) continue;
             if (boardId != null && !boardId.equals(e.getBoardId())) continue;
+            if (scope != null && !scope.contains(e.getBoardId())) continue;
             BigDecimal amount = e.getAmount() != null ? e.getAmount() : BigDecimal.ZERO;
             acc.merge(e.getCategory(), amount, BigDecimal::add);
         }

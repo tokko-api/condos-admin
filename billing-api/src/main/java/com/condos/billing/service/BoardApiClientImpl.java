@@ -17,6 +17,7 @@ import org.springframework.web.util.UriComponentsBuilder;
 import java.util.ArrayList;
 import java.util.List;
 
+@lombok.extern.slf4j.Slf4j
 @Service
 public class BoardApiClientImpl implements BoardApiClient {
 
@@ -86,10 +87,11 @@ public class BoardApiClientImpl implements BoardApiClient {
         try {
             var res = rest.exchange(url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
             JsonNode n = mapper.readTree(res.getBody());
-            return new BoardRef(text(n, "id"), text(n, "orgId"));
+            return new BoardRef(text(n, "id"), text(n, "orgId"), text(n, "supervisorUserId"));
         } catch (HttpClientErrorException.Forbidden | HttpClientErrorException.NotFound e) {
             return null;
         } catch (Exception e) {
+            warnFailure("GET /boards/{id}", e);
             // Sin token en el mensaje. El llamador niega (fail-closed).
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "board-api no disponible para validar el board");
@@ -139,6 +141,7 @@ public class BoardApiClientImpl implements BoardApiClient {
             }
             return boards;
         } catch (Exception e) {
+            warnFailure("GET /boards?orgId", e);
             // Sin token en el mensaje. El llamador niega (fail-closed).
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
                     "board-api no disponible para resolver los condominios de la org");
@@ -163,5 +166,15 @@ public class BoardApiClientImpl implements BoardApiClient {
         f.setConnectTimeout(TIMEOUT_MS);
         f.setReadTimeout(TIMEOUT_MS);
         return f;
+    }
+
+    /**
+     * S7-01 (ARQ-47): log útil cuando board-api falla al resolver el alcance: operación, tipo de error y status
+     * HTTP si lo hay. Nunca el token ni la URL completa (lleva ids y parámetros).
+     */
+    static void warnFailure(String op, Exception e) {
+        String status = e instanceof org.springframework.web.client.HttpStatusCodeException h
+                ? String.valueOf(h.getStatusCode().value()) : "n/a";
+        log.warn("board-api {} falló: {} status={}", op, e.getClass().getSimpleName(), status);
     }
 }

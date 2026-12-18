@@ -396,6 +396,36 @@ if [[ -z "$ORG_A" || -z "$ORG_B" ]]; then bad "no se pudieron crear las orgs A y
   fi
 fi
 
+echo "== S7-01 (ARQ-39b): el SUPERVISOR solo alcanza los condominios que tiene asignados"
+# Un SUPERVISOR de la org A con UN board asignado (Smoke A2). El otro board de su misma org (Smoke A1) -> 403 en
+# cada familia; el suyo -> 2xx; GET /boards solo lo trae a él. 1 login más (ver el margen de abajo).
+if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin A / board A (S6-03) para probar el alcance del supervisor"; else
+  PWD_S="Ci-$(r 12)"; SUP_A="sup-a-$(r 3)@ci.condosadmin.site"
+  SUP_ID="$(api POST /condos/api/user/users "$SU" "{\"email\":\"$SUP_A\",\"fullName\":\"Smoke SUPERVISOR\",\"orgId\":\"$ORG_A\",\"role\":\"SUPERVISOR\",\"provisionAccount\":true,\"tempPassword\":\"$PWD_S\"}" | jid)"
+  BOARD_S="$( [[ -n "$SUP_ID" ]] && api POST /condos/api/board/boards "$TA" "{\"orgId\":\"$ORG_A\",\"name\":\"Smoke A2\",\"supervisorUserId\":\"$SUP_ID\",\"supervisorName\":\"Smoke SUPERVISOR\"}" | jid)"
+  TS="$(login_tok "$SUP_A" "$PWD_S")"
+  if [[ -z "$SUP_ID" || -z "$BOARD_S" || -z "$TS" ]]; then bad "no se sembró el supervisor (id:${SUP_ID:+ok} board:${BOARD_S:+ok} login:${TS:+ok})"; else
+    HS=(-H "Authorization: Bearer $TS")
+    S_RES=(
+      "/condos/api/board/boards/@B"
+      "/condos/api/board/boards/@B/tasks"
+      "/condos/api/board/boards/@B/units"
+      "/condos/api/board/boards/@B/payment-info"
+      "/condos/api/billing/charges?orgId=$ORG_A&boardId=@B"
+      "/condos/api/billing/boards/@B/expenses?orgId=$ORG_A"
+    )
+    for p in "${S_RES[@]}"; do
+      expect 403 GET "${p//@B/$BOARD_A}" "${HS[@]}"
+      c="$(code GET "${p//@B/$BOARD_S}" "${HS[@]}")"
+      [[ "$c" =~ ^2 ]] && ok "control: el supervisor -> $c en su board (${p//@B/…})" || bad "control: el supervisor -> $c en su board (${p//@B/…}) (esperado 2xx)"
+    done
+    ids="$(api GET "/condos/api/board/boards?orgId=$ORG_A&size=100" "$TS" | jq -r '[.content[].id] | join(",")' 2>/dev/null)"
+    [[ "$ids" == "$BOARD_S" ]] && ok "GET /boards del supervisor solo trae su condominio" || bad "GET /boards del supervisor trae [$ids] (esperado solo $BOARD_S)"
+    ida="$(api GET "/condos/api/board/boards?orgId=$ORG_A&size=100" "$TA" | jq -r '.content | length' 2>/dev/null)"
+    [[ "$ida" == 2 ]] && ok "control: el admin A ve los 2 condominios" || bad "el admin A ve $ida condominios (esperado 2)"
+  fi
+fi
+
 echo "== S6-04 (ARQ-32): el límite de PATCH /auth/me/password sobrevive a un reinicio de auth-api"
 if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el límite persistente"; else
   wrong='{"currentPassword":"no-es-la-actual","newPassword":"gato verde en la azotea"}'
@@ -431,8 +461,8 @@ if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el l�
 fi
 
 # Margen para que el cubo del límite de login (1 cada 6 s) se reponga antes de su propia verificación
-# (+18 s por los 3 logins de S6-03).
-sleep 30
+# (+18 s por los 3 logins de S6-03 y +6 s por el del supervisor de S7-01).
+sleep 36
 
 echo "== S3-12 / SEC-12: límite de intentos de login en Traefik (QA-S3-12d)"
 # 10/min por IP de la conexión con ráfaga de 10: el 11.º seguido da 429. Las 2 de "Cuentas" ya se

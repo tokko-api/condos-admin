@@ -20,7 +20,9 @@ public interface BoardApiClient {
     record UnitRef(String id, String identifier, String residentUserId, String boardId, String orgId) {}
 
     /** S1-04: referencia mínima de un board para validar pertenencia a la org. */
-    record BoardRef(String id, String orgId) {}
+    record BoardRef(String id, String orgId, String supervisorUserId) {
+        public BoardRef(String id, String orgId) { this(id, orgId, null); }
+    }
 
     /** S6-01: board de la lista de la org con su supervisor asignado ({@code supervisorUserId}, puede ser null). */
     record BoardListRef(String id, String orgId, String supervisorUserId) {}

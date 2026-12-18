@@ -60,7 +60,7 @@ class PaymentInfoSecurityTest {
     @BeforeEach
     void data() {
         reset(boards, units, service);
-        var a1 = new Board(); a1.id = "A1"; a1.orgId = "A";
+        var a1 = new Board(); a1.id = "A1"; a1.orgId = "A"; a1.supervisorUserId = "sup"; // S7-01
         var a2 = new Board(); a2.id = "A2"; a2.orgId = "A";
         when(boards.findById("A1")).thenReturn(Optional.of(a1));
         when(boards.findById("A2")).thenReturn(Optional.of(a2));
@@ -103,6 +103,7 @@ class PaymentInfoSecurityTest {
     void readMatrix() {
         get(auth("adm", "A", "ADMINISTRADOR"), "A1", true);
         get(auth("sup", "A", "SUPERVISOR"), "A1", true);
+        get(auth("sup", "A", "SUPERVISOR"), "A2", false);   // S7-01: board de la org no asignado
         get(auth("op", "A", "OPERATIVO"), "A1", true);
         get(auth("root", ROOT, "SUPERADMIN"), "A1", true);
         get(auth("res", "A", "CONDOMINO"), "A1", true);
@@ -116,7 +117,7 @@ class PaymentInfoSecurityTest {
     void recentChangesMatrix() {
         java.util.function.BiConsumer<org.springframework.security.core.Authentication, Boolean> check = (a, ok) -> {
             login(a);
-            if (ok) assertAllowed(() -> ctl.recentChanges("A")); else assertDenied(() -> ctl.recentChanges("A"));
+            if (ok) assertAllowed(() -> ctl.recentChanges("A", org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication())); else assertDenied(() -> ctl.recentChanges("A", org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()));
         };
         check.accept(auth("adm", "A", "ADMINISTRADOR"), true);
         check.accept(auth("sup", "A", "SUPERVISOR"), true);

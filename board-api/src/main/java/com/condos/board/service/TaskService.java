@@ -85,6 +85,14 @@ public class TaskService {
     public Page<Task> listByAssignee(String orgId, String assigneeId,
                                      TaskStatus status, boolean overdue, String q,
                                      int page, int size, String sortBy, Sort.Direction dir) {
+        return listByAssignee(orgId, assigneeId, status, overdue, q, page, size, sortBy, dir, null);
+    }
+
+    /** S7-01: {@code boardScope} != null limita a esos boards (SUPERVISOR consultando tareas de otra persona). */
+    public Page<Task> listByAssignee(String orgId, String assigneeId,
+                                     TaskStatus status, boolean overdue, String q,
+                                     int page, int size, String sortBy, Sort.Direction dir,
+                                     java.util.Set<String> boardScope) {
         var pageable = PageRequest.of(page, size, Sort.by(dir, sortBy));
         Page<Task> p;
 
@@ -97,6 +105,7 @@ public class TaskService {
         // filtros simples en memoria (si no quieres query compleja)
         var now = Instant.now();
         var filtered = p.getContent().stream()
+                .filter(t -> boardScope == null || boardScope.contains(t.getBoardId()))
                 .filter(t -> !overdue || (t.getDueDate() != null && t.getDueDate().isBefore(now)
                         && t.getStatus() != TaskStatus.DONE && t.getStatus() != TaskStatus.CANCELED))
                 .filter(t -> q == null || q.isBlank()

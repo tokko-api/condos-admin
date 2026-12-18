@@ -31,15 +31,23 @@ public class TaskStatsService {
     // === contadores simples ===
 
     public CountRes openCount(String orgId) {
-        var c = Criteria.where("orgId").is(orgId)
+        return openCount(orgId, null);
+    }
+
+    public CountRes openCount(String orgId, Set<String> scope) {
+        var c = base(orgId, scope)
                 .and("status").in(List.of("OPEN", "IN_PROGRESS"));
         long n = mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "tasks");
         return new CountRes(n);
     }
 
     public CountRes overdueCount(String orgId) {
+        return overdueCount(orgId, null);
+    }
+
+    public CountRes overdueCount(String orgId, Set<String> scope) {
         var now = new Date();
-        var c = Criteria.where("orgId").is(orgId)
+        var c = base(orgId, scope)
                 .and("dueDate").lt(now)
                 .and("status").nin(List.of("DONE","CANCELLED","ARCHIVED"));
         long n = mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "tasks");
@@ -47,8 +55,12 @@ public class TaskStatsService {
     }
 
     public CountRes doneLast30d(String orgId) {
+        return doneLast30d(orgId, null);
+    }
+
+    public CountRes doneLast30d(String orgId, Set<String> scope) {
         var since = Date.from(Instant.now().minusSeconds(30L*24*3600));
-        var c = Criteria.where("orgId").is(orgId)
+        var c = base(orgId, scope)
                 .and("status").is("DONE")
                 .and("updatedAt").gte(since);
         long n = mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "tasks");
@@ -60,24 +72,28 @@ public class TaskStatsService {
     // overdue = con dueDate ese día y no DONE/CANCELLED/ARCHIVED
     // done = cambiadas a DONE ese día (updatedAt)
     public List<DayRes> byDay(String orgId, LocalDate from, LocalDate to) {
+        return byDay(orgId, from, to, null);
+    }
+
+    public List<DayRes> byDay(String orgId, LocalDate from, LocalDate to, Set<String> scope) {
         var start = Date.from(from.atStartOfDay().toInstant(ZoneOffset.UTC));
         var end   = Date.from(to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC));
 
         // 1) abiertas por día (createdAt)
         var openDocs = groupByDay("createdAt",
-                Criteria.where("orgId").is(orgId)
+                base(orgId, scope)
                         .and("createdAt").gte(start).lt(end)
                         .and("status").in(List.of("OPEN","IN_PROGRESS")));
 
         // 2) vencidas por día (dueDate)
         var overdueDocs = groupByDay("dueDate",
-                Criteria.where("orgId").is(orgId)
+                base(orgId, scope)
                         .and("dueDate").gte(start).lt(end)
                         .and("status").nin(List.of("DONE","CANCELLED","ARCHIVED")));
 
         // 3) done por día (updatedAt)
         var doneDocs = groupByDay("updatedAt",
-                Criteria.where("orgId").is(orgId)
+                base(orgId, scope)
                         .and("updatedAt").gte(start).lt(end)
                         .and("status").is("DONE"));
 
@@ -93,12 +109,16 @@ public class TaskStatsService {
 
     // === serie por colonia (board) en rango [from, to], por status ===
     public List<BoardRes> byBoard(String orgId, LocalDate from, LocalDate to) {
+        return byBoard(orgId, from, to, null);
+    }
+
+    public List<BoardRes> byBoard(String orgId, LocalDate from, LocalDate to, Set<String> scope) {
         var start = Date.from(from.atStartOfDay().toInstant(ZoneOffset.UTC));
         var end   = Date.from(to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC));
 
         // agrupar por boardId y status para tareas creadas en el rango
         MatchOperation match = match(new Criteria().andOperator(
-                Criteria.where("orgId").is(orgId),
+                base(orgId, scope),
                 Criteria.where("createdAt").gte(start).lt(end)
         ));
         GroupOperation group = group(fields().and("boardId").and("status")).count().as("count");
@@ -129,6 +149,12 @@ public class TaskStatsService {
     }
 
     // ---- helpers ----
+
+    /** S7-01 (ARQ-39b): org y, si {@code scope} != null (SUPERVISOR), solo esos boards. */
+    public static Criteria base(String orgId, Set<String> scope) {
+        var c = Criteria.where("orgId").is(orgId);
+        return scope == null ? c : c.and("boardId").in(scope);
+    }
 
     private List<Document> groupByDay(String dateField, Criteria base) {
         MatchOperation match = match(base);

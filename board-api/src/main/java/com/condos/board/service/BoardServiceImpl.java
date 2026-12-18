@@ -104,6 +104,20 @@ public class BoardServiceImpl implements BoardService {
         return toPage(filtered, pageable, filtered.size());
     }
 
+    @Override
+    public Page<Board> listForSupervisor(String orgId, String supervisorUserId, String q, int page, int size,
+                                         String sortBy, Sort.Direction dir, boolean includeArchived) {
+        var pageable = PageRequest.of(page, size, Sort.by(dir, defaultSort(sortBy)));
+        var pageData = includeArchived
+                ? repo.findByOrgIdAndSupervisorUserId(orgId, supervisorUserId, pageable)
+                : repo.findByOrgIdAndSupervisorUserIdAndStatusNot(orgId, supervisorUserId, BoardStatus.ARCHIVED, pageable);
+        if (!StringUtils.hasText(q)) return pageData;
+        var filtered = pageData.getContent().stream()
+                .filter(b -> contains(b.name, q) || contains(b.description, q))
+                .toList();
+        return toPage(filtered, pageable, filtered.size());
+    }
+
     // -------- helpers --------
 
     private RuntimeException notFound(String id) {

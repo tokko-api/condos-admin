@@ -32,8 +32,12 @@ public class BillingStatsController {
     """)
     public List<BoardCollectionRes> collectionByBoard(
             @RequestParam String orgId,
-            @RequestParam(required = false) String period) {
-        return stats.collectionByBoard(orgId, period);
+            @RequestParam(required = false) String period,
+            org.springframework.security.core.Authentication authentication) {
+        // S7-01 (ARQ-39b): un SUPERVISOR solo ve los condominios que tiene asignados.
+        java.util.Set<String> scope = jwtAuth.boardScope(authentication, orgId);
+        return stats.collectionByBoard(orgId, period).stream()
+                .filter(r -> scope == null || scope.contains(r.boardId())).toList();
     }
 
     /**
@@ -88,8 +92,11 @@ public class BillingStatsController {
     """)
     public List<BoardExpenseRes> expensesByBoard(
             @RequestParam String orgId,
-            @RequestParam(required = false) String period) {
-        return stats.expensesByBoard(orgId, period);
+            @RequestParam(required = false) String period,
+            org.springframework.security.core.Authentication authentication) {
+        java.util.Set<String> scope = jwtAuth.boardScope(authentication, orgId); // S7-01
+        return stats.expensesByBoard(orgId, period).stream()
+                .filter(r -> scope == null || scope.contains(r.boardId())).toList();
     }
 
     /** Desglose de egresos por categoría para una colonia (boardId) en un periodo. */
@@ -102,7 +109,10 @@ public class BillingStatsController {
     public List<ExpenseCategoryBreakdownRes> expensesByCategory(
             @RequestParam String orgId,
             @RequestParam(required = false) String boardId,
-            @RequestParam(required = false) String period) {
-        return stats.expensesByCategory(orgId, boardId, period);
+            @RequestParam(required = false) String period,
+            org.springframework.security.core.Authentication authentication) {
+        // S7-01: sin boardId, un SUPERVISOR suma solo sus condominios (con boardId ya lo valida canAccessBoard).
+        java.util.Set<String> scope = boardId == null ? jwtAuth.boardScope(authentication, orgId) : null;
+        return stats.expensesByCategory(orgId, boardId, period, scope);
     }
 }

@@ -48,8 +48,14 @@ public class BoardController {
             @RequestParam(defaultValue = "20") int size,
             @RequestParam(defaultValue = "createdAt") String sortBy,
             @RequestParam(defaultValue = "DESC") Sort.Direction dir,
-            @RequestParam(defaultValue = "false") boolean includeArchived
+            @RequestParam(defaultValue = "false") boolean includeArchived,
+            org.springframework.security.core.Authentication authentication
     ) {
+        // S7-01 (ARQ-39b): un SUPERVISOR solo lista los condominios que tiene asignados (supervisorUserId == sub).
+        if (jwtAuth.supervisorBoardScope(authentication, orgId) != null) {
+            return service.listForSupervisor(orgId, authentication.getName(), q, page, size, sortBy, dir, includeArchived)
+                    .map(BoardResponse::from);
+        }
         var result = includeArchived
                 ? service.list(orgId, q, page, size, sortBy, dir)          // ALL
                 : service.listActive(orgId, q, page, size, sortBy, dir);    // hide ARCHIVED

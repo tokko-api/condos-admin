@@ -140,7 +140,7 @@ public class FileStorageService {
         if (!isMemberOfOrg(auth, orgId)) return false;
         return switch (purpose) {
             case PAYMENT_RECEIPT -> unitBelongsToOrg(unitId, orgId)
-                    && (jwtAuth.hasRoleInOrg(auth, orgId, STAFF) || jwtAuth.isResidentOfUnit(auth, unitId));
+                    && (jwtAuth.hasAccessToUnit(auth, unitId, STAFF) || jwtAuth.isResidentOfUnit(auth, unitId)); // S7-01: alcance SUPERVISOR
             case EXPENSE_RECEIPT -> jwtAuth.hasRoleInOrg(auth, orgId, STAFF);
             case ANNOUNCEMENT, CHARGE_ACT -> jwtAuth.hasRoleInOrg(auth, orgId, MANAGERS);
             case TASK_ATTACHMENT -> jwtAuth.hasRoleInOrg(auth, orgId, MEMBERS);
@@ -170,7 +170,7 @@ public class FileStorageService {
         if (!isMemberOfOrg(auth, org)) return false;
         return switch (key.purpose()) {
             case PAYMENT_RECEIPT -> unitBelongsToOrg(key.unitId(), org)
-                    && (jwtAuth.hasRoleInOrg(auth, org, STAFF) || jwtAuth.isResidentOfUnit(auth, key.unitId()));
+                    && (jwtAuth.hasAccessToUnit(auth, key.unitId(), STAFF) || jwtAuth.isResidentOfUnit(auth, key.unitId())); // S7-01
             case EXPENSE_RECEIPT -> jwtAuth.hasRoleInOrg(auth, org, STAFF);
             case ANNOUNCEMENT, CHARGE_ACT, TASK_ATTACHMENT -> jwtAuth.hasRoleInOrg(auth, org, MEMBERS);
         };

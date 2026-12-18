@@ -1,0 +1,176 @@
+package com.condos.board.it;
+
+import com.condos.board.model.*;
+import com.condos.board.repository.*;
+import com.condos.board.security.JwtAuth;
+import com.condos.board.service.BoardReportsServiceImpl;
+import com.condos.board.service.BoardServiceImpl;
+import com.condos.board.service.TaskService;
+import com.condos.board.stats.TaskStatsService;
+import com.mongodb.client.MongoClient;
+import com.mongodb.client.MongoClients;
+import org.junit.jupiter.api.*;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.repository.support.MongoRepositoryFactory;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.containers.MongoDBContainer;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+/**
+ * S7-01 (ARQ-39b) con Mongo real: un SUPERVISOR asignado a 1 de 2 boards de su org solo alcanza ese board en cada
+ * familia de recursos (board, unidades, amenidades, reservas, comunicados, tareas y sus sub-recursos), los listados
+ * y agregados (boards, tareas de otra persona, stats, reportes) solo traen el suyo; el ADMINISTRADOR ve ambos.
+ */
+@Tag("it")
+class SupervisorScopeIT {
+
+    static MongoDBContainer mongoC;
+    static MongoClient client;
+
+    MongoTemplate mongo;
+    BoardRepository boards;
+    TaskRepository tasks;
+    UnitRepository units;
+    AmenityRepository amenities;
+    ReservationRepository reservations;
+    AnnouncementRepository announcements;
+    JwtAuth jwt;
+
+    String mine, other;
+    String taskMine, taskOther, unitMine, unitOther, amenityMine, amenityOther, resMine, resOther, annMine, annOther;
+
+    static final List<String> STAFF = List.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO");
+    static final List<String> MANAGERS = List.of("ADMINISTRADOR", "SUPERVISOR");
+
+    @BeforeAll
+    static void start() {
+        assumeTrue(DockerClientFactory.instance().isDockerAvailable(), "Docker no disponible");
+        mongoC = new MongoDBContainer("mongo:7");
+        mongoC.start();
+        client = MongoClients.create(mongoC.getConnectionString());
+    }
+
+    @AfterAll
+    static void stop() {
+        if (client != null) client.close();
+        if (mongoC != null) mongoC.stop();
+    }
+
+    static Authentication auth(String sub, String org, String role) {
+        var a = new UsernamePasswordAuthenticationToken(sub, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+        a.setDetails(Map.of("orgs", List.of(Map.of("orgId", org, "role", role)), "roles", List.of(role)));
+        return a;
+    }
+
+    @BeforeEach
+    void seed() {
+        mongo = new MongoTemplate(client, "condos_scope_it");
+        mongo.getDb().drop();
+        var f = new MongoRepositoryFactory(mongo);
+        boards = f.getRepository(BoardRepository.class);
+        tasks = f.getRepository(TaskRepository.class);
+        units = f.getRepository(UnitRepository.class);
+        amenities = f.getRepository(AmenityRepository.class);
+        reservations = f.getRepository(ReservationRepository.class);
+        announcements = f.getRepository(AnnouncementRepository.class);
+        jwt = new JwtAuth(boards, tasks, units, amenities, reservations, announcements);
+
+        var b1 = new Board(); b1.orgId = "A"; b1.name = "Torres del Sol"; b1.supervisorUserId = "sup-1";
+        var b2 = new Board(); b2.orgId = "A"; b2.name = "Los Arcos"; b2.supervisorUserId = "sup-2";
+        mine = boards.save(b1).id;
+        other = boards.save(b2).id;
+
+        Instant past = Instant.now().minus(2, ChronoUnit.DAYS);
+        taskMine = tasks.save(Task.newTask("A", mine, "Fuga", null, "op-1", past, "adm")).getId();
+        taskOther = tasks.save(Task.newTask("A", other, "Poda", null, "sup-1", past, "adm")).getId();
+        unitMine = units.save(Unit.newUnit("A", mine, "A-101", null, null, null)).getId();
+        unitOther = units.save(Unit.newUnit("A", other, "B-101", null, null, null)).getId();
+        amenityMine = amenities.save(Amenity.builder().orgId("A").boardId(mine).name("Alberca").build()).getId();
+        amenityOther = amenities.save(Amenity.builder().orgId("A").boardId(other).name("Salón").build()).getId();
+        resMine = reservations.save(Reservation.builder().orgId("A").boardId(mine).amenityId(amenityMine).build()).getId();
+        resOther = reservations.save(Reservation.builder().orgId("A").boardId(other).amenityId(amenityOther).build()).getId();
+        annMine = announcements.save(Announcement.builder().orgId("A").boardId(mine).title("Aviso").build()).getId();
+        annOther = announcements.save(Announcement.builder().orgId("A").boardId(other).title("Aviso").build()).getId();
+    }
+
+    @Test
+    void supervisorReachesOnlyAssignedBoardInEveryFamily() {
+        var sup = auth("sup-1", "A", "SUPERVISOR");
+        assertThat(jwt.hasAccessToBoard(sup, mine, STAFF)).isTrue();
+        assertThat(jwt.hasAccessToBoard(sup, other, STAFF)).isFalse();
+        assertThat(jwt.hasAccessToTask(sup, taskMine, STAFF)).isTrue();
+        assertThat(jwt.hasAccessToTask(sup, taskOther, STAFF)).isFalse();
+        assertThat(jwt.hasAccessToUnit(sup, unitMine, MANAGERS)).isTrue();
+        assertThat(jwt.hasAccessToUnit(sup, unitOther, MANAGERS)).isFalse();
+        assertThat(jwt.hasAccessToAmenity(sup, amenityMine, MANAGERS)).isTrue();
+        assertThat(jwt.hasAccessToAmenity(sup, amenityOther, MANAGERS)).isFalse();
+        assertThat(jwt.hasAccessToReservation(sup, resMine, STAFF)).isTrue();
+        assertThat(jwt.hasAccessToReservation(sup, resOther, STAFF)).isFalse();
+        assertThat(jwt.hasAccessToAnnouncement(sup, annMine, MANAGERS)).isTrue();
+        assertThat(jwt.hasAccessToAnnouncement(sup, annOther, MANAGERS)).isFalse();
+        assertThat(jwt.canManageTask(sup, taskOther)).isFalse();
+        // ... pero lo que tiene ASIGNADO lo sigue viendo como asignado (regla de "Mis tareas")
+        assertThat(jwt.isAssignedToTask(sup, taskOther)).isTrue();
+    }
+
+    @Test
+    void adminAndOperativeKeepTheirRules() {
+        var adm = auth("adm", "A", "ADMINISTRADOR");
+        var op = auth("op-9", "A", "OPERATIVO");
+        for (var a : List.of(adm, op)) {
+            assertThat(jwt.hasAccessToBoard(a, mine, STAFF)).isTrue();
+            assertThat(jwt.hasAccessToBoard(a, other, STAFF)).isTrue();
+            assertThat(jwt.hasAccessToTask(a, taskOther, STAFF)).isTrue();
+        }
+        assertThat(jwt.supervisorBoardScope(adm, "A")).isNull();
+        assertThat(jwt.supervisorBoardScope(op, "A")).isNull();
+        // otra org: nada
+        assertThat(jwt.hasAccessToBoard(auth("sup-1", "B", "SUPERVISOR"), mine, STAFF)).isFalse();
+    }
+
+    @Test
+    void listsAndAggregatesOnlyBringOwnBoards() {
+        var sup = auth("sup-1", "A", "SUPERVISOR");
+        Set<String> scope = jwt.supervisorBoardScope(sup, "A");
+        assertThat(scope).containsExactly(mine);
+
+        var boardService = new BoardServiceImpl(boards, mongo);
+        assertThat(boardService.listForSupervisor("A", "sup-1", null, 0, 50, "createdAt", Sort.Direction.DESC, false)
+                .getContent()).extracting(b -> b.id).containsExactly(mine);
+        assertThat(boardService.listActive("A", null, 0, 50, "createdAt", Sort.Direction.DESC).getContent()).hasSize(2);
+
+        var stats = new TaskStatsService(mongo);
+        assertThat(stats.openCount("A", scope).count()).isEqualTo(1);
+        assertThat(stats.openCount("A").count()).isEqualTo(2);
+        assertThat(stats.overdueCount("A", scope).count()).isEqualTo(1);
+        LocalDate today = LocalDate.now();
+        assertThat(stats.byBoard("A", today.minusDays(1), today.plusDays(1), scope))
+                .extracting(r -> r.boardId()).containsExactly(mine);
+
+        var reports = new BoardReportsServiceImpl(mongo);
+        var r = reports.buildReport("A", today.minusDays(1), today.plusDays(1), scope);
+        assertThat(r.activeBoards()).isEqualTo(1);
+        assertThat(r.openTasks()).isEqualTo(1);
+        assertThat(reports.buildReport("A", today.minusDays(1), today.plusDays(1)).openTasks()).isEqualTo(2);
+
+        // Tareas de OTRA persona: solo las de sus boards. Las suyas (asignadas) se listan sin alcance.
+        var taskService = new TaskService(tasks);
+        assertThat(taskService.listByAssignee("A", "op-1", null, false, null, 0, 50, "dueDate", Sort.Direction.ASC, Set.of(other))
+                .getContent()).isEmpty();
+        assertThat(taskService.listByAssignee("A", "op-1", null, false, null, 0, 50, "dueDate", Sort.Direction.ASC, scope)
+                .getContent()).hasSize(1);
+    }
+}

@@ -44,11 +44,11 @@ public class AttachService {
 
     // ========= 1) COMENTARIOS =========
 
-    public Mono<TaskCommentDto> addComment(String taskId, CreateCommentDto req) {
+    public Mono<TaskCommentDto> addComment(String taskId, String authorId, String text) {
         TaskCommentDoc doc = TaskCommentDoc.builder()
                 .taskId(taskId)
-                .authorId(req.authorId())
-                .text(req.text())
+                .authorId(authorId)
+                .text(text)
                 .createdAt(Instant.now())
                 .build();
 

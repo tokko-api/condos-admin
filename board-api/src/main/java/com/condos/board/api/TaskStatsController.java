@@ -23,27 +23,34 @@ public class TaskStatsController {
             "@jwtAuth.isSuperadmin(authentication) or @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})";
 
     private final TaskStatsService svc;
+    private final com.condos.board.security.JwtAuth jwtAuth;
 
-    public TaskStatsController(TaskStatsService svc) {
+    public TaskStatsController(TaskStatsService svc, com.condos.board.security.JwtAuth jwtAuth) {
         this.svc = svc;
+        this.jwtAuth = jwtAuth;
+    }
+
+    /** S7-01 (ARQ-39b): null = toda la org; SUPERVISOR = solo sus boards asignados. */
+    private java.util.Set<String> scope(org.springframework.security.core.Authentication auth, String orgId) {
+        return jwtAuth.supervisorBoardScope(auth, orgId);
     }
 
     @PreAuthorize(STAFF_REPORTS)
     @GetMapping("/open-count")
-    public CountRes open(@RequestParam String orgId) {
-        return svc.openCount(orgId);
+    public CountRes open(@RequestParam String orgId, org.springframework.security.core.Authentication authentication) {
+        return svc.openCount(orgId, scope(authentication, orgId));
     }
 
     @PreAuthorize(STAFF_REPORTS)
     @GetMapping("/overdue-count")
-    public CountRes overdue(@RequestParam String orgId) {
-        return svc.overdueCount(orgId);
+    public CountRes overdue(@RequestParam String orgId, org.springframework.security.core.Authentication authentication) {
+        return svc.overdueCount(orgId, scope(authentication, orgId));
     }
 
     @PreAuthorize(STAFF_REPORTS)
     @GetMapping("/done-last-30d")
-    public CountRes done30d(@RequestParam String orgId) {
-        return svc.doneLast30d(orgId);
+    public CountRes done30d(@RequestParam String orgId, org.springframework.security.core.Authentication authentication) {
+        return svc.doneLast30d(orgId, scope(authentication, orgId));
     }
 
     @PreAuthorize(STAFF_REPORTS)
@@ -51,9 +58,10 @@ public class TaskStatsController {
     public List<DayRes> byDay(
             @RequestParam String orgId,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            org.springframework.security.core.Authentication authentication
     ) {
-        return svc.byDay(orgId, from, to);
+        return svc.byDay(orgId, from, to, scope(authentication, orgId));
     }
 
     @PreAuthorize(STAFF_REPORTS)
@@ -61,8 +69,9 @@ public class TaskStatsController {
     public List<BoardRes> byBoard(
             @RequestParam String orgId,
             @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to
+            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
+            org.springframework.security.core.Authentication authentication
     ) {
-        return svc.byBoard(orgId, from, to);
+        return svc.byBoard(orgId, from, to, scope(authentication, orgId));
     }
 }

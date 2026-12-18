@@ -81,7 +81,8 @@ public class TaskController {
     @GetMapping("/tasks/{id}")
     @PreAuthorize("""
         @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasAccessToTask(authentication, #id, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+        @jwtAuth.hasAccessToTask(authentication, #id, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.isAssignedToTask(authentication, #id)
     """)
     public TaskResponse get(@PathVariable String id) {
         var t = tasks.get(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
@@ -115,7 +116,19 @@ public class TaskController {
         @jwtAuth.hasAccessToTask(authentication, #id, {'ADMINISTRADOR','SUPERVISOR'}) or
         @jwtAuth.isAssignedToTask(authentication, #id)
     """)
-    public TaskResponse changeStatus(@PathVariable String id, @RequestBody StatusReq req) {
+    public TaskResponse changeStatus(@PathVariable String id, @RequestBody StatusReq req,
+                                     Authentication authentication) {
+        if (req == null || req.status() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "status requerido");
+        }
+        // BE-5 (S7-01): el asignado que no administra la tarea solo avanza OPEN→IN_PROGRESS→DONE.
+        // Cancelar, archivar o reabrir es de ADMINISTRADOR/SUPERVISOR (con su alcance) o SUPERADMIN.
+        if (!jwtAuth.canManageTask(authentication, id)) {
+            var current = tasks.get(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND)).getStatus();
+            boolean allowed = (current == TaskStatus.OPEN && req.status() == TaskStatus.IN_PROGRESS)
+                    || (current == TaskStatus.IN_PROGRESS && req.status() == TaskStatus.DONE);
+            if (!allowed) throw new ResponseStatusException(HttpStatus.FORBIDDEN, "transición no permitida");
+        }
         var t = tasks.changeStatus(id, req.status());
         return TaskResponse.from(t);
     }
@@ -177,7 +190,11 @@ public class TaskController {
                 ? authentication.getName()
                 : assigneeId;
 
-        var result = tasks.listByAssignee(orgId, effAssignee, status, overdue, q, page, size, sortBy, dir);
+        // S7-01: lo asignado a uno mismo se ve siempre; las tareas de OTRA persona, un SUPERVISOR solo las ve
+        // en los condominios que tiene asignados.
+        java.util.Set<String> scope = effAssignee.equals(authentication.getName())
+                ? null : jwtAuth.supervisorBoardScope(authentication, orgId);
+        var result = tasks.listByAssignee(orgId, effAssignee, status, overdue, q, page, size, sortBy, dir, scope);
         return result.map(TaskResponse::from);
     }
 }

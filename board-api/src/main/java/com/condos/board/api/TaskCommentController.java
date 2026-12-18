@@ -22,10 +22,11 @@ public class TaskCommentController {
 
     @PostMapping("/attachments/complete")
     @PreAuthorize("""
-      @jwtAuth.isSuperadmin(authentication) or
-      @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
-      @jwtAuth.isReporterOfTask(authentication, #taskId) or
-      @jwtAuth.isAssignedToTask(authentication, #taskId)
+      @jwtAuth.isTaskOfBoard(#taskId, #boardId) and (
+        @jwtAuth.isSuperadmin(authentication) or
+        @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.isReporterOfTask(authentication, #taskId) or
+        @jwtAuth.isAssignedToTask(authentication, #taskId))
     """)
     public Mono<AttachmentDto> complete(@PathVariable String boardId,
                                         @PathVariable String taskId,
@@ -37,10 +38,11 @@ public class TaskCommentController {
 
     @GetMapping("/attachments")
     @PreAuthorize("""
-      @jwtAuth.isSuperadmin(authentication) or
-      @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
-      @jwtAuth.isReporterOfTask(authentication, #taskId) or
-      @jwtAuth.isAssignedToTask(authentication, #taskId)
+      @jwtAuth.isTaskOfBoard(#taskId, #boardId) and (
+        @jwtAuth.isSuperadmin(authentication) or
+        @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.isReporterOfTask(authentication, #taskId) or
+        @jwtAuth.isAssignedToTask(authentication, #taskId))
     """)
     public Flux<AttachmentDto> listAttachments(@PathVariable String boardId,
                                                @PathVariable String taskId,
@@ -54,19 +56,29 @@ public class TaskCommentController {
 
     @PostMapping("/comments")
     @PreAuthorize("""
-      @jwtAuth.isSuperadmin(authentication) or
-      @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+      @jwtAuth.isTaskOfBoard(#taskId, #boardId) and (
+        @jwtAuth.isSuperadmin(authentication) or
+        @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.isAssignedToTask(authentication, #taskId))
     """)
     public Mono<TaskCommentDto> addComment(@PathVariable String boardId,
                                            @PathVariable String taskId,
-                                           @RequestBody CreateCommentDto req) {
-        return service.addComment(taskId, req);
+                                           @RequestBody CreateCommentDto req,
+                                           Authentication authentication) {
+        // BE-3 (SEC-11): el autor sale del JWT; cualquier authorId del body se ignora.
+        if (req == null || req.text() == null || req.text().isBlank() || req.text().length() > 1000) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "El comentario debe tener de 1 a 1000 caracteres");
+        }
+        return service.addComment(taskId, authentication.getName(), req.text().trim());
     }
 
     @GetMapping("/comments")
     @PreAuthorize("""
-      @jwtAuth.isSuperadmin(authentication) or
-      @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
+      @jwtAuth.isTaskOfBoard(#taskId, #boardId) and (
+        @jwtAuth.isSuperadmin(authentication) or
+        @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.isAssignedToTask(authentication, #taskId))
     """)
     public Flux<TaskCommentDto> listComments(@PathVariable String boardId,
                                              @PathVariable String taskId,
