@@ -82,6 +82,7 @@ MONGO_BILLING_API_PASSWORD=$(r 32)
 JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')
 INTERNAL_AUTH_USER_SECRET=$(r 32)
 INTERNAL_BOARD_SECRET=$(r 32)
+INTERNAL_USER_BOARD_SECRET=$(r 32)
 INTERNAL_AUTH_TENANT_SECRET=$(r 32)
 INTERNAL_AUTH_BOARD_SECRET=$(r 32)
 INTERNAL_AUTH_BILLING_SECRET=$(r 32)
@@ -244,6 +245,8 @@ expect_allowed BOARD 'c.payment_info_audit.countDocuments({})' "board-api: find 
 expect_denied BOARD 'c.payment_info_audit.deleteMany({})' "board-api: deleteMany en payment_info_audit"
 expect_denied BOARD 'c.payment_info_audit.updateMany({}, {$set: {smoke: false}})' "board-api: updateMany en payment_info_audit"
 expect_denied BOARD 'c.payment_info_audit.drop()' "board-api: drop de payment_info_audit"
+expect_allowed BOARD 'c.task_events.countDocuments({})' "board-api: find en task_events (S8-01)"
+expect_denied BOARD 'c.task_events.deleteMany({})' "board-api: deleteMany en task_events (bitácora solo inserción)"
 expect_denied AUTH 'c.account_audit.deleteMany({})' "auth-api: deleteMany en account_audit"
 expect_denied BOARD 'c.charges.findOne()' "board-api: leer charges (de billing)"
 expect_denied BILLING 'c.boards.findOne()' "billing-api: leer boards (de board)"
@@ -274,6 +277,11 @@ c="$(in_code billing-api http://board-api:8080/internal/boards/00000000000000000
 [[ "$c" == 401 || "$c" == 403 ]] && ok "board-api /internal con secreto incorrecto -> $c" || bad "board-api /internal con secreto incorrecto -> $c"
 c="$(in_code billing-api http://board-api:8080/internal/boards/000000000000000000000000/units INTERNAL_BOARD_SECRET)"
 [[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "board-api /internal con secreto correcto -> $c" || bad "board-api /internal con secreto correcto -> $c"
+# S8 (BE-8.7): board-api -> user-api solo /internal/users/names con su secreto; ese secreto no abre el resto.
+c="$(in_code board-api "http://user-api:8080/internal/users/names?orgId=000000000000000000000000&ids=x" INTERNAL_USER_BOARD_SECRET)"
+[[ "$c" == 200 ]] && ok "board-api -> user-api /internal/users/names con su secreto -> 200" || bad "board-api -> /internal/users/names con su secreto -> $c (esperado 200)"
+c="$(in_code board-api "http://user-api:8080/internal/users/by-email?email=x@y.z" INTERNAL_USER_BOARD_SECRET)"
+[[ "$c" == 401 || "$c" == 403 ]] && ok "el secreto de board-api no abre otras rutas internas de user-api -> $c" || bad "secreto de board-api en /internal/users/by-email -> $c (esperado 401/403)"
 # S4-02: versión de cuenta en auth-api, un secreto por par; los pares no usan el resto de /internal/auth/**.
 for pair in tenant-api:INTERNAL_AUTH_TENANT_SECRET board-api:INTERNAL_AUTH_BOARD_SECRET billing-api:INTERNAL_AUTH_BILLING_SECRET user-api:INTERNAL_AUTH_USER_SECRET; do
   from="${pair%%:*}"; var="${pair#*:}"
@@ -450,6 +458,57 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
       has "$ua" "$C_MINE" && has "$ua" "$C_OTHER" && ok "control: el admin A ve a ambos condóminos" || bad "el admin A no ve a ambos condóminos"
     fi
   fi
+fi
+
+echo "== S8-02 (ARQ-50): los archivos se autorizan por condominio (SUPERVISOR con la key de un board ajeno -> 403)"
+if [[ -z "${TS:-}" || -z "${BOARD_S:-}" || -z "${BOARD_A:-}" ]]; then bad "sin supervisor / boards (S7-01) para probar los archivos por condominio"; else
+  PDF_F="$STACK/s8-02.pdf"; printf '%%PDF-1.4\n%%%%EOF\n' >"$PDF_F"
+  up() {  # up <token> <purpose> [boardId] -> "código key"
+    local args=(--form-string "orgId=$ORG_A" --form-string "purpose=$2" -F "file=@$PDF_F;type=application/pdf")
+    [[ -n "${3:-}" ]] && args+=(--form-string "boardId=$3")
+    curl -sk --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -o "$STACK/up.json" -w '%{http_code}' -X POST \
+      -H "Authorization: Bearer $1" "${args[@]}" "https://$API_HOST:$HTTPS_PORT/condos/api/files"
+    printf ' %s' "$(jq -r '.key // empty' "$STACK/up.json" 2>/dev/null)"
+  }
+  read -r c KEY_A <<<"$(up "$TA" expense-receipt "$BOARD_A")"
+  if [[ "$c" != 201 || "$KEY_A" != "orgs/$ORG_A/boards/$BOARD_A/expense-receipt/"* ]]; then bad "el admin A no subió el comprobante con el prefijo del board ($c $KEY_A)"; else
+    ok "el admin A sube un comprobante con key orgs/{org}/boards/{board}/..."
+    expect 403 GET "/condos/api/files/$KEY_A" "${HS[@]}"
+    expect 200 GET "/condos/api/files/$KEY_A" "${HA[@]}"
+  fi
+  read -r c KEY_S <<<"$(up "$TS" task-attachment "$BOARD_S")"
+  [[ "$c" == 201 ]] && expect 200 GET "/condos/api/files/$KEY_S" "${HS[@]}" || bad "el supervisor no subió evidencia a su board ($c)"
+  read -r c _ <<<"$(up "$TS" task-attachment "$BOARD_A")"
+  [[ "$c" == 403 ]] && ok "el supervisor no sube archivos al board ajeno -> 403" || bad "el supervisor sube al board ajeno -> $c (esperado 403)"
+  read -r c _ <<<"$(up "$TA" announcement)"
+  [[ "$c" == 400 ]] && ok "subir un archivo de condominio sin boardId -> 400" || bad "subir sin boardId -> $c (esperado 400)"
+
+  echo "== S8-01 (ARQ-53): el autor quita su evidencia; queda en la bitácora con su nombre (BE-8.7, user-api)"
+  T_S="$(api POST "/condos/api/board/boards/$BOARD_S/tasks" "$TS" '{"title":"Smoke evidencia"}' | jid)"
+  ATT="$( [[ -n "$T_S" && -n "${KEY_S:-}" ]] && api POST "/condos/api/board/$BOARD_S/tasks/$T_S/attachments/complete" "$TS" "{\"key\":\"$KEY_S\",\"phase\":\"BEFORE\"}" | jid)"
+  if [[ -z "$T_S" || -z "$ATT" ]]; then bad "no se sembró la evidencia (tarea:${T_S:+ok} adjunto:${ATT:+ok})"; else
+    perm="$(api GET "/condos/api/board/$BOARD_S/tasks/$T_S/attachments" "$TS" | jq -r '.[0].permissions | "\(.remove)/\(.reasonRequired)"' 2>/dev/null)"
+    [[ "$perm" == "true/false" ]] && ok "permissions del autor: quitar sin motivo" || bad "permissions del autor = $perm (esperado true/false)"
+    expect 204 POST "/condos/api/board/$BOARD_S/tasks/$T_S/attachments/$ATT/remove" "${HS[@]}" -H 'Content-Type: application/json' --data '{}'
+    n="$(api GET "/condos/api/board/$BOARD_S/tasks/$T_S/attachments" "$TS" | jq -r 'length' 2>/dev/null)"
+    [[ "$n" == 0 ]] && ok "la evidencia retirada ya no se lista" || bad "el listado trae $n evidencias (esperado 0)"
+    who="$(api GET "/condos/api/board/$BOARD_S/tasks/$T_S/events" "$TS" | jq -r '.[0] | "\(.type)/\(.actorName)"' 2>/dev/null)"
+    [[ "$who" == "EVIDENCE_REMOVED/Smoke SUPERVISOR" ]] && ok "bitácora: EVIDENCE_REMOVED por Smoke SUPERVISOR" || bad "bitácora = $who (esperado EVIDENCE_REMOVED/Smoke SUPERVISOR)"
+    expect 404 POST "/condos/api/board/$BOARD_S/tasks/$T_S/attachments/$ATT/remove" "${HS[@]}" -H 'Content-Type: application/json' --data '{}'
+  fi
+
+  echo "== S8-03: reporte de trabajo para el comité (JSON y PDF) con el alcance del supervisor"
+  M_FROM="$(TZ=America/Mexico_City date +%Y-%m-01)"; M_TO="$(TZ=America/Mexico_City date +%Y-%m-%d)"
+  expect 200 GET "/condos/api/board/boards/$BOARD_S/work-report?from=$M_FROM&to=$M_TO" "${HS[@]}"
+  expect 403 GET "/condos/api/board/boards/$BOARD_A/work-report?from=$M_FROM&to=$M_TO" "${HS[@]}"
+  expect 403 GET "/condos/api/board/boards/$BOARD_A/work-report/pdf?from=$M_FROM&to=$M_TO" "${HS[@]}"
+  expect 400 GET "/condos/api/board/boards/$BOARD_S/work-report?from=2026-12-10&to=2026-12-01" "${HS[@]}"
+  hdr="$(curl -sk --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -D - -o "$STACK/report.pdf" -H "Authorization: Bearer $TS" \
+    "https://$API_HOST:$HTTPS_PORT/condos/api/board/boards/$BOARD_S/work-report/pdf?from=$M_FROM&to=$M_TO" | tr -d '\r')"
+  if grep -qi '^content-type: application/pdf' <<<"$hdr" && [[ "$(head -c 5 "$STACK/report.pdf")" == "%PDF-" ]] \
+     && grep -qi '^content-disposition: attachment; filename=.*reporte-trabajo-smoke-a2-' <<<"$hdr" && grep -qi '^cache-control: no-store' <<<"$hdr"; then
+    ok "PDF del reporte: application/pdf, attachment reporte-trabajo-smoke-a2-…, no-store"
+  else bad "PDF del reporte con cabeceras inesperadas: $(grep -iE '^(content-type|content-disposition|cache-control):' <<<"$hdr" | tr '\n' ' ')"; fi
 fi
 
 echo "== S6-04 (ARQ-32): el límite de PATCH /auth/me/password sobrevive a un reinicio de auth-api"

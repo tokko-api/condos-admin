@@ -26,6 +26,10 @@ public class AnnouncementService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "El comunicado necesita un mensaje o un archivo adjunto.");
         }
+        if (StringUtils.hasText(attachmentFileId)) { // S8-02: solo archivos emitidos para ESTE condominio
+            com.condos.board.files.FileStorageService.requireBoardFile(attachmentFileId,
+                    com.condos.board.files.FilePurpose.ANNOUNCEMENT, orgId, boardId);
+        }
         Announcement a = Announcement.newAnnouncement(orgId, boardId, title, body,
                 attachmentFileId, attachmentFileName, attachmentContentType, publishedBy);
         return repo.save(a);
@@ -48,6 +52,10 @@ public class AnnouncementService {
         if (!StringUtils.hasText(body) && !StringUtils.hasText(attachmentFileId)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "El comunicado necesita un mensaje o un archivo adjunto.");
+        }
+        if (StringUtils.hasText(attachmentFileId) && !attachmentFileId.equals(a.getAttachmentFileId())) { // S8-02
+            com.condos.board.files.FileStorageService.requireBoardFile(attachmentFileId,
+                    com.condos.board.files.FilePurpose.ANNOUNCEMENT, a.getOrgId(), a.getBoardId());
         }
         a.setTitle(title);
         a.setBody(body);

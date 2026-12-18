@@ -54,12 +54,15 @@ class FileStorageMinioIT {
         return new org.bson.types.ObjectId().toHexString();
     }
     static final String U1 = "111111111111111111111111";
+    static final String BA = "cccccccccccccccccccccccc"; // S8-02: board de A
+    static final String BB = "dddddddddddddddddddddddd"; // S8-02: board de B
     static final String BUCKET = "condos-attachments";
 
     static MinIOContainer minio;
     static MinioClient client;
 
     FileStorageService service;
+    BoardRepository boards;
 
     @BeforeAll
     static void start() throws Exception {
@@ -81,13 +84,20 @@ class FileStorageMinioIT {
     @BeforeEach
     void setUp() {
         var units = mock(UnitRepository.class);
-        var boards = mock(BoardRepository.class);
+        boards = mock(BoardRepository.class);
         Unit u = Unit.newUnit(A, "b", "Casa 1", "Owner", "res1", BigDecimal.ONE);
         u.setId(U1);
         when(units.findById(U1)).thenReturn(Optional.of(u));
         var jwt = new JwtAuth(boards, mock(TaskRepository.class), units, mock(AmenityRepository.class),
                 mock(ReservationRepository.class), mock(AnnouncementRepository.class));
-        service = new FileStorageService(client, jwt, units, boards, BUCKET);
+        for (String[] b : new String[][]{{BA, A}, {BB, B}}) {
+            var board = new com.condos.board.model.Board();
+            board.id = b[0];
+            board.orgId = b[1];
+            when(boards.findById(b[0])).thenReturn(Optional.of(board));
+        }
+        service = new FileStorageService(client, jwt, units, boards,
+                mock(com.condos.board.files.FileOwnerResolver.class), BUCKET);
     }
 
     static Authentication user(String id, String org, String role) {
@@ -123,8 +133,13 @@ class FileStorageMinioIT {
     @Test
     void oversizeIs413AndNothingWritten() {
         String org = freshOrg();
+        String board = freshOrg();
+        var b = new com.condos.board.model.Board();
+        b.id = board;
+        b.orgId = org;
+        when(boards.findById(board)).thenReturn(Optional.of(b));
         var adm = user("adm", org, "ADMINISTRADOR");
-        assertThatThrownBy(() -> service.upload(adm, org, "expense-receipt", null, null,
+        assertThatThrownBy(() -> service.upload(adm, org, "expense-receipt", null, board,
                 new MockMultipartFile("file", "big.pdf", "application/pdf", pdf((int) FileStorageService.MAX_BYTES + 1))))
                 .satisfies(e -> assertThat(((ResponseStatusException) e).getStatusCode().value()).isEqualTo(413));
         // no hay objetos expense-receipt en el bucket
@@ -135,7 +150,7 @@ class FileStorageMinioIT {
 
     @Test
     void otherOrgAndMissingAreSame403() throws Exception {
-        var r = service.upload(user("adm", A, "ADMINISTRADOR"), A, "expense-receipt", null, null,
+        var r = service.upload(user("adm", A, "ADMINISTRADOR"), A, "expense-receipt", null, BA,
                 new MockMultipartFile("file", "a.pdf", "application/pdf", pdf(100)));
         client.statObject(StatObjectArgs.builder().bucket(BUCKET).object(r.key()).build());
         var admB = user("admB", B, "ADMINISTRADOR");
@@ -152,7 +167,8 @@ class FileStorageMinioIT {
             "payment-receipt", "expense-receipt", "announcement", "charge-act", "task-attachment"})
     void everyPurposeIsIsolatedByOrg(String purpose) throws Exception {
         var adm = user("adm", A, "ADMINISTRADOR");
-        var r = service.upload(adm, A, purpose, "payment-receipt".equals(purpose) ? U1 : null, null,
+        var r = service.upload(adm, A, purpose, "payment-receipt".equals(purpose) ? U1 : null,
+                "payment-receipt".equals(purpose) ? null : BA,
                 new MockMultipartFile("file", "a.pdf", "application/pdf", pdf(64)));
         var ok = new MockHttpServletResponse();
         service.download(adm, r.key(), ok);

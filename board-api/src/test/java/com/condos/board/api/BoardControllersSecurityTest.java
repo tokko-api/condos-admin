@@ -53,7 +53,8 @@ class BoardControllersSecurityTest {
     @Configuration
     @EnableMethodSecurity
     @Import({ReservationController.class, TaskController.class, BoardController.class, UnitController.class,
-            AmenityController.class, AnnouncementController.class, TaskCommentController.class, FilesController.class})
+            AmenityController.class, AnnouncementController.class, TaskCommentController.class, FilesController.class,
+            WorkReportController.class})
     static class Cfg {
         @Bean BoardRepository boardRepository() { return mock(BoardRepository.class); }
         @Bean TaskRepository taskRepository() { return mock(TaskRepository.class); }
@@ -70,6 +71,9 @@ class BoardControllersSecurityTest {
         @Bean com.condos.board.service.AttachService attachService() { return mock(com.condos.board.service.AttachService.class); }
         @Bean io.minio.MinioClient minioClient() { return mock(io.minio.MinioClient.class); }
         @Bean com.condos.board.files.FileStorageService fileStorageService() { return mock(com.condos.board.files.FileStorageService.class); }
+        @Bean com.condos.board.evidence.EvidenceService evidenceService() { return mock(com.condos.board.evidence.EvidenceService.class); }
+        @Bean com.condos.board.report.WorkReportService workReportService() { return mock(com.condos.board.report.WorkReportService.class); }
+        @Bean com.condos.board.report.ReportImages reportImages() { return mock(com.condos.board.report.ReportImages.class); }
 
         @Bean
         JwtAuth jwtAuth(BoardRepository b, TaskRepository t, UnitRepository u, AmenityRepository a,
@@ -88,6 +92,7 @@ class BoardControllersSecurityTest {
     @Autowired AnnouncementController announcements;
     @Autowired TaskCommentController taskComments;
     @Autowired FilesController files;
+    @Autowired WorkReportController workReport;
     @Autowired BoardRepository boardRepo;
     @Autowired UnitRepository unitRepo;
     @Autowired ReservationRepository reservationRepo;
@@ -294,9 +299,39 @@ class BoardControllersSecurityTest {
         // BE-3 (SEC-11): t2 es de A2; usar en la URL el board A1 (al que sí tiene acceso) → 403.
         var adm = login(auth("adm", "A", "ADMINISTRADOR"));
         assertDenied(() -> taskComments.listComments("A1", "t2", 0, 20));
-        assertDenied(() -> taskComments.listAttachments("A1", "t2", 0, 20));
+        assertDenied(() -> taskComments.listAttachments("A1", "t2", 0, 20, adm));
         assertDenied(() -> taskComments.complete("A1", "t2", null, adm));
         assertAllowed(() -> taskComments.listComments("A2", "t2", 0, 20));
+        // S8-01: retirar, mover y la bitácora también exigen que la tarea sea del board de la ruta
+        assertDenied(() -> taskComments.removeAttachment("A1", "t2", "x", null, adm));
+        assertDenied(() -> taskComments.changePhase("A1", "t2", "x", null, adm));
+        assertDenied(() -> taskComments.events("A1", "t2"));
+        assertAllowed(() -> taskComments.events("A2", "t2"));
+    }
+
+    @Test
+    void workReportOnlyForAdminSuperadminAndSupervisorOfTheBoard() {
+        // S8-03: el supervisor de A1 sí; el de A1 en A2 no; operativo y condómino no; otra org no.
+        assertAllowed(() -> workReport.get("A1", "2026-12-01", "2026-12-31", login(auth("sup", "A", "SUPERVISOR"))));
+        assertDenied(() -> workReport.get("A2", "2026-12-01", "2026-12-31", login(auth("sup", "A", "SUPERVISOR"))));
+        assertDenied(() -> workReport.pdf("A2", "2026-12-01", "2026-12-31", login(auth("sup", "A", "SUPERVISOR"))));
+        assertDenied(() -> workReport.get("A1", "2026-12-01", "2026-12-31", login(auth("op", "A", "OPERATIVO"))));
+        assertDenied(() -> workReport.get("A1", "2026-12-01", "2026-12-31", login(auth("res", "A", "CONDOMINO"))));
+        assertDenied(() -> workReport.get("A1", "2026-12-01", "2026-12-31", login(auth("adm", "B", "ADMINISTRADOR"))));
+        assertAllowed(() -> workReport.get("A2", "2026-12-01", "2026-12-31", login(auth("adm", "A", "ADMINISTRADOR"))));
+    }
+
+    @Test
+    void evidenceEndpointsFollowSupervisorScopeAndExcludeResidents() {
+        // S8-01: el supervisor de A1 no alcanza t2 (A2); un condómino que no reportó ni está asignado tampoco.
+        var sup = login(auth("sup", "A", "SUPERVISOR"));
+        assertDenied(() -> taskComments.removeAttachment("A2", "t2", "x", null, sup));
+        assertDenied(() -> taskComments.events("A2", "t2"));
+        var res = login(auth("res-x", "A", "CONDOMINO"));
+        assertDenied(() -> taskComments.removeAttachment("A1", "t1", "x", null, res));
+        assertDenied(() -> taskComments.changePhase("A1", "t1", "x", null, res));
+        var adm = login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> taskComments.removeAttachment("A2", "t2", "x", null, adm));
     }
 
     @Test

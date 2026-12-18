@@ -98,6 +98,12 @@
             <artifactId>openpdf</artifactId>
             <version>1.3.39</version>
         </dependency>
+        <!-- S8-03 (BE-8.6): lector WEBP para las fotos del reporte en PDF (BSD 3-Clause, versión fija) -->
+        <dependency>
+            <groupId>com.twelvemonkeys.imageio</groupId>
+            <artifactId>imageio-webp</artifactId>
+            <version>3.12.0</version>
+        </dependency>
         <!-- S1-07: Bean Validation (activa @Valid / @NotNull, etc.) -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
  * S2-04 (SEC-04): billing solo acepta comprobantes cuya key la emitió board-api para ESA org (y, en pagos,
  * para ESA unidad). Cierra el ciclo de "unitId en la key": una key de otra unidad u org → 400.
  * Formato: {@code orgs/{orgId}/payment-receipt/{unitId}/{uuidv4}.{ext}} y
- * {@code orgs/{orgId}/expense-receipt/{uuidv4}.{ext}}. Vacío/null = sin comprobante (opcional).
+ * {@code orgs/{orgId}/boards/{boardId}/expense-receipt/{uuidv4}.{ext}} (S8-02). Vacío/null = sin comprobante (opcional).
  */
 public final class ReceiptKeys {
 
@@ -26,10 +26,24 @@ public final class ReceiptKeys {
         }
     }
 
-    public static void requireExpenseReceipt(String orgId, String key) {
+    /**
+     * S8-02 (ARQ-50): el comprobante de un egreso NUEVO debe haberse emitido para ESE condominio
+     * ({@code orgs/{orgId}/boards/{boardId}/expense-receipt/...}); una key legada o de otro board → 400.
+     */
+    public static void requireExpenseReceipt(String orgId, String boardId, String key) {
+        requireBoardFile(orgId, boardId, "expense-receipt", key, "Comprobante inválido para este condominio");
+    }
+
+    /** S8-02: el acta de una cuota extraordinaria, igual que el comprobante de egreso. */
+    public static void requireChargeAct(String orgId, String boardId, String key) {
+        requireBoardFile(orgId, boardId, "charge-act", key, "Acta inválida para este condominio");
+    }
+
+    private static void requireBoardFile(String orgId, String boardId, String purpose, String key, String msg) {
         if (key == null || key.isBlank()) return;
-        if (!isOid(orgId) || !Pattern.matches("^orgs/" + orgId + "/expense-receipt/" + TAIL, key)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Comprobante inválido para esta organización");
+        if (!isOid(orgId) || !isOid(boardId)
+                || !Pattern.matches("^orgs/" + orgId + "/boards/" + boardId + "/" + purpose + "/" + TAIL, key)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, msg);
         }
     }
 

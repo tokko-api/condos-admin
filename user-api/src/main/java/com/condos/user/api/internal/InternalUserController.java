@@ -43,6 +43,30 @@ public class InternalUserController {
         return profile.getOrgAssignments().stream().map(OrgAssignmentDto::new).toList();
     }
 
+    /** S8 (BE-8.7): nombre para mostrar de un usuario (nunca correo ni otros datos). */
+    public record UserNameDto(String id, String fullName) {}
+
+    /**
+     * S8 (BE-8.7): nombres para mostrar de hasta 200 ids, SOLO de perfiles con asignación en {@code orgId}
+     * (board-api resuelve responsable, autor de eventos y "Generado por" del reporte). Ids desconocidos o de otra
+     * org se omiten; sin nombre → se omite (board-api usa su respaldo). Solo el par board-api (SecurityConfig).
+     */
+    @GetMapping("/names")
+    public List<UserNameDto> names(@RequestParam String orgId, @RequestParam List<String> ids) {
+        if (!org.bson.types.ObjectId.isValid(orgId) || ids == null || ids.size() > 200) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "invalid request");
+        }
+        var org = new org.bson.types.ObjectId(orgId);
+        var unique = ids.stream().filter(i -> i != null && !i.isBlank() && i.length() <= 64).distinct().toList();
+        return repo.findAllById(unique).stream()
+                .filter(p -> p.getOrgAssignments() != null
+                        && p.getOrgAssignments().stream().anyMatch(a -> org.equals(a.getOrgId())))
+                .filter(p -> p.fullName != null && !p.fullName.isBlank())
+                .map(p -> new UserNameDto(p.id, p.fullName.trim()))
+                .toList();
+    }
+
     /** Cuerpo de {@link #changeEmail}. */
     public record ChangeEmailReq(String email) {}
 

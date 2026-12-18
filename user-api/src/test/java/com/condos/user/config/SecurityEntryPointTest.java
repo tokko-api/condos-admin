@@ -32,11 +32,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "app.security.jwt.secret=" + SecurityEntryPointTest.SECRET,
         "app.security.jwt.issuer=condos-test",
         "app.security.jwt.expires-minutes=5",
-        "internal.auth-user.secret=" + SecurityEntryPointTest.INTERNAL})
+        "internal.auth-user.secret=" + SecurityEntryPointTest.INTERNAL,
+        "internal.user-board.secret=" + SecurityEntryPointTest.BOARD_INTERNAL})
 class SecurityEntryPointTest {
 
     static final String SECRET = "test-secret-test-secret-test-secret-123456";
     static final String INTERNAL = "internal-test-secret-0123456789";
+    static final String BOARD_INTERNAL = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"; // S8 (BE-8.7): par board-api -> user-api
 
     @Configuration
     @EnableWebMvc
@@ -62,6 +64,9 @@ class SecurityEntryPointTest {
 
         @GetMapping("/internal/users/probe")
         String internal() { return "internal"; }
+
+        @GetMapping("/internal/users/names")
+        String names() { return "names"; }
 
         @GetMapping("/condos/api/user/internal/users/probe")
         String legacyInternal() { return "legacy"; }
@@ -144,5 +149,14 @@ class SecurityEntryPointTest {
     void internalUnderPublicPrefixIsDeniedEvenWithJwt() throws Exception {
         mvc.perform(get("/condos/api/user/internal/users/probe").header("Authorization", "Bearer " + token(5L)))
                 .andExpect(status().isForbidden());
+    }
+
+    /** S8 (BE-8.7): el secreto de board-api solo abre GET /internal/users/names; el de auth-api no lo abre. */
+    @Test
+    void boardPeerOnlyReachesNames() throws Exception {
+        mvc.perform(get("/internal/users/names").header("X-Internal-Secret", BOARD_INTERNAL)).andExpect(status().isOk());
+        mvc.perform(get("/internal/users/probe").header("X-Internal-Secret", BOARD_INTERNAL)).andExpect(status().isForbidden());
+        mvc.perform(get("/internal/users/names").header("X-Internal-Secret", INTERNAL)).andExpect(status().isForbidden());
+        mvc.perform(get("/internal/users/names")).andExpect(status().isUnauthorized());
     }
 }

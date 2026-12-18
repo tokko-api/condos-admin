@@ -39,15 +39,22 @@ public class SecurityConfig {
 
     private final JwtService jwtService;
 
+    static final String AUTH_PEER = "INTERNAL_AUTH_USER_SECRET";
+    static final String BOARD_PEER = "INTERNAL_USER_BOARD_SECRET"; // S8 (BE-8.7)
+
     public SecurityConfig(JwtService jwtService) {
         this.jwtService = jwtService;
     }
 
     @Bean
     public SecurityFilterChain filterChain(HttpSecurity http, JwtService jwt,
-                                           @Value("${internal.auth-user.secret:}") String internalSecret) throws Exception {
+                                           @Value("${internal.auth-user.secret:}") String internalSecret,
+                                           @Value("${internal.user-board.secret:}") String boardSecret) throws Exception {
         // S2-02 / A5: falla al arrancar si INTERNAL_AUTH_USER_SECRET falta o tiene < 24 bytes.
-        var internalFilter = InternalSecretFilter.of("INTERNAL_AUTH_USER_SECRET", internalSecret);
+        // S8 (BE-8.7): segundo par board-api -> user-api, SOLO para GET /internal/users/names.
+        var internalFilter = InternalSecretFilter.ofPeers(java.util.Map.of(
+                AUTH_PEER, internalSecret,
+                BOARD_PEER, boardSecret));
         http.csrf(csrf -> csrf.disable());
         http.cors(Customizer.withDefaults());
         // S1-16 / S1-SEC-15: token ausente/expirado → 401 (como board y billing), no 403.
@@ -57,7 +64,8 @@ public class SecurityConfig {
                 .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                 .requestMatchers("/actuator/health").permitAll()   // healthcheck de Docker (igual que las otras APIs)
                 // S2-02 / A5 / SEC-07: internos solo con X-Internal-Secret válido (InternalSecretFilter)
-                .requestMatchers("/internal/**").hasAuthority(InternalSecretFilter.AUTHORITY)
+                .requestMatchers(HttpMethod.GET, "/internal/users/names").hasAuthority(InternalSecretFilter.peerAuthority(BOARD_PEER))
+                .requestMatchers("/internal/**").hasAuthority(InternalSecretFilter.peerAuthority(AUTH_PEER))
                 .requestMatchers("/condos/api/*/internal/**").denyAll()
                 .anyRequest().authenticated()                  // el resto con JWT
         );

@@ -43,6 +43,18 @@ import java.util.regex.Pattern;
  * task-attachment   | cualquier miembro de la org             | cualquier miembro de la org
  * key legada        | —                                       | solo SUPERADMIN
  * </pre>
+ * S8-02 (ARQ-50): los archivos de un condominio ({@code expense-receipt, announcement, task-attachment,
+ * charge-act}) se suben con {@code boardId} obligatorio y la key lleva {@code boards/{boardId}/}. La lectura se
+ * autoriza contra ESE board con el alcance de S7-01 (SUPERVISOR solo en sus condominios):
+ * <pre>
+ * purpose           | subir (board del request)                  | leer (board de la key o del documento dueño)
+ * expense-receipt   | staff del board                            | staff del board
+ * announcement      | staff del board (igual que crear el aviso) | staff del board o residente del board
+ * charge-act        | ADMIN/SUP del board                        | staff del board o residente del board
+ * task-attachment   | staff del board o residente del board      | staff del board, o reportero/asignado de la tarea
+ * </pre>
+ * Keys sin board (anteriores a S8-02): el board se resuelve por el documento dueño ({@link FileOwnerResolver});
+ * si no hay dueño único, solo ADMINISTRADOR de la org (y SUPERADMIN).
  * SUPERADMIN (plataforma) puede leer y subir en cualquier org, igual que en el resto de board-api.
  */
 @Slf4j
@@ -69,15 +81,22 @@ public class FileStorageService {
     private final JwtAuth jwtAuth;
     private final UnitRepository units;
     private final BoardRepository boards;
+    private final FileOwnerResolver owners;
     private final String bucket;
 
     public FileStorageService(MinioClient storage, JwtAuth jwtAuth, UnitRepository units, BoardRepository boards,
-                              @Value("${minio.bucket}") String bucket) {
+                              FileOwnerResolver owners, @Value("${minio.bucket}") String bucket) {
         this.storage = storage;
         this.jwtAuth = jwtAuth;
         this.units = units;
         this.boards = boards;
+        this.owners = owners;
         this.bucket = bucket;
+    }
+
+    /** S8-02: propósitos que pertenecen a un condominio (key con board, boardId obligatorio al subir). */
+    static boolean boardScoped(FilePurpose p) {
+        return p != FilePurpose.PAYMENT_RECEIPT;
     }
 
     // ===================== Subida =====================
@@ -88,6 +107,7 @@ public class FileStorageService {
         FilePurpose purpose = FilePurpose.fromWire(purposeWire).orElseThrow(() -> bad("purpose inválido"));
         if (purpose == FilePurpose.PAYMENT_RECEIPT && !FileKey.isObjectId(unitId)) throw bad("unitId inválido");
         if (boardId != null && !boardId.isBlank() && !FileKey.isObjectId(boardId)) throw bad("boardId inválido");
+        if (boardScoped(purpose) && (boardId == null || boardId.isBlank())) throw bad("boardId requerido"); // S8-02
 
         // 1) autorización (el orgId del request es solo un selector; se valida contra el JWT)
         if (!canUpload(auth, orgId, purpose, unitId, boardId)) throw new FileAccessDeniedException();
@@ -107,7 +127,7 @@ public class FileStorageService {
                 .orElseThrow(() -> bad("Tipo de archivo no permitido (PDF, PNG, JPEG, WEBP o DOCX)"));
 
         // 3) key generada por el servidor + metadatos
-        FileKey key = FileKey.generate(orgId, purpose, unitId, type.ext());
+        FileKey key = FileKey.generate(orgId, purpose, unitId, boardScoped(purpose) ? boardId : null, type.ext());
         String fileName = sanitizeFileName(file.getOriginalFilename(), type.ext());
         Map<String, String> meta = new HashMap<>();
         meta.put(META_ORIGINAL_NAME, URLEncoder.encode(fileName, StandardCharsets.UTF_8));
@@ -129,8 +149,9 @@ public class FileStorageService {
     }
 
     boolean canUpload(Authentication auth, String orgId, FilePurpose purpose, String unitId, String boardId) {
+        com.condos.board.model.Board board = null;
         if (boardId != null && !boardId.isBlank()) {
-            var board = boards.findById(boardId).orElse(null);
+            board = boards.findById(boardId).orElse(null);
             if (board == null || !orgId.equals(board.orgId)) return false;
         }
         if (jwtAuth.isSuperadmin(auth)) {
@@ -138,12 +159,16 @@ public class FileStorageService {
         }
         // S2-10: el orgId del request solo es un selector; sin asignación en esa org no se sube nada.
         if (!isMemberOfOrg(auth, orgId)) return false;
-        return switch (purpose) {
-            case PAYMENT_RECEIPT -> unitBelongsToOrg(unitId, orgId)
+        if (purpose == FilePurpose.PAYMENT_RECEIPT) {
+            return unitBelongsToOrg(unitId, orgId)
                     && (jwtAuth.hasAccessToUnit(auth, unitId, STAFF) || jwtAuth.isResidentOfUnit(auth, unitId)); // S7-01: alcance SUPERVISOR
-            case EXPENSE_RECEIPT -> jwtAuth.hasRoleInOrg(auth, orgId, STAFF);
-            case ANNOUNCEMENT, CHARGE_ACT -> jwtAuth.hasRoleInOrg(auth, orgId, MANAGERS);
-            case TASK_ATTACHMENT -> jwtAuth.hasRoleInOrg(auth, orgId, MEMBERS);
+        }
+        if (board == null) return false; // S8-02: los demás propósitos siempre son de un condominio
+        return switch (purpose) {
+            case EXPENSE_RECEIPT, ANNOUNCEMENT -> jwtAuth.hasRoleOnBoard(auth, board, STAFF);
+            case CHARGE_ACT -> jwtAuth.hasRoleOnBoard(auth, board, MANAGERS);
+            case TASK_ATTACHMENT -> jwtAuth.hasRoleOnBoard(auth, board, STAFF) || jwtAuth.isResidentOfBoard(auth, board.id);
+            case PAYMENT_RECEIPT -> false;
         };
     }
 
@@ -168,11 +193,34 @@ public class FileStorageService {
         // S2-10: autorización por PREFIJO de key para TODOS los propósitos: sin una asignación en la org
         // de la key (orgs/{orgId}/...) no se lee nada, antes de evaluar la regla del propósito.
         if (!isMemberOfOrg(auth, org)) return false;
-        return switch (key.purpose()) {
-            case PAYMENT_RECEIPT -> unitBelongsToOrg(key.unitId(), org)
+        if (key.purpose() == FilePurpose.PAYMENT_RECEIPT) {
+            return unitBelongsToOrg(key.unitId(), org)
                     && (jwtAuth.hasAccessToUnit(auth, key.unitId(), STAFF) || jwtAuth.isResidentOfUnit(auth, key.unitId())); // S7-01
-            case EXPENSE_RECEIPT -> jwtAuth.hasRoleInOrg(auth, org, STAFF);
-            case ANNOUNCEMENT, CHARGE_ACT, TASK_ATTACHMENT -> jwtAuth.hasRoleInOrg(auth, org, MEMBERS);
+        }
+        // S8-02: board de la key o, si es legada, del documento dueño.
+        String rawKey = key.value();
+        String boardId = key.boardId();
+        String taskId = null;
+        if (key.purpose() == FilePurpose.TASK_ATTACHMENT) {
+            var owner = owners.taskAttachment(rawKey).orElse(null);
+            if (owner != null && (boardId == null || boardId.equals(owner.boardId()))) {
+                boardId = owner.boardId();
+                taskId = owner.taskId();
+            }
+        } else if (boardId == null) {
+            boardId = owners.resolve(key.purpose(), rawKey).map(FileOwnerResolver.Owner::boardId).orElse(null);
+        }
+        var board = boardId == null ? null : boards.findById(boardId).orElse(null);
+        if (board == null || !org.equals(board.orgId)) {
+            // Sin condominio resoluble: solo quien administra toda la org.
+            return jwtAuth.hasRoleInOrg(auth, org, java.util.List.of("ADMINISTRADOR"));
+        }
+        if (jwtAuth.hasRoleOnBoard(auth, board, STAFF)) return true; // S7-01: SUPERVISOR solo en sus condominios
+        return switch (key.purpose()) {
+            case ANNOUNCEMENT, CHARGE_ACT -> jwtAuth.isResidentOfBoard(auth, board.id);
+            case TASK_ATTACHMENT -> taskId != null
+                    && (jwtAuth.isReporterOfTask(auth, taskId) || jwtAuth.isAssignedToTask(auth, taskId));
+            default -> false;
         };
     }
 
@@ -227,11 +275,8 @@ public class FileStorageService {
      * S2-04: {@code complete} de adjuntos de tarea solo acepta keys emitidas por este servidor para
      * {@code task-attachment} en la org del board. Devuelve los metadatos REALES del objeto.
      */
-    public StoredObject requireTaskAttachment(String rawKey, String boardOrgId) {
-        FileKey key = FileKey.parse(rawKey).orElseThrow(() -> bad("Key inválida"));
-        if (key.purpose() != FilePurpose.TASK_ATTACHMENT || !key.orgId().equals(boardOrgId)) {
-            throw bad("La key no corresponde a un adjunto de esta organización");
-        }
+    public StoredObject requireTaskAttachment(String rawKey, String boardOrgId, String boardId) {
+        requireBoardFile(rawKey, FilePurpose.TASK_ATTACHMENT, boardOrgId, boardId);
         try {
             var stat = storage.statObject(StatObjectArgs.builder().bucket(bucket).object(rawKey).build());
             Map<String, String> meta = lower(stat.userMetadata());
@@ -248,6 +293,19 @@ public class FileStorageService {
     }
 
     public record StoredObject(String key, String contentType, long size) {}
+
+    /**
+     * S8-02: un recurso NUEVO de un condominio solo acepta keys emitidas para ese propósito, esa org y ESE board
+     * ({@code orgs/{org}/boards/{board}/{purpose}/...}). Así una key legada o de otro condominio no se puede
+     * "adoptar" para heredar su lectura. null/vacío = sin archivo (lo decide el llamador).
+     */
+    public static void requireBoardFile(String rawKey, FilePurpose purpose, String orgId, String boardId) {
+        FileKey key = FileKey.parse(rawKey).orElseThrow(() -> bad("Key inválida"));
+        if (key.purpose() != purpose || !key.orgId().equals(orgId) || boardId == null
+                || !boardId.equals(key.boardId())) {
+            throw bad("El archivo no corresponde a este condominio");
+        }
+    }
 
     // ===================== utilidades =====================
 

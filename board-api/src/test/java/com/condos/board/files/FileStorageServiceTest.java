@@ -35,12 +35,15 @@ class FileStorageServiceTest {
     static final String U1 = "111111111111111111111111";   // unidad de A, residente "res1"
     static final String U2 = "222222222222222222222222";   // unidad de A, residente "res2"
     static final String UB = "333333333333333333333333";   // unidad de B
-    static final String BOARD_A = "cccccccccccccccccccccccc";
+    static final String BOARD_A = "cccccccccccccccccccccccc";   // de A, supervisor "sup1"
+    static final String BOARD_A2 = "dddddddddddddddddddddddd";  // S8-02: otro condominio de A, supervisor "sup2"
+    static final String BOARD_B = "eeeeeeeeeeeeeeeeeeeeeeee";   // de B
 
     MinioClient storage;
     UnitRepository units;
     BoardRepository boards;
     FileStorageService service;
+    FileOwnerResolver owners;
     Map<String, Map<String, String>> objects;   // key -> metadata (simula el bucket)
 
     @BeforeEach
@@ -50,15 +53,17 @@ class FileStorageServiceTest {
         boards = mock(BoardRepository.class);
         var jwt = new JwtAuth(boards, mock(TaskRepository.class), units, mock(AmenityRepository.class),
                 mock(ReservationRepository.class), mock(AnnouncementRepository.class));
-        service = new FileStorageService(storage, jwt, units, boards, "bucket");
+        owners = mock(FileOwnerResolver.class);
+        service = new FileStorageService(storage, jwt, units, boards, owners, "bucket");
         objects = new HashMap<>();
 
         when(units.findById(U1)).thenReturn(Optional.of(unit(U1, A, "res1")));
         when(units.findById(U2)).thenReturn(Optional.of(unit(U2, A, "res2")));
         when(units.findById(UB)).thenReturn(Optional.of(unit(UB, B, "resB")));
-        Board ba = new Board();
-        ba.orgId = A;
-        when(boards.findById(BOARD_A)).thenReturn(Optional.of(ba));
+        when(boards.findById(BOARD_A)).thenReturn(Optional.of(board(BOARD_A, A, "sup1")));
+        when(boards.findById(BOARD_A2)).thenReturn(Optional.of(board(BOARD_A2, A, "sup2")));
+        when(boards.findById(BOARD_B)).thenReturn(Optional.of(board(BOARD_B, B, "supB")));
+        when(units.findByResidentUserId("res1")).thenReturn(List.of(unit(U1, A, "res1")));
 
         when(storage.putObject(any())).thenAnswer(i -> {
             PutObjectArgs a = i.getArgument(0);
@@ -84,6 +89,14 @@ class FileStorageServiceTest {
         return new ErrorResponseException(new ErrorResponse("NoSuchKey", "nf", "bucket", "o", "r", "id", "h"), null, "");
     }
 
+    static Board board(String id, String org, String supervisor) {
+        Board b = new Board();
+        b.id = id;
+        b.orgId = org;
+        b.supervisorUserId = supervisor;
+        return b;
+    }
+
     static Unit unit(String id, String org, String resident) {
         Unit u = Unit.newUnit(org, BOARD_A, "A-" + id.charAt(0), "Owner", resident, BigDecimal.ONE);
         u.setId(id);
@@ -107,7 +120,12 @@ class FileStorageServiceTest {
     }
 
     private String uploadAs(Authentication who, String org, String purpose, String unit) {
-        return service.upload(who, org, purpose, unit, null, file(TestFiles.pdf(), "recibo.pdf", "application/pdf")).key();
+        String board = "payment-receipt".equals(purpose) ? null : (B.equals(org) ? BOARD_B : BOARD_A);
+        return uploadTo(who, org, purpose, unit, board);
+    }
+
+    private String uploadTo(Authentication who, String org, String purpose, String unit, String board) {
+        return service.upload(who, org, purpose, unit, board, file(TestFiles.pdf(), "recibo.pdf", "application/pdf")).key();
     }
 
     // ---------- subida ----------
@@ -173,10 +191,10 @@ class FileStorageServiceTest {
     void fakeTypesAndEmptyAre400AndNothingWritten() {
         var adm = user("adm", A, "ADMINISTRADOR");
         for (byte[] bad : List.of(TestFiles.html(), TestFiles.svg(), TestFiles.ole(), TestFiles.zip("a.txt"))) {
-            assertThatThrownBy(() -> service.upload(adm, A, "expense-receipt", null, null, file(bad, "x.png", "image/png")))
+            assertThatThrownBy(() -> service.upload(adm, A, "expense-receipt", null, BOARD_A, file(bad, "x.png", "image/png")))
                     .satisfies(e -> assertThat(status(e)).isEqualTo(400));
         }
-        assertThatThrownBy(() -> service.upload(adm, A, "expense-receipt", null, null, file(new byte[0], "x.pdf", "application/pdf")))
+        assertThatThrownBy(() -> service.upload(adm, A, "expense-receipt", null, BOARD_A, file(new byte[0], "x.pdf", "application/pdf")))
                 .satisfies(e -> assertThat(status(e)).isEqualTo(400));
         assertThat(objects).isEmpty();
     }
@@ -185,10 +203,10 @@ class FileStorageServiceTest {
     void sizeLimitExactly10MiBOkOneMoreIs413() {
         var adm = user("adm", A, "ADMINISTRADOR");
         int max = (int) FileStorageService.MAX_BYTES;
-        assertThat(service.upload(adm, A, "expense-receipt", null, null,
+        assertThat(service.upload(adm, A, "expense-receipt", null, BOARD_A,
                 file(TestFiles.pdfOfSize(max), "a.pdf", "application/pdf")).size()).isEqualTo(max);
         objects.clear();
-        assertThatThrownBy(() -> service.upload(adm, A, "expense-receipt", null, null,
+        assertThatThrownBy(() -> service.upload(adm, A, "expense-receipt", null, BOARD_A,
                 file(TestFiles.pdfOfSize(max + 1), "b.pdf", "application/pdf")))
                 .satisfies(e -> assertThat(status(e)).isEqualTo(413));
         assertThat(objects).isEmpty();
@@ -266,7 +284,7 @@ class FileStorageServiceTest {
     @Test
     void downloadHeadersAreSafe() {
         var adm = user("adm", A, "ADMINISTRADOR");
-        String key = service.upload(adm, A, "expense-receipt", null, null,
+        String key = service.upload(adm, A, "expense-receipt", null, BOARD_A,
                 file(TestFiles.pdf(), "Recibo enero ñ.pdf", "text/html")).key();
         var res = get(adm, key);
         assertThat(res.getContentType()).isEqualTo("application/pdf");          // detectado, no text/html
@@ -287,17 +305,22 @@ class FileStorageServiceTest {
     // ---------- complete de adjuntos de tarea ----------
 
     @Test
-    void taskAttachmentCompleteRequiresServerIssuedKeyOfSameOrg() {
+    void taskAttachmentCompleteRequiresServerIssuedKeyOfSameOrgAndBoard() {
         String key = uploadAs(user("res1", A, "CONDOMINO"), A, "task-attachment", null);
-        var stored = service.requireTaskAttachment(key, A);
+        assertThat(key).startsWith("orgs/" + A + "/boards/" + BOARD_A + "/task-attachment/");
+        var stored = service.requireTaskAttachment(key, A, BOARD_A);
         assertThat(stored.contentType()).isEqualTo("application/pdf");
 
-        assertThatThrownBy(() -> service.requireTaskAttachment(key, B)).satisfies(e -> assertThat(status(e)).isEqualTo(400));
+        assertThatThrownBy(() -> service.requireTaskAttachment(key, B, BOARD_A)).satisfies(e -> assertThat(status(e)).isEqualTo(400));
+        assertThatThrownBy(() -> service.requireTaskAttachment(key, A, BOARD_A2)).satisfies(e -> assertThat(status(e)).isEqualTo(400)); // S8-02
         String receipt = uploadAs(user("adm", A, "ADMINISTRADOR"), A, "payment-receipt", U1);
-        assertThatThrownBy(() -> service.requireTaskAttachment(receipt, A)).satisfies(e -> assertThat(status(e)).isEqualTo(400));
-        assertThatThrownBy(() -> service.requireTaskAttachment("boards/x/tasks/y/z.png", A)).satisfies(e -> assertThat(status(e)).isEqualTo(400));
+        assertThatThrownBy(() -> service.requireTaskAttachment(receipt, A, BOARD_A)).satisfies(e -> assertThat(status(e)).isEqualTo(400));
+        assertThatThrownBy(() -> service.requireTaskAttachment("boards/x/tasks/y/z.png", A, BOARD_A)).satisfies(e -> assertThat(status(e)).isEqualTo(400));
         assertThatThrownBy(() -> service.requireTaskAttachment(
-                "orgs/" + A + "/task-attachment/0b7c1a52-3c1e-4b8a-9f5e-1a2b3c4d5e6f.png", A))
+                "orgs/" + A + "/task-attachment/0b7c1a52-3c1e-4b8a-9f5e-1a2b3c4d5e6f.png", A, BOARD_A))
+                .satisfies(e -> assertThat(status(e)).isEqualTo(400)); // legada: no se adopta en un recurso nuevo
+        assertThatThrownBy(() -> service.requireTaskAttachment(
+                "orgs/" + A + "/boards/" + BOARD_A + "/task-attachment/0b7c1a52-3c1e-4b8a-9f5e-1a2b3c4d5e6f.png", A, BOARD_A))
                 .satisfies(e -> assertThat(status(e)).isEqualTo(400)); // no emitida / no existe
     }
 
@@ -331,14 +354,85 @@ class FileStorageServiceTest {
                 .satisfies(e -> assertThat(status(e)).isEqualTo(403));
     }
 
+    // ---------- S8-02 (ARQ-50): archivos autorizados por condominio ----------
+
     @Test
-    void membersOfOwnOrgReadSharedPurposes() {
-        var admA = user("adm", A, "ADMINISTRADOR");
-        for (String purpose : List.of("announcement", "charge-act", "task-attachment")) {
-            String key = uploadAs(admA, A, purpose, null);
-            for (String role : List.of("SUPERVISOR", "OPERATIVO", "CONDOMINO")) {
-                assertThat(get(user("m", A, role), key).getStatus()).as("%s de A → %s", role, purpose).isEqualTo(200);
-            }
+    void boardScopedPurposesRequireBoardOnUpload() {
+        var adm = user("adm", A, "ADMINISTRADOR");
+        for (String purpose : List.of("expense-receipt", "announcement", "charge-act", "task-attachment")) {
+            assertThatThrownBy(() -> uploadTo(adm, A, purpose, null, null)).as(purpose)
+                    .satisfies(e -> assertThat(status(e)).isEqualTo(400));
+            assertThat(uploadTo(adm, A, purpose, null, BOARD_A)).startsWith("orgs/" + A + "/boards/" + BOARD_A + "/" + purpose + "/");
         }
+    }
+
+    @Test
+    void supervisorOfOtherBoardCannotUploadNorRead() {
+        var sup1 = user("sup1", A, "SUPERVISOR");
+        var sup2 = user("sup2", A, "SUPERVISOR");
+        for (String purpose : List.of("expense-receipt", "announcement", "charge-act", "task-attachment")) {
+            String key = uploadTo(sup1, A, purpose, null, BOARD_A);
+            assertThat(get(sup1, key).getStatus()).as("sup1 lee %s de su board", purpose).isEqualTo(200);
+            assertThatThrownBy(() -> get(sup2, key)).as("sup2 lee %s del board ajeno", purpose)
+                    .isInstanceOf(FileAccessDeniedException.class);
+            assertThatThrownBy(() -> uploadTo(sup2, A, purpose, null, BOARD_A)).as("sup2 sube %s al board ajeno", purpose)
+                    .satisfies(e -> assertThat(status(e)).isEqualTo(403));
+            // ADMINISTRADOR y OPERATIVO de la org conservan su alcance (S7-01)
+            assertThat(get(user("adm", A, "ADMINISTRADOR"), key).getStatus()).isEqualTo(200);
+            assertThat(get(user("op", A, "OPERATIVO"), key).getStatus()).isEqualTo(200);
+        }
+    }
+
+    @Test
+    void residentsReadOnlyBoardWideFilesOfTheirBoard() {
+        var adm = user("adm", A, "ADMINISTRADOR");
+        var res1 = user("res1", A, "CONDOMINO");   // vive en BOARD_A
+        var res2 = user("res2", A, "CONDOMINO");   // sin unidad en BOARD_A
+        for (String purpose : List.of("announcement", "charge-act")) {
+            String key = uploadTo(adm, A, purpose, null, BOARD_A);
+            assertThat(get(res1, key).getStatus()).as(purpose).isEqualTo(200);
+            assertThatThrownBy(() -> get(res2, key)).as(purpose).isInstanceOf(FileAccessDeniedException.class);
+            String other = uploadTo(adm, A, purpose, null, BOARD_A2);
+            assertThatThrownBy(() -> get(res1, other)).as("res1 → %s de otro board", purpose).isInstanceOf(FileAccessDeniedException.class);
+        }
+        String expense = uploadTo(adm, A, "expense-receipt", null, BOARD_A);
+        assertThatThrownBy(() -> get(res1, expense)).isInstanceOf(FileAccessDeniedException.class);
+    }
+
+    @Test
+    void taskEvidenceOnlyForStaffOfTheBoardOrReporterAndAssignee() {
+        String key = uploadTo(user("adm", A, "ADMINISTRADOR"), A, "task-attachment", null, BOARD_A);
+        // sin tarea dueña (no se completó): un condómino no la lee
+        assertThatThrownBy(() -> get(user("res1", A, "CONDOMINO"), key)).isInstanceOf(FileAccessDeniedException.class);
+    }
+
+    @Test
+    void legacyKeysResolveTheBoardFromTheOwnerDocument() {
+        String legacy = "orgs/" + A + "/announcement/0b7c1a52-3c1e-4b8a-9f5e-1a2b3c4d5e6f.pdf";
+        objects.put(legacy, new HashMap<>(Map.of("org", A, "detected-type", "application/pdf")));
+        // sin documento dueño: solo ADMINISTRADOR de la org
+        assertThat(get(user("adm", A, "ADMINISTRADOR"), legacy).getStatus()).isEqualTo(200);
+        assertThatThrownBy(() -> get(user("sup1", A, "SUPERVISOR"), legacy)).isInstanceOf(FileAccessDeniedException.class);
+        assertThatThrownBy(() -> get(user("op", A, "OPERATIVO"), legacy)).isInstanceOf(FileAccessDeniedException.class);
+        // con el comunicado dueño en BOARD_A: su supervisor sí, el de otro board no
+        when(owners.resolve(FilePurpose.ANNOUNCEMENT, legacy))
+                .thenReturn(Optional.of(new FileOwnerResolver.Owner(A, BOARD_A, null)));
+        assertThat(get(user("sup1", A, "SUPERVISOR"), legacy).getStatus()).isEqualTo(200);
+        assertThat(get(user("op", A, "OPERATIVO"), legacy).getStatus()).isEqualTo(200);
+        assertThatThrownBy(() -> get(user("sup2", A, "SUPERVISOR"), legacy)).isInstanceOf(FileAccessDeniedException.class);
+        // dueño en un board de OTRA org: no se usa (regla conservadora)
+        when(owners.resolve(FilePurpose.ANNOUNCEMENT, legacy))
+                .thenReturn(Optional.of(new FileOwnerResolver.Owner(B, BOARD_B, null)));
+        assertThatThrownBy(() -> get(user("sup1", A, "SUPERVISOR"), legacy)).isInstanceOf(FileAccessDeniedException.class);
+    }
+
+    @Test
+    void legacyTaskEvidenceFollowsTheTask() {
+        String legacy = "orgs/" + A + "/task-attachment/0b7c1a52-3c1e-4b8a-9f5e-1a2b3c4d5e6f.png";
+        objects.put(legacy, new HashMap<>(Map.of("org", A, "detected-type", "image/png")));
+        when(owners.taskAttachment(legacy)).thenReturn(Optional.of(new FileOwnerResolver.Owner(A, BOARD_A2, "t1")));
+        assertThat(get(user("sup2", A, "SUPERVISOR"), legacy).getStatus()).isEqualTo(200);
+        assertThatThrownBy(() -> get(user("sup1", A, "SUPERVISOR"), legacy)).isInstanceOf(FileAccessDeniedException.class);
+        assertThatThrownBy(() -> get(user("res1", A, "CONDOMINO"), legacy)).isInstanceOf(FileAccessDeniedException.class);
     }
 }
