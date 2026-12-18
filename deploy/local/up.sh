@@ -344,7 +344,7 @@ mongo_fingerprint() {  # sha256(sal + usuario + contraseña) sin pasar secretos 
 MONGO_MSG="El volumen de Mongo se creó con otra contraseña. Opciones: restaurar el .env anterior o \`up.sh --reset-data\` (borra los datos locales)"
 mongo_preflight() {
   info "Mongo: credenciales del .env contra el volumen (antes de crear las APIs)"
-  local vol="${PROJECT_NAME}_mongo_data" existed=0 salt want out i
+  local vol="${PROJECT_NAME}_mongo_data" existed=0 salt want out i cid
   "$ENGINE" volume inspect "$vol" >/dev/null 2>&1 && existed=1
   if (( existed )) && [[ -f "$FINGERPRINT" ]]; then
     salt="$(cut -d: -f1 "$FINGERPRINT")"; want="$(cut -d: -f2 "$FINGERPRINT")"
@@ -352,7 +352,9 @@ mongo_preflight() {
   fi
   dc up -d --no-deps mongo >/dev/null
   for i in $(seq 1 60); do
-    out="$(dc exec -T mongo sh -c 'mongosh --quiet --norc -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "db.adminCommand({ping:1}).ok"' 2>&1 || true)"
+    # `compose exec` se cuelga con Podman + docker-compose (S3-21): se usa el exec del motor directo, sin stdin.
+    cid="$("$ENGINE" ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" --filter "label=com.docker.compose.service=mongo" | head -n1)"
+    out="$( [[ -n "$cid" ]] && "$ENGINE" exec "$cid" sh -c 'mongosh --quiet --norc -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "db.adminCommand({ping:1}).ok"' </dev/null 2>&1 || true)"
     if [[ "$out" == *"Authentication failed"* ]] && (( existed )); then
       dc stop mongo >/dev/null 2>&1 || true
       die "$MONGO_MSG"
