@@ -26,5 +26,10 @@ public record BillingSummaryRes(
 ) {
     public record PendingReconciliation(long count, BigDecimal amount) {}
 
-    public record BoardSummary(String boardId, int units, double collectionRate, int delinquentUnits) {}
+    /**
+     * {@code pendingPayments}: pagos por conciliar del condominio (S5-02: el panel lleva a la cobranza del
+     * condominio que tiene pagos por revisar).
+     */
+    public record BoardSummary(String boardId, int units, double collectionRate, int delinquentUnits,
+                               long pendingPayments) {}
 }

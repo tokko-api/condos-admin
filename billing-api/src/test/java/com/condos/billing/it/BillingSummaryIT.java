@@ -103,8 +103,8 @@ class BillingSummaryIT extends AbstractMongoIT {
         assertThat(s.pendingReconciliation().amount()).isEqualByComparingTo("600.00");
 
         assertThat(s.byBoard()).containsExactly(
-                new BillingSummaryRes.BoardSummary("A1", 2, 70.0, 1),       // 1400 / 2000; U2 morosa
-                new BillingSummaryRes.BoardSummary("A2", 1, 0.0, 0));
+                new BillingSummaryRes.BoardSummary("A1", 2, 70.0, 1, 2),    // 1400 / 2000; U2 morosa; 2 por conciliar
+                new BillingSummaryRes.BoardSummary("A2", 1, 0.0, 0, 0));
     }
 
     @Test
@@ -127,7 +127,16 @@ class BillingSummaryIT extends AbstractMongoIT {
         BillingSummaryRes s = stats.summary("A", p.minusMonths(1).toString());
         assertThat(s.collected()).isEqualByComparingTo("300.00");
         assertThat(s.outstanding()).isEqualByComparingTo("1000.00");          // solo el cargo de prev
-        assertThat(s.byBoard()).containsExactly(new BillingSummaryRes.BoardSummary("A1", 1, 0.0, 1));
+        assertThat(s.byBoard()).containsExactly(new BillingSummaryRes.BoardSummary("A1", 1, 0.0, 1, 2));
+    }
+
+    @Test
+    void boardWithOnlyPendingPaymentsIsListed() {
+        payments.save(Payment.builder().orgId("A").boardId("A9").unitId("U7").amount(new BigDecimal("5.00"))
+                .method(PaymentMethod.CASH).reconciliationStatus(ReconciliationStatus.PENDING)
+                .reportedAt(Instant.now()).createdAt(Instant.now()).build());
+        assertThat(stats.summary("A", null).byBoard())
+                .contains(new BillingSummaryRes.BoardSummary("A9", 0, 0.0, 0, 1));
     }
 
     @Test

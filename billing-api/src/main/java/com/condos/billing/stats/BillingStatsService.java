@@ -62,7 +62,8 @@ public class BillingStatsService {
                 c.unitsWithBalance(),
                 SummaryMath.percent(c.overdueRemaining(), c.liveAmount()),
                 new BillingSummaryRes.PendingReconciliation(pay.pendingCount(), pay.pendingAmount()),
-                c.byBoard().stream().map(BillingSummaryQueries.BoardRow::toSummary).toList());
+                BillingSummaryQueries.mergePending(c.byBoard(), pay.pendingByBoard()).stream()
+                        .map(BillingSummaryQueries.BoardRow::toSummary).toList());
     }
 
     public List<BoardCollectionRes> collectionByBoard(String orgId, String period) {

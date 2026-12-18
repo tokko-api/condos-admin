@@ -38,15 +38,31 @@ public class BillingSummaryQueries {
                                 int unitsWithBalance, List<BoardRow> byBoard) {}
 
     /** Fila por board antes de calcular porcentajes. */
-    public record BoardRow(String boardId, int units, BigDecimal billed, BigDecimal paid, int delinquentUnits) {
+    public record BoardRow(String boardId, int units, BigDecimal billed, BigDecimal paid, int delinquentUnits,
+                           long pendingPayments) {
         BoardSummary toSummary() {
-            return new BoardSummary(boardId, units, SummaryMath.percent(paid, billed), delinquentUnits);
+            return new BoardSummary(boardId, units, SummaryMath.percent(paid, billed), delinquentUnits, pendingPayments);
+        }
+
+        BoardRow withPending(long n) {
+            return new BoardRow(boardId, units, billed, paid, delinquentUnits, n);
         }
     }
 
-    /** Totales de pagos. */
+    /** Totales de pagos; {@code pendingByBoard}: pagos por conciliar por boardId (S5-02). */
     public record PaymentSummary(BigDecimal collected, BigDecimal collectedPrevious, long pendingCount,
-                                 BigDecimal pendingAmount) {}
+                                 BigDecimal pendingAmount, Map<String, Long> pendingByBoard) {}
+
+    /** S5-02: agrega a las filas por board los pagos por conciliar (incluye boards sin cargos en el periodo). */
+    public static List<BoardRow> mergePending(List<BoardRow> rows, Map<String, Long> pendingByBoard) {
+        Map<String, BoardRow> out = new TreeMap<>();
+        for (BoardRow r : rows) out.put(r.boardId(), r);
+        pendingByBoard.forEach((b, n) -> {
+            BoardRow r = out.get(b);
+            out.put(b, (r == null ? new BoardRow(b, 0, money(null), money(null), 0, 0) : r).withPending(n));
+        });
+        return new ArrayList<>(out.values());
+    }
 
     private final MongoTemplate mongo;
 
@@ -117,14 +133,14 @@ public class BillingSummaryQueries {
         Map<String, BoardRow> rows = new TreeMap<>();
         for (Document d : list(out, "byBoard")) {
             String b = String.valueOf(d.get("_id"));
-            rows.put(b, new BoardRow(b, intOf(d.get("units")), money(d.get("billed")), money(d.get("paid")), 0));
+            rows.put(b, new BoardRow(b, intOf(d.get("units")), money(d.get("billed")), money(d.get("paid")), 0, 0));
         }
         for (Document d : list(out, "delinquent")) {
             String b = String.valueOf(d.get("_id"));
             BoardRow r = rows.get(b);
             rows.put(b, r == null
-                    ? new BoardRow(b, 0, money(null), money(null), intOf(d.get("n")))
-                    : new BoardRow(b, r.units(), r.billed(), r.paid(), intOf(d.get("n"))));
+                    ? new BoardRow(b, 0, money(null), money(null), intOf(d.get("n")), 0)
+                    : new BoardRow(b, r.units(), r.billed(), r.paid(), intOf(d.get("n")), 0));
         }
         return new ChargeSummary(money(t.get("outstanding")), money(t.get("overdueRemaining")),
                 money(t.get("liveAmount")), intOf(u.get("n")), new ArrayList<>(rows.values()));
@@ -139,17 +155,29 @@ public class BillingSummaryQueries {
                         .append("collected", reconciledBetween(from, to, amount))
                         .append("previous", reconciledBetween(prevFrom, from, amount))
                         .append("pending", List.of(
-                                new Document("$match", new Document("reconciliationStatus",
-                                        new Document("$in", Arrays.asList(ReconciliationStatus.PENDING.name(), null)))),
+                                new Document("$match", pendingMatch()),
                                 new Document("$group", new Document("_id", null)
                                         .append("n", new Document("$sum", 1))
-                                        .append("total", new Document("$sum", amount)))))));
+                                        .append("total", new Document("$sum", amount)))))
+                        .append("pendingByBoard", List.of(
+                                new Document("$match", pendingMatch()),
+                                new Document("$group", new Document("_id", "$boardId")
+                                        .append("n", new Document("$sum", 1)))))));
         Document out = mongo.getCollection("payments").aggregate(pipeline).first();
         Document pending = first(out, "pending");
         Object n = pending.get("n");
+        Map<String, Long> byBoard = new TreeMap<>();
+        for (Document d : list(out, "pendingByBoard")) {
+            if (d.get("_id") != null) byBoard.put(String.valueOf(d.get("_id")), (long) intOf(d.get("n")));
+        }
         return new PaymentSummary(money(first(out, "collected").get("total")),
                 money(first(out, "previous").get("total")),
-                n instanceof Number nb ? nb.longValue() : 0L, money(pending.get("total")));
+                n instanceof Number nb ? nb.longValue() : 0L, money(pending.get("total")), byBoard);
+    }
+
+    private static Document pendingMatch() {
+        return new Document("reconciliationStatus",
+                new Document("$in", Arrays.asList(ReconciliationStatus.PENDING.name(), null)));
     }
 
     private static List<Document> reconciledBetween(Instant from, Instant to, Document amount) {
