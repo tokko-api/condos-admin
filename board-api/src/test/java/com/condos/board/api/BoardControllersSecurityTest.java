@@ -36,6 +36,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
@@ -92,6 +93,7 @@ class BoardControllersSecurityTest {
     @Autowired ReservationRepository reservationRepo;
     @Autowired TaskRepository taskRepo;
     @Autowired TaskService taskService;
+    @Autowired BoardService boardService;
 
     static Authentication auth(String userId, String... orgRolePairs) {
         List<Map<String, Object>> orgs = new ArrayList<>();
@@ -310,5 +312,34 @@ class BoardControllersSecurityTest {
         var sup = login(auth("sup", "A", "SUPERVISOR"));
         assertAllowed(() -> tasks.changeStatus("t1", new com.condos.board.api.dto.StatusReq(com.condos.board.model.TaskStatus.CANCELED), sup));
         assertForbidden(() -> tasks.changeStatus("t2", new com.condos.board.api.dto.StatusReq(com.condos.board.model.TaskStatus.CANCELED), sup));
+    }
+
+    // ===================== S7-05 (S7-REV-01) =====================
+
+    @Test
+    void onlyAdminCreatesBoardsAndAssignsSupervisor() {
+        var req = new com.condos.board.api.dto.CreateBoardRequest("A", "Nuevo", null, null, null);
+        login(auth("sup", "A", "SUPERVISOR"));
+        assertDenied(() -> boards.create(req));
+        login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> boards.create(req));
+
+        var a1 = boardRepo.findById("A1").orElseThrow();
+        when(boardService.get("A1")).thenReturn(Optional.of(a1));
+        var sup = login(auth("sup", "A", "SUPERVISOR"));
+        // cambiar o quitar el supervisor → 403
+        assertForbidden(() -> boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, "sup2", "Otro"), sup));
+        assertForbidden(() -> boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, "", null), sup));
+        // mismo supervisor (el formulario lo reenvía) o sin campo → se permite y no se tocan los campos de supervisor
+        reset(boardService);
+        when(boardService.get("A1")).thenReturn(Optional.of(a1));
+        when(boardService.update(any(), any(), any(), any(), any())).thenReturn(a1);
+        boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, "sup", "Nombre cambiado"), sup);
+        boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, null, null), sup);
+        verify(boardService, times(2)).update("A1", "X", null, null, null);
+        // ADMINISTRADOR sí reasigna
+        var adm = login(auth("adm", "A", "ADMINISTRADOR"));
+        boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, "sup2", "Otro"), adm);
+        verify(boardService).update("A1", "X", null, "sup2", "Otro");
     }
 }

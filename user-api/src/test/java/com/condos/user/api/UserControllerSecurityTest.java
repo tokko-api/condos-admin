@@ -55,15 +55,25 @@ class UserControllerSecurityTest {
 
         @Bean
         UserService userService() { return mock(UserService.class); }
+
+        @Bean
+        com.condos.user.service.BoardScopeClient boardScopeClient() { return mock(com.condos.user.service.BoardScopeClient.class); }
+
+        @Bean
+        com.condos.user.service.SupervisorUserScope supervisorUserScope(JwtAuth j, com.condos.user.service.BoardScopeClient b,
+                                                                        UserProfileRepository r) {
+            return new com.condos.user.service.SupervisorUserScope(j, b, r);
+        }
     }
 
     @Autowired UserController controller;
     @Autowired UserService service;
     @Autowired UserProfileRepository repo;
+    @Autowired com.condos.user.service.BoardScopeClient boardScope;
 
     @BeforeEach
     void resetMocks() {
-        org.mockito.Mockito.reset(service, repo);
+        org.mockito.Mockito.reset(service, repo, boardScope);
     }
 
     @AfterEach
@@ -235,16 +245,16 @@ class UserControllerSecurityTest {
     void adminOfACannotGetUserOfB() {
         loginAs(auth("me", ORG_A, "ADMINISTRADOR"));
         when(repo.findById("x")).thenReturn(Optional.of(user("x", ORG_B, UserRole.CONDOMINO)));
-        assertThatThrownBy(() -> controller.get("x")).isInstanceOf(AccessDeniedException.class);
+        assertThatThrownBy(() -> controller.get("x", SecurityContextHolder.getContext().getAuthentication())).isInstanceOf(AccessDeniedException.class);
     }
 
     @Test
     void userCanGetSelfAndAdminCanGetOwnOrgUser() {
         loginAs(auth("x", ORG_A, "CONDOMINO"));
-        controller.get("x");
+        controller.get("x", SecurityContextHolder.getContext().getAuthentication());
         loginAs(auth("me", ORG_A, "ADMINISTRADOR"));
         when(repo.findById("y")).thenReturn(Optional.of(user("y", ORG_A, UserRole.CONDOMINO)));
-        controller.get("y");
+        controller.get("y", SecurityContextHolder.getContext().getAuthentication());
         verify(service, times(2)).get(anyString());
     }
 
@@ -296,5 +306,68 @@ class UserControllerSecurityTest {
         loginAs(sup);
         when(repo.findById("op")).thenReturn(Optional.of(user("op", ORG_A, UserRole.OPERATIVO)));
         assertThatThrownBy(() -> controller.delete("op", sup)).isInstanceOf(AccessDeniedException.class);
+    }
+
+    // ---------- S7-05 (S7-REV-03): el SUPERVISOR solo ve a los condóminos de sus condominios ----------
+
+    private static com.condos.user.api.Dtos.UserSummary summary(String id, String org, String role) {
+        return new com.condos.user.api.Dtos.UserSummary(id, id, id + "@x.mx",
+                java.util.List.of(new com.condos.user.api.Dtos.UserSummary.Org(org, role, "ACTIVE")));
+    }
+
+    @Test
+    void supervisorListSeesStaffAndOnlyResidentsOfItsBoards() {
+        var sup = auth("sup", ORG_A, "SUPERVISOR");
+        loginAs(sup);
+        when(service.list(ORG_A, null, null, null, true)).thenReturn(java.util.List.of(
+                summary("adm", ORG_A, "ADMINISTRADOR"), summary("op", ORG_A, "OPERATIVO"),
+                summary("c-mine", ORG_A, "CONDOMINO"), summary("c-other", ORG_A, "CONDOMINO")));
+        when(boardScope.residentUserIdsOfSupervisedBoards(eq(ORG_A), eq("sup"), any()))
+                .thenReturn(java.util.Set.of("c-mine"));
+        var ids = controller.list(ORG_A, null, null, null, sup).stream().map(u -> u.id()).toList();
+        assertThat(ids).containsExactly("adm", "op", "c-mine");
+    }
+
+    @Test
+    void supervisorStaffOnlyListDoesNotCallBoardApi() {
+        var sup = auth("sup", ORG_A, "SUPERVISOR");
+        loginAs(sup);
+        when(service.list(ORG_A, "OPERATIVO", null, null, true)).thenReturn(java.util.List.of(summary("op", ORG_A, "OPERATIVO")));
+        assertThat(controller.list(ORG_A, "OPERATIVO", null, null, sup)).hasSize(1);
+        verifyNoInteractions(boardScope);
+    }
+
+    @Test
+    void supervisorListFailsClosedWhenBoardApiIsDown() {
+        var sup = auth("sup", ORG_A, "SUPERVISOR");
+        loginAs(sup);
+        when(service.list(ORG_A, null, null, null, true)).thenReturn(java.util.List.of(summary("c", ORG_A, "CONDOMINO")));
+        when(boardScope.residentUserIdsOfSupervisedBoards(any(), any(), any()))
+                .thenThrow(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE));
+        assertThatThrownBy(() -> controller.list(ORG_A, null, null, null, sup))
+                .satisfies(e -> assertThat(status(e)).isEqualTo(503));
+    }
+
+    @Test
+    void adminAndOperativeListsAreNotScoped() {
+        var adm = auth("adm", ORG_A, "ADMINISTRADOR");
+        loginAs(adm);
+        when(service.list(ORG_A, null, null, null, true)).thenReturn(java.util.List.of(summary("c", ORG_A, "CONDOMINO")));
+        assertThat(controller.list(ORG_A, null, null, null, adm)).hasSize(1);
+        verifyNoInteractions(boardScope);
+    }
+
+    @Test
+    void supervisorGetsResidentOfItsBoardButNotOfOtherBoard() {
+        var sup = auth("sup", ORG_A, "SUPERVISOR");
+        loginAs(sup);
+        when(repo.findById("c-mine")).thenReturn(Optional.of(user("c-mine", ORG_A, UserRole.CONDOMINO)));
+        when(repo.findById("c-other")).thenReturn(Optional.of(user("c-other", ORG_A, UserRole.CONDOMINO)));
+        when(repo.findById("op")).thenReturn(Optional.of(user("op", ORG_A, UserRole.OPERATIVO)));
+        when(boardScope.residentUserIdsOfSupervisedBoards(eq(ORG_A), eq("sup"), any())).thenReturn(java.util.Set.of("c-mine"));
+        controller.get("c-mine", sup);
+        controller.get("op", sup);
+        assertThatThrownBy(() -> controller.get("c-other", sup)).satisfies(e -> assertThat(status(e)).isEqualTo(403));
+        verify(service, never()).get("c-other");
     }
 }

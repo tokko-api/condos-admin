@@ -423,6 +423,32 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
     [[ "$ids" == "$BOARD_S" ]] && ok "GET /boards del supervisor solo trae su condominio" || bad "GET /boards del supervisor trae [$ids] (esperado solo $BOARD_S)"
     ida="$(api GET "/condos/api/board/boards?orgId=$ORG_A&size=100" "$TA" | jq -r '.content | length' 2>/dev/null)"
     [[ "$ida" == 2 ]] && ok "control: el admin A ve los 2 condominios" || bad "el admin A ve $ida condominios (esperado 2)"
+
+    echo "== S7-05 (S7-REV-01): el SUPERVISOR no crea condominios ni cambia quién lo supervisa"
+    expect 403 POST /condos/api/board/boards "${HS[@]}" -H 'Content-Type: application/json' --data "{\"orgId\":\"$ORG_A\",\"name\":\"Smoke S\"}"
+    expect 403 PUT "/condos/api/board/boards/$BOARD_S" "${HS[@]}" -H 'Content-Type: application/json' --data '{"name":"Smoke A2","supervisorUserId":""}'
+    c="$(code PUT "/condos/api/board/boards/$BOARD_S" "${HS[@]}" -H 'Content-Type: application/json' --data "{\"name\":\"Smoke A2\",\"supervisorUserId\":\"$SUP_ID\",\"supervisorName\":\"Smoke SUPERVISOR\"}")"
+    [[ "$c" =~ ^2 ]] && ok "control: el supervisor edita su condominio reenviando su propio supervisor -> $c" || bad "el supervisor -> $c al editar su condominio (esperado 2xx)"
+    sid="$(api GET "/condos/api/board/boards/$BOARD_S" "$TS" | jq -r '.supervisorUserId // empty' 2>/dev/null)"
+    [[ "$sid" == "$SUP_ID" ]] && ok "el condominio sigue supervisado por él" || bad "supervisorUserId quedó en [$sid] (esperado $SUP_ID)"
+
+    echo "== S7-05 (S7-REV-03): GET /user/users del SUPERVISOR solo trae condóminos de sus condominios"
+    C_MINE="$(api POST /condos/api/user/users "$TA" "{\"email\":\"c-mine-$(r 3)@ci.condosadmin.site\",\"fullName\":\"Smoke C mine\",\"orgId\":\"$ORG_A\",\"role\":\"CONDOMINO\",\"provisionAccount\":true,\"tempPassword\":\"Ci-$(r 12)\"}" | jid)"
+    C_OTHER="$(api POST /condos/api/user/users "$TA" "{\"email\":\"c-other-$(r 3)@ci.condosadmin.site\",\"fullName\":\"Smoke C other\",\"orgId\":\"$ORG_A\",\"role\":\"CONDOMINO\",\"provisionAccount\":true,\"tempPassword\":\"Ci-$(r 12)\"}" | jid)"
+    U1="$( [[ -n "$C_MINE" ]] && api POST "/condos/api/board/boards/$BOARD_S/units" "$TA" "{\"identifier\":\"S-1\",\"residentUserId\":\"$C_MINE\"}" | jid)"
+    U2="$( [[ -n "$C_OTHER" ]] && api POST "/condos/api/board/boards/$BOARD_A/units" "$TA" "{\"identifier\":\"A-99\",\"residentUserId\":\"$C_OTHER\"}" | jid)"
+    if [[ -z "$C_MINE" || -z "$C_OTHER" || -z "$U1" || -z "$U2" ]]; then bad "no se sembraron los condóminos (mine:${C_MINE:+ok} other:${C_OTHER:+ok} u1:${U1:+ok} u2:${U2:+ok})"; else
+      ul="$(api GET "/condos/api/user/users?orgId=$ORG_A" "$TS")"
+      has() { jq -e --arg i "$2" 'map(.id) | index($i) != null' <<<"$1" >/dev/null 2>&1; }
+      has "$ul" "$C_MINE" && ok "el supervisor ve al condómino de su condominio" || bad "el supervisor NO ve al condómino de su condominio"
+      if has "$ul" "$C_OTHER"; then bad "el supervisor ve al condómino de OTRO condominio"; else ok "el supervisor no ve al condómino de otro condominio"; fi
+      has "$ul" "$SUP_ID" && ok "el supervisor sigue viendo al staff de la org" || bad "el supervisor no ve al staff de la org"
+      expect 403 GET "/condos/api/user/users/$C_OTHER" "${HS[@]}"
+      c="$(code GET "/condos/api/user/users/$C_MINE" "${HS[@]}")"
+      [[ "$c" == 200 ]] && ok "control: GET del condómino de su condominio -> 200" || bad "GET del condómino de su condominio -> $c (esperado 200)"
+      ua="$(api GET "/condos/api/user/users?orgId=$ORG_A" "$TA")"
+      has "$ua" "$C_MINE" && has "$ua" "$C_OTHER" && ok "control: el admin A ve a ambos condóminos" || bad "el admin A no ve a ambos condóminos"
+    fi
   fi
 fi
 

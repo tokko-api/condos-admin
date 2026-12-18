@@ -108,6 +108,31 @@ class SupervisorScopeIT {
     }
 
     @Test
+    void supervisorCannotReassignOrRemoveSupervisorOfOwnBoard() {
+        // S7-05 (S7-REV-01) con Mongo real: el cuerpo de PUT /boards/{id} (tras el @PreAuthorize, que el supervisor pasa en su board).
+        var ctl = new com.condos.board.api.BoardController(new BoardServiceImpl(boards, mongo), jwt);
+        var sup = auth("sup-1", "A", "SUPERVISOR");
+        for (String target : new String[]{"sup-2", ""}) {
+            try {
+                ctl.update(mine, new com.condos.board.api.dto.UpdateBoardRequest("Torres", null, target, "Otro"), sup);
+                Assertions.fail("se esperaba 403");
+            } catch (org.springframework.web.server.ResponseStatusException e) {
+                assertThat(e.getStatusCode().value()).isEqualTo(403);
+            }
+        }
+        assertThat(boards.findById(mine).orElseThrow().supervisorUserId).isEqualTo("sup-1");
+        // reenviar el mismo supervisor (como hace el formulario) sí guarda el resto y no toca el supervisor
+        var r = ctl.update(mine, new com.condos.board.api.dto.UpdateBoardRequest("Torres II", null, "sup-1", "Nombre X"), sup);
+        assertThat(r.name()).isEqualTo("Torres II");
+        var saved = boards.findById(mine).orElseThrow();
+        assertThat(saved.supervisorUserId).isEqualTo("sup-1");
+        assertThat(saved.supervisorName).isNull();
+        // el ADMINISTRADOR sí reasigna
+        ctl.update(mine, new com.condos.board.api.dto.UpdateBoardRequest("Torres II", null, "sup-2", "Sup Dos"), auth("adm", "A", "ADMINISTRADOR"));
+        assertThat(boards.findById(mine).orElseThrow().supervisorUserId).isEqualTo("sup-2");
+    }
+
+    @Test
     void supervisorReachesOnlyAssignedBoardInEveryFamily() {
         var sup = auth("sup-1", "A", "SUPERVISOR");
         assertThat(jwt.hasAccessToBoard(sup, mine, STAFF)).isTrue();

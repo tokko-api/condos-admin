@@ -24,6 +24,8 @@ public class UserController {
 
     private final UserService service;
     private final JwtAuth jwtAuth;
+    // S7-05 (S7-REV-03): el SUPERVISOR solo ve a los condóminos de sus condominios (staff de la org sí).
+    private final com.condos.user.service.SupervisorUserScope supervisorScope;
 
     @PostMapping("/users")
     @PreAuthorize("""
@@ -63,12 +65,13 @@ public class UserController {
         if (!superadmin && (orgId == null || orgId.isBlank())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "orgId is required");
         }
-        return service.list(orgId, role, status, q, !superadmin);
+        return supervisorScope.filter(authentication, orgId, service.list(orgId, role, status, q, !superadmin));
     }
 
     @GetMapping("/users/{id}")
     @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canViewUser(authentication, #id)")
-    public UserSummary get(@PathVariable String id) {
+    public UserSummary get(@PathVariable String id, Authentication authentication) {
+        supervisorScope.checkCanView(authentication, id);
         return service.get(id);
     }
 

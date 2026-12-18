@@ -28,8 +28,9 @@ public class BoardController {
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("""
         @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasRoleInOrg(authentication, #req.orgId, {'ADMINISTRADOR','SUPERVISOR'})
+        @jwtAuth.hasRoleInOrg(authentication, #req.orgId, {'ADMINISTRADOR'})
     """)
+    // S7-05 (S7-REV-01): solo ADMINISTRADOR (o SUPERADMIN) da de alta condominios; el SUPERVISOR ya no.
     public BoardResponse create(@Valid @RequestBody CreateBoardRequest req) {
         var b = service.create(req.orgId(), req.name(), req.description(), req.supervisorUserId(), req.supervisorName());
         return BoardResponse.from(b);
@@ -79,8 +80,26 @@ public class BoardController {
         @jwtAuth.isSuperadmin(authentication) or
         @jwtAuth.hasAccessToBoard(authentication, #id, {'ADMINISTRADOR','SUPERVISOR'})
     """)
-    public BoardResponse update(@PathVariable String id, @Valid @RequestBody UpdateBoardRequest req) {
-        var b = service.update(id, req.name(), req.description(), req.supervisorUserId(), req.supervisorName());
+    public BoardResponse update(@PathVariable String id, @Valid @RequestBody UpdateBoardRequest req,
+                                org.springframework.security.core.Authentication authentication) {
+        String supervisorUserId = req.supervisorUserId();
+        String supervisorName = req.supervisorName();
+        // S7-05 (S7-REV-01): solo SUPERADMIN o ADMINISTRADOR de la org deciden quién supervisa el condominio.
+        // Para cualquier otro (SUPERVISOR): 403 si pide cambiar o quitar el supervisor; si lo manda igual al
+        // actual (el formulario lo reenvía) o no lo manda, se ignora y los campos de supervisor no se tocan.
+        if (!jwtAuth.isSuperadmin(authentication)) {
+            var current = service.get(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+            if (!jwtAuth.hasRoleInOrg(authentication, current.orgId, java.util.List.of("ADMINISTRADOR"))) {
+                if (supervisorUserId != null && !java.util.Objects.equals(
+                        org.springframework.util.StringUtils.hasText(supervisorUserId) ? supervisorUserId : null,
+                        current.supervisorUserId)) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "supervisor_change_not_allowed");
+                }
+                supervisorUserId = null;
+                supervisorName = null;
+            }
+        }
+        var b = service.update(id, req.name(), req.description(), supervisorUserId, supervisorName);
         return BoardResponse.from(b);
     }
 
