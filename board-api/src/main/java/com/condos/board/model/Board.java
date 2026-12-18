@@ -21,4 +21,10 @@ public class Board {
     public Instant createdAt = Instant.now();
     public Instant updatedAt = Instant.now();
 
+    /**
+     * S3-04: datos de pago (D8). NO se expone en BoardResponse y PUT/PATCH/alta de board no lo tocan
+     * (contra mass assignment); su única ruta de escritura es PUT /boards/{id}/payment-info.
+     */
+    public PaymentInfo paymentInfo;
+
 }

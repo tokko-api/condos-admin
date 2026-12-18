@@ -56,6 +56,35 @@ versión anterior es seguro.
   prueba → revocar el anterior. Anotar la fecha de vencimiento en el runbook.
 - Los paquetes de GHCR deben ser **privados**.
 
+### 5. Imágenes de las APIs (S3-10)
+- **Un solo `Dockerfile`** en la raíz (`--build-arg MODULE=<api>`); los `*/Dockerfile` por servicio ya no existen.
+- **CI construye con el jar ya probado:** `Maven verify (17)` sube los jars (`app-jars`) y los jobs de imagen los pasan
+  con `--build-context build=ci-jars/<api>`, que reemplaza la etapa Maven. Ningún build de imagen descarga Maven ni
+  toca Maven Central (cierra el 429 del PR #7). En local (`deploy/local/up.sh --build`) la etapa `build` compila con
+  Maven y un cache mount de BuildKit (`~/.m2`), que no queda en la imagen.
+- **Multi-arquitectura:** en `main`, `publish` construye `linux/amd64` + `linux/arm64` con buildx. El jar se compila una
+  vez y la etapa runtime solo copia archivos (el usuario se crea en la etapa nativa), así que nada corre bajo QEMU
+  (queda instalado por si algún día se agrega un `RUN`). `provenance`/`sbom` apagados: el **índice** es determinista y su
+  digest es el que `release.yml` promueve sin recompilar (y verifica que tenga las dos plataformas). En PR solo amd64.
+- **Runtime:** `eclipse-temurin:17-jre-jammy` fijado por digest del índice, usuario **10001:10001** sin shell,
+  `ENTRYPOINT ["java", …JarLauncher]` (java es el PID 1, recibe SIGTERM), `server.shutdown=graceful` con 5 s por fase:
+  `docker stop` termina en < 10 s con código 143. `HEALTHCHECK` con curl sobre `/actuator/health`.
+- **Compose de prod:** `read_only: true` + `tmpfs: /tmp` (64 MB; Tomcat y las subidas multipart de 10 MB escriben ahí).
+  Las APIs **no escriben en volúmenes** (Mongo y MinIO tienen los suyos y su propio usuario), así que pasar a imágenes sin
+  root **no necesita ningún `chown`** en el droplet.
+
+| Servicio | `mem_limit` | Heap máx. (`MaxRAMPercentage=75`) |
+|---|---|---|
+| auth-api, user-api, tenant-api | 384m | ~288 MiB |
+| board-api, billing-api | 512m | ~384 MiB |
+| mongo | 1g (WiredTiger 0.4 GB) | — |
+| frontend (nginx) | 128m | — |
+
+`JAVA_TOOL_OPTIONS` (`-XX:MaxRAMPercentage=75 -XX:+ExitOnOutOfMemoryError -Duser.timezone=UTC`) solo se fija en el compose:
+no viene del `.env` ni del usuario. El 25 % restante cubre metaspace, code cache e hilos. Si una API muere por OOM
+(`docker inspect -f '{{.State.OOMKilled}}'`), subir su `mem_limit` (no el porcentaje) y anotarlo aquí. Total de las
+APIs: 2,1 GB; con Mongo y Traefik cabe en un droplet de 4 GB.
+
 ---
 
 # Guía anterior (dev local / referencia; NO usar para prod)
@@ -229,8 +258,8 @@ http:
 
 ### 4. Construir y levantar servicios
 
-> Los `Dockerfile` son **multi-stage**: compilan cada microservicio con Maven
-> dentro de la imagen (etapa `build`) y solo dejan el `.jar` en la imagen final.
+> S3-10: hay un solo `Dockerfile` común en la raíz (`--build-arg MODULE=<api>`), **multi-stage**: compila cada
+> microservicio con Maven dentro de la imagen (etapa `build`) y solo deja las capas del `.jar` en la imagen final.
 > Por eso en el Droplet **solo necesitas Docker** — no hace falta instalar Maven
 > ni el JDK, ni subir los `target/`. El primer `build` tarda (descarga Maven +
 > dependencias); los siguientes usan cache.

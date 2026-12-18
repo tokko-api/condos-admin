@@ -29,3 +29,10 @@ docs/
 *.log
 *.bak
 *.tmp
+
+# S3-10: jars de CI (se pasan como named context, no por el contexto principal)
+ci-jars/
+# Entorno local (S3-11): secretos, certificados y .env
+deploy/local/.env
+deploy/local/secrets/
+deploy/local/certs/

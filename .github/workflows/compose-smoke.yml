@@ -1,8 +1,9 @@
 # compose-smoke (S2-07 / A2). Repo: tokko-api/condos-admin.
-# Construye las 5 imágenes del commit, levanta deploy/docker-compose.prod.yml (+ overlay MinIO
+# Construye las 5 imágenes del commit (Dockerfile común, S3-10), levanta deploy/docker-compose.prod.yml (+ overlay MinIO
 # de Chainguard) con secretos generados al vuelo y verifica con curl: Traefik bloquea /internal,
 # dashboard y Swagger (404), headers de seguridad, CORS, bootstrap del superadmin, replica set,
-# filtro de secreto interno, usuario de MinIO acotado y que solo Traefik publica puertos.
+# filtro de secreto interno, usuario de MinIO acotado, que solo Traefik publica puertos, el límite de
+# login (429, S3-12) y las imágenes sin root / PID 1 java / memoria / apagado ordenado (S3-10).
 # Ver deploy/smoke/compose-smoke.sh (se puede correr igual en local).
 #
 # Obligatorio en main y tags v*. En PR es INFORMATIVO las primeras 2 semanas (ARQ-12):
@@ -39,29 +40,29 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # S3-10: un solo Maven (con la caché ~/.m2 de setup-java) compila los 5 jars; las imágenes se
+      # construyen con el Dockerfile común y el jar como named context: ningún build de imagen toca
+      # Maven Central (cierra el 429 del PR #7). Los tests ya corren en backend-ci.
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: maven
+      - name: Compilar jars (sin tests)
+        run: |
+          set -euo pipefail
+          mvn -B -ntp -DskipTests package
+          for m in auth-api user-api tenant-api board-api billing-api; do
+            mkdir -p "ci-jars/$m" && cp "$m"/target/"$m"-*.jar "ci-jars/$m/app.jar"
+          done
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-
-      # Solo lectura de la caché gha que escribe el job "Imagen <svc>" de backend-ci (sin cache-to).
-      - name: Build auth-api
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with: { context: ., file: auth-api/Dockerfile, load: true, push: false, provenance: false,
-                tags: "local/condos-auth-api:v0.0.0", cache-from: "type=gha,scope=auth-api" }
-      - name: Build user-api
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with: { context: ., file: user-api/Dockerfile, load: true, push: false, provenance: false,
-                tags: "local/condos-user-api:v0.0.0", cache-from: "type=gha,scope=user-api" }
-      - name: Build tenant-api
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with: { context: ., file: tenant-api/Dockerfile, load: true, push: false, provenance: false,
-                tags: "local/condos-tenant-api:v0.0.0", cache-from: "type=gha,scope=tenant-api" }
-      - name: Build board-api
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with: { context: ., file: board-api/Dockerfile, load: true, push: false, provenance: false,
-                tags: "local/condos-board-api:v0.0.0", cache-from: "type=gha,scope=board-api" }
-      - name: Build billing-api
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with: { context: ., file: billing-api/Dockerfile, load: true, push: false, provenance: false,
-                tags: "local/condos-billing-api:v0.0.0", cache-from: "type=gha,scope=billing-api" }
+      - name: Construir las 5 imágenes (Dockerfile común, sin Maven)
+        run: |
+          set -euo pipefail
+          for m in auth-api user-api tenant-api board-api billing-api; do
+            docker buildx build --load --provenance=false --build-arg "MODULE=$m" \
+              --build-context "build=./ci-jars/$m" -t "local/condos-$m:v0.0.0" .
+          done
 
       - name: Smoke del compose de producción
         run: bash deploy/smoke/compose-smoke.sh

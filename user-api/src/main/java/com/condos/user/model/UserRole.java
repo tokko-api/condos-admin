@@ -7,16 +7,9 @@ public enum UserRole {
     OPERATIVO,
     CONDOMINO;
 
+    /** S3-12 (A6): delega en la regla única {@link com.condos.shared.security.ManagementPolicy}. */
     public static boolean canManage(UserRole actor, UserRole target) {
-        if (actor == SUPERADMIN) return true;
-        if (actor == ADMINISTRADOR) {
-            return target == SUPERVISOR || target == OPERATIVO || target == CONDOMINO;
-        }
-        if (actor == SUPERVISOR) {
-            // S1-12 (decisión de producto a): SUPERVISOR gestiona OPERATIVOS y CONDÓMINOS,
-            // nunca administradores ni otros supervisores.
-            return target == OPERATIVO || target == CONDOMINO;
-        }
-        return false;
+        return com.condos.shared.security.ManagementPolicy.canManage(
+                actor == null ? null : actor.name(), target == null ? null : target.name());
     }
 }

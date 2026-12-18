@@ -5,6 +5,11 @@ import com.condos.board.model.BoardStatus;
 import com.condos.board.repository.BoardRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.*;
+import org.springframework.data.mongodb.core.FindAndModifyOptions;
+import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -17,6 +22,9 @@ import java.util.Optional;
 public class BoardServiceImpl implements BoardService {
 
     private final BoardRepository repo;
+    // S3-15 (S3-SEC-01): ediciones con $set de los campos editables; nunca se reescribe el documento completo,
+    // así un PUT /boards/{id} concurrente con un cambio de CLABE no revierte paymentInfo.
+    private final MongoTemplate mongo;
 
     @Override
     public Board create(String orgId, String name, String description, String supervisorUserId, String supervisorName) {
@@ -39,32 +47,33 @@ public class BoardServiceImpl implements BoardService {
 
     @Override
     public Board update(String id, String name, String description, String supervisorUserId, String supervisorName) {
-        var b = repo.findById(id).orElseThrow(() -> notFound(id));
-        if (name != null) b.name = name;
-        if (description != null) b.description = description;
+        Update u = new Update().set("updatedAt", Instant.now());
+        if (name != null) u.set("name", name);
+        if (description != null) u.set("description", description);
         // supervisorUserId viaja siempre desde el frontend en el update ("" = quitar supervisor)
         if (supervisorUserId != null) {
-            b.supervisorUserId = StringUtils.hasText(supervisorUserId) ? supervisorUserId : null;
-            b.supervisorName = StringUtils.hasText(supervisorUserId) ? supervisorName : null;
+            u.set("supervisorUserId", StringUtils.hasText(supervisorUserId) ? supervisorUserId : null);
+            u.set("supervisorName", StringUtils.hasText(supervisorUserId) ? supervisorName : null);
         }
-        b.updatedAt = Instant.now();
-        return repo.save(b);
+        return setFields(id, u);
     }
 
     @Override
     public Board archive(String id) {
-        var b = repo.findById(id).orElseThrow(() -> notFound(id));
-        b.status = BoardStatus.ARCHIVED;
-        b.updatedAt =Instant.now();
-        return repo.save(b);
+        return setFields(id, new Update().set("status", BoardStatus.ARCHIVED).set("updatedAt", Instant.now()));
     }
 
     @Override
     public Board activate(String id) {
-        var b = repo.findById(id).orElseThrow(() -> notFound(id));
-        b.status = BoardStatus.ACTIVE;
-        b.updatedAt = Instant.now();
-        return repo.save(b);
+        return setFields(id, new Update().set("status", BoardStatus.ACTIVE).set("updatedAt", Instant.now()));
+    }
+
+    /** $set atómico de los campos dados; 404 si no existe. Devuelve el documento actualizado. */
+    private Board setFields(String id, Update u) {
+        Board b = mongo.findAndModify(new Query(Criteria.where("_id").is(id)), u,
+                FindAndModifyOptions.options().returnNew(true), Board.class);
+        if (b == null) throw notFound(id);
+        return b;
     }
 
     @Override

@@ -90,4 +90,15 @@ class UserServiceChangeRoleTest {
         verifyNoInteractions(authApi);
         verify(repo, never()).save(any());
     }
+
+    /** QA-S3-H6 (D9): la pre-validación de user-api rechaza la contraseña débil ANTES de provisionar en auth-api. */
+    @Test
+    void createWithWeakTempPasswordIs400BeforeProvisioning() {
+        var req = new CreateUserRequest("nueva@x.mx", "Nueva", A, UserRole.CONDOMINO, true, "gatoverde"); // 9
+        assertThatThrownBy(() -> service.create(null, req))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(e -> assertThat(statusOf(e)).isEqualTo(HttpStatus.BAD_REQUEST));
+        verify(authApi, never()).provisionAccount(any(), any());
+        verify(repo, never()).save(any());
+    }
 }

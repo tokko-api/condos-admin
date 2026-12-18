@@ -1,3 +1,11 @@
+# =====================================================================
+# DEPRECADO PARA USO LOCAL (S3-11 / ARQ-24). Para levantar el sistema en tu equipo usa:
+#     deploy/local/up.sh          (ver deploy/local/README.md)
+# que usa el MISMO compose de producción (deploy/docker-compose.prod.yml) + un overlay local, con
+# .env completo, keyfile, HTTPS con mkcert y verificación de la contraseña de Mongo.
+# Este archivo se conserva solo como referencia; ARQ-24 lo unifica o lo borra en el Sprint 4.
+# No lo uses junto con up.sh: sus contenedores (condos-*) y volúmenes son distintos.
+# =====================================================================
 services:
   # ===========================================
   # Traefik - API Gateway & Reverse Proxy
@@ -143,7 +151,9 @@ services:
   auth-api:
     build:
       context: .
-      dockerfile: auth-api/Dockerfile
+      dockerfile: Dockerfile
+      args:
+        MODULE: auth-api
     container_name: ${PROJECT_NAME:-condos}-auth-api
     restart: unless-stopped
     environment:
@@ -174,7 +184,9 @@ services:
   tenant-api:
     build:
       context: .
-      dockerfile: tenant-api/Dockerfile
+      dockerfile: Dockerfile
+      args:
+        MODULE: tenant-api
     container_name: ${PROJECT_NAME:-condos}-tenant-api
     restart: unless-stopped
     environment:
@@ -202,7 +214,9 @@ services:
   user-api:
     build:
       context: .
-      dockerfile: user-api/Dockerfile
+      dockerfile: Dockerfile
+      args:
+        MODULE: user-api
     container_name: ${PROJECT_NAME:-condos}-user-api
     restart: unless-stopped
     environment:
@@ -220,7 +234,7 @@ services:
     networks:
       - default
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -237,7 +251,9 @@ services:
   board-api:
     build:
       context: .
-      dockerfile: board-api/Dockerfile
+      dockerfile: Dockerfile
+      args:
+        MODULE: board-api
     container_name: ${PROJECT_NAME:-condos}-board-api
     restart: unless-stopped
     environment:
@@ -255,7 +271,7 @@ services:
     networks:
       - default
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -269,7 +285,9 @@ services:
   billing-api:
     build:
       context: .
-      dockerfile: billing-api/Dockerfile
+      dockerfile: Dockerfile
+      args:
+        MODULE: billing-api
     container_name: ${PROJECT_NAME:-condos}-billing-api
     restart: unless-stopped
     environment:
@@ -290,7 +308,7 @@ services:
     networks:
       - default
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 30s
       timeout: 10s
       retries: 3

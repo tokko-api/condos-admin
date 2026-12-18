@@ -104,3 +104,9 @@ acme.json
 secrets/
 mongo-keyfile
 *.age
+
+# S3-10: jars ya probados que CI pasa a `docker build --build-context build=ci-jars/<module>`
+ci-jars/
+
+# S3-11: certificados de mkcert del entorno local (llave del host; la CA nunca está aquí)
+deploy/local/certs/

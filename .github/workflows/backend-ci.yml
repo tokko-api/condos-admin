@@ -4,6 +4,8 @@
 # Jobs obligatorios (branch protection en main): "Maven verify (17)" y "Gitleaks" (binario, solo commits nuevos).
 # Todas las actions van fijadas por SHA completo (S1-11 / S1-SEC-05); Dependabot las actualiza.
 # Imagen + Trivy no bloquea. La publicación en GHCR SÍ bloquea desde S2-07 (deploy por imagen).
+# S3-10: las imágenes se construyen con el Dockerfile común y los jars de "Maven verify (17)" (artefacto
+# app-jars): ningún build de imagen corre Maven. En main se publican amd64 + arm64.
 # compose-smoke vive en compose-smoke.yml y la promoción a vX.Y.Z en release.yml.
 name: backend-ci
 
@@ -67,6 +69,28 @@ jobs:
           done
           echo "IT ejecutados: ${total}, omitidos: ${skipped}"
           if [ "$total" -eq 0 ] || [ "$skipped" -gt 0 ]; then echo "::error::IT omitidos (${skipped}) o 0 IT"; exit 1; fi
+
+      # S3-10: los jars que acaban de pasar los tests son los que van a la imagen (named context
+      # `build` del Dockerfile común). Ningún job de imágenes vuelve a correr Maven.
+      - name: Preparar jars probados para las imágenes
+        if: matrix.java == '17'
+        run: |
+          set -euo pipefail
+          for m in auth-api tenant-api user-api board-api billing-api; do
+            jars=("$m"/target/"$m"-*.jar)
+            [ "${#jars[@]}" -eq 1 ] || { echo "::error::$m: se esperaba 1 jar y hay ${#jars[@]}"; exit 1; }
+            mkdir -p "ci-jars/$m" && cp "${jars[0]}" "ci-jars/$m/app.jar"
+          done
+          ls -l ci-jars/*/app.jar
+
+      - name: Subir jars probados (app-jars)
+        if: matrix.java == '17'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: app-jars
+          path: ci-jars/
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Publicar reportes de tests
         if: always()
@@ -136,12 +160,50 @@ jobs:
             --ignore-gitleaks-allow \
             --log-opts="${range}" .
 
-  # No bloqueante: construye la imagen de cada servicio y la escanea con Trivy.
+  # S3-09 (QA-S3-09g): pruebas de los scripts de operación en Linux (GNU) y macOS (BSD date, bash 3.2).
+  ops-scripts:
+    name: Scripts de operación (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: shellcheck (solo Linux; viene en la imagen del runner)
+        if: runner.os == 'Linux'
+        run: shellcheck -x -S warning deploy/*.sh deploy/offsite/*.sh deploy/offsite/tests/*.sh deploy/smoke/*.sh deploy/local/*.sh
+      - name: pull-backups (fechas futuras, cuarentena, frescura, copia mensual)
+        # /bin/bash: en macOS es el 3.2 del sistema, el mismo que usa launchd.
+        run: /bin/bash deploy/offsite/tests/pull-backups-test.sh
+      # S3-11 (QA-S3-11p): up.sh es válido para el bash 3.2 de macOS.
+      - name: up.sh con el bash del sistema (sintaxis)
+        run: /bin/bash -n deploy/local/up.sh
+      # S3-11: --dry-run valida requisitos, genera un .env temporal completo y valida el compose
+      # (prod + MinIO + overlay local, en los dos modos de imágenes). Podman no corre en los runners:
+      # se usa Docker y un mkcert de mentira (no se instala ninguna CA en el runner).
+      - name: up.sh --dry-run (Docker)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/stubs"
+          printf '#!/bin/sh\necho /nonexistent\n' > "$RUNNER_TEMP/stubs/mkcert"
+          chmod +x "$RUNNER_TEMP/stubs/mkcert"
+          export PATH="$RUNNER_TEMP/stubs:$PATH" CONTAINER_ENGINE=docker
+          bash deploy/local/up.sh --dry-run
+          bash deploy/local/up.sh --images ghcr:v0.0.0 --dry-run
+          test ! -e deploy/local/.env   # --dry-run no escribe nada
+
+  # No bloqueante: construye la imagen (amd64) de cada servicio con el jar probado y la escanea con Trivy.
+  # S3-10: sin Maven en el build de la imagen (named context `build` = ci-jars/<svc>), así que no hay 429.
   docker:
     name: Imagen ${{ matrix.service }}
     needs: build-test
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 20
     continue-on-error: true
     permissions:
       contents: read
@@ -153,19 +215,36 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: app-jars
+          path: ci-jars
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-      - name: Build
+      - name: Build (amd64, jar probado)
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
-          file: ${{ matrix.service }}/Dockerfile
+          file: Dockerfile
+          build-args: MODULE=${{ matrix.service }}
+          build-contexts: build=./ci-jars/${{ matrix.service }}
           load: true
           push: false
           tags: ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
-          cache-from: type=gha,scope=${{ matrix.service }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
+          cache-from: type=gha,scope=img-${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=img-${{ matrix.service }}
           provenance: false
+
+      - name: Verificar imagen (QA-S3-10e/m)
+        env:
+          IMG: ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          u="$(docker run --rm --entrypoint id "$IMG" -u)"; echo "id -u = $u"; [ "$u" = 10001 ]
+          [ "$(docker inspect -f '{{.Config.User}}' "$IMG")" = "10001:10001" ]
+          docker inspect -f '{{json .Config.Entrypoint}}' "$IMG" | grep -q '^\["java"'
+          [ "$(grep -cE '^ARG (MAVEN|JRE)_IMAGE=.*@sha256:[0-9a-f]{64}$' Dockerfile)" = 2 ]
+          ! docker history --no-trunc "$IMG" | grep -q '\.m2'
 
       - name: Trivy (CRITICAL/HIGH con fix disponible, solo reporta)
         uses: aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1 # v0.35.0 (los tags sin 'v' fueron secuestrados: GHSA-69fq-xp46-6x23)
@@ -180,6 +259,10 @@ jobs:
   # BLOQUEANTE (sin continue-on-error): si no publica, el run queda rojo.
   # Tags: sha-<7> (inmutable; release.yml lo promueve a vX.Y.Z sin recompilar), <sha> y :main
   # (:main nunca se usa en prod). Etiqueta OCI con el commit para saber qué corre.
+  # S3-10: imagen MULTI-ARQUITECTURA (amd64 + arm64) a partir del jar probado. El Dockerfile no ejecuta
+  # ningún RUN en la etapa runtime (solo COPY), así que nada corre emulado; QEMU queda instalado como red
+  # de seguridad si algún día se agrega un RUN. provenance/sbom apagados => el digest del índice es el
+  # único artefacto que release.yml promueve.
   publish:
     name: Publicar ${{ matrix.service }} (GHCR)
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -197,9 +280,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: app-jars
+          path: ci-jars
       - name: Tag corto
         id: meta
         run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        with:
+          platforms: arm64
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
@@ -209,7 +299,10 @@ jobs:
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
-          file: ${{ matrix.service }}/Dockerfile
+          file: Dockerfile
+          build-args: MODULE=${{ matrix.service }}
+          build-contexts: build=./ci-jars/${{ matrix.service }}
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: |
             ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:sha-${{ steps.meta.outputs.short }}
@@ -220,3 +313,13 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           # S1-SEC-05: sin cache-from; la caché gha la escriben jobs que corren en PR.
           provenance: false
+          sbom: false
+      - name: Verificar índice multi-arquitectura (QA-S3-10j)
+        env:
+          IMG: ${{ env.IMAGE_PREFIX }}-${{ matrix.service }}:sha-${{ steps.meta.outputs.short }}
+        run: |
+          set -euo pipefail
+          plats="$(docker buildx imagetools inspect "$IMG" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')"
+          echo "$IMG -> $plats"
+          [[ " $plats " == *" linux/amd64 "* && " $plats " == *" linux/arm64 "* ]] \
+            || { echo "::error::$IMG no tiene linux/amd64 y linux/arm64 ($plats)"; exit 1; }

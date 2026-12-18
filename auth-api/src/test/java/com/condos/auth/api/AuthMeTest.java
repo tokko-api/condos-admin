@@ -1,0 +1,82 @@
+package com.condos.auth.api;
+
+import com.condos.auth.accounts.AuthAccountRepository;
+import com.condos.auth.service.AccountManagementService;
+import com.condos.shared.security.JwtService;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.server.ResponseStatusException;
+import reactor.core.publisher.Mono;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Date;
+import java.util.List;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.*;
+
+/** SEC-25: GET /auth/me sin token, con token inválido o con claims nulos → 401 (antes 500). */
+class AuthMeTest {
+
+    static final String SECRET = "s".repeat(40); // relleno de baja entropía (DoD gitleaks)
+    JwtService jwt = new JwtService();
+    UserApiClient userApi = mock(UserApiClient.class);
+    AuthController ctl;
+
+    @BeforeEach
+    void setUp() {
+        ReflectionTestUtils.setField(jwt, "secret", SECRET);
+        ReflectionTestUtils.setField(jwt, "issuer", "test");
+        ReflectionTestUtils.setField(jwt, "expMin", 10L);
+        when(userApi.getAssignmentsByEmail(anyString())).thenReturn(Mono.just(List.of()));
+        ctl = new AuthController(mock(AuthAccountRepository.class), mock(PasswordEncoder.class), jwt, userApi,
+                mock(AccountManagementService.class));
+    }
+
+    static void unauthorized(Runnable r) {
+        assertThatThrownBy(r::run).isInstanceOfSatisfying(ResponseStatusException.class,
+                e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED));
+    }
+
+    private String token(String sub, boolean withClaims) {
+        var b = Jwts.builder().setIssuer("test").setIssuedAt(new Date())
+                .setExpiration(new Date(System.currentTimeMillis() + 60_000))
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)));
+        if (sub != null) b.setSubject(sub);
+        if (withClaims) b.claim("email", "a@example.com").claim("orgs", List.of(java.util.Map.of("orgId", "o1", "role", "CONDOMINO"))).claim("ver", 3);
+        return b.compact();
+    }
+
+    @Test
+    void missingOrMalformedTokenIs401() {
+        unauthorized(() -> ctl.me(null));
+        unauthorized(() -> ctl.me(""));
+        unauthorized(() -> ctl.me("Basic abc"));
+        unauthorized(() -> ctl.me("Bearer no-es-un-jwt"));
+    }
+
+    @Test
+    void tokenWithoutSubjectIs401AndNullClaimsDoNotFail() {
+        unauthorized(() -> ctl.me("Bearer " + token(null, false)));
+        var out = ctl.me("Bearer " + token("u1", false));
+        assertThat(out.get("id")).isEqualTo("u1");
+        assertThat(out.get("orgs")).isEqualTo(List.of());
+        assertThat(out.get("ver")).isEqualTo(1L);
+        assertThat(out.get("email")).isNull();
+    }
+
+    @Test
+    void validTokenReturnsMe() {
+        var out = ctl.me("Bearer " + token("u1", true));
+        assertThat(out.get("email")).isEqualTo("a@example.com");
+        assertThat(out.get("ver")).isEqualTo(3L);
+        assertThat((List<?>) out.get("orgs")).hasSize(1);
+    }
+}

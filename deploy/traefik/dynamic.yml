@@ -34,7 +34,32 @@ http:
       headers:
         contentSecurityPolicy: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' https://api.condosadmin.site; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'"
 
+    # S3-12 / SEC-12 (parte DevOps): límite de intentos de login. 10/min por IP con ráfaga de 10.
+    # depth 0 = IP de la CONEXIÓN (RemoteAddr). Traefik es el borde y no hay CDN delante: nunca se
+    # confía en X-Forwarded-For (lo controla el cliente). Excedido => 429.
+    login-ratelimit:
+      rateLimit:
+        average: 10
+        period: 1m
+        burst: 10
+        sourceCriterion:
+          ipStrategy:
+            depth: 0
+            # S3-SEC-05: con IPv6, todo el /64 del cliente cuenta como una sola fuente.
+            ipv6Subnet: 64
+
   routers:
+    # S3-12: solo POST /condos/api/auth/login (con o sin "/" final). Prioridad explícita mayor que la de
+    # r-auth (por defecto, la longitud de su regla), así que gana siempre; el resto de /auth no se limita.
+    r-auth-login:
+      rule: "Host(`api.condosadmin.site`) && (Path(`/condos/api/auth/login`) || Path(`/condos/api/auth/login/`)) && Method(`POST`) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
+      priority: 10000
+      service: s-auth
+      entryPoints: ["websecure"]
+      middlewares: ["login-ratelimit", "api-csp"]
+      tls:
+        certResolver: le
+
     r-auth:
       rule: "Host(`api.condosadmin.site`) && PathPrefix(`/condos/api/auth`) && !PathRegexp(`(?i)(^|/)internal([/;]|$)`) && !PathRegexp(`(?i)/(v3/api-docs|swagger-ui|swagger-resources|webjars)`)"
       service: s-auth

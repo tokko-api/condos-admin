@@ -28,6 +28,11 @@ import java.util.stream.Collectors;
  *   <li>Catch por board (un board caído no detiene a los demás) y resumen en INFO.</li>
  * </ul>
  * Unidades dadas de alta a mitad de mes no se cobran solas (el periodo ya quedó COMPLETED): botón manual.
+ * <p>
+ * S3-01 (ARQ-15, D7): la recuperación (diaria y al arrancar) solo genera una cuota si hoy (CDMX) es ≤ a su día
+ * de pago acotado al fin de mes ({@link GenerationEligibility}); la corrida del día 1 no cambia. El control de
+ * corrida es por cuota × periodo y la recuperación omite cualquier cuota con una corrida COMPLETED (MANUAL
+ * incluida).
  */
 @Component
 public class ChargeGenerationJob {
@@ -41,9 +46,11 @@ public class ChargeGenerationJob {
     private final ChargeService charges;
     private final GenerationRunStore runs;
     private final BusinessCalendar calendar;
+    private final GenerationEligibility eligibility;
 
     public ChargeGenerationJob(FeeScheduleRepository schedules, BoardInternalClient boards, ChargeService charges,
-                               GenerationRunStore runs, BusinessCalendar calendar) {
+                               GenerationRunStore runs, BusinessCalendar calendar, GenerationEligibility eligibility) {
+        this.eligibility = eligibility;
         this.schedules = schedules;
         this.boards = boards;
         this.charges = charges;
@@ -77,6 +84,8 @@ public class ChargeGenerationJob {
 
     public Summary run(String trigger) {
         String period = calendar.currentPeriod().toString(); // nunca un periodo futuro
+        GenerationRunStore.Source source = "monthly".equals(trigger)
+                ? GenerationRunStore.Source.SCHEDULED : GenerationRunStore.Source.RECOVERY;
         List<FeeSchedule> active = schedules.findByActiveTrue();
 
         Map<String, List<FeeSchedule>> byBoard = new LinkedHashMap<>();
@@ -91,41 +100,73 @@ public class ChargeGenerationJob {
 
         int ok = 0, failed = 0, skipped = 0, created = 0;
         for (var entry : byBoard.entrySet()) {
-            List<FeeSchedule> boardSchedules = entry.getValue();
-            String orgId = boardSchedules.get(0).getOrgId();
-            String boardId = boardSchedules.get(0).getBoardId();
+            String orgId = entry.getValue().get(0).getOrgId();
+            String boardId = entry.getValue().get(0).getBoardId();
 
-            if (runs.statusOf(boardId, period).filter(s -> s == GenerationRunStore.Status.COMPLETED).isPresent()) {
+            // S3-01: la regla se evalúa POR CUOTA (granularidad cuota × periodo y D7).
+            List<FeeSchedule> pending = new ArrayList<>();
+            for (FeeSchedule s : entry.getValue()) {
+                if (runs.statusOf(s.getId(), period).filter(st -> st == GenerationRunStore.Status.COMPLETED).isPresent()) {
+                    continue;
+                }
+                if (source != GenerationRunStore.Source.SCHEDULED && !eligibility.eligibleForRecovery(s)) {
+                    log.info("ChargeGenerationJob: cuota {} fuera de ventana D7 para {} (día de pago {}); usar «Generar cargos»",
+                            s.getId(), period, s.getDueDayOfPeriod());
+                    continue;
+                }
+                pending.add(s);
+            }
+            if (pending.isEmpty()) {
                 skipped++;
                 continue;
             }
+
+            FeeSchedule current = null;
+            int boardCreated = 0;
             try {
-                runs.markRunning(orgId, boardId, period);
+                for (FeeSchedule s : pending) runs.markRunning(orgId, boardId, s.getId(), period, source);
                 var resolved = boards.boardUnits(boardId);
                 if (resolved == null || !Objects.equals(orgId, resolved.orgId())) {
                     log.error("ChargeGenerationJob: boardId={} omitido: el orgId del board no coincide con el de la cuota", boardId);
-                    runs.markFailed(boardId, period, "org mismatch");
+                    for (FeeSchedule s : pending) {
+                        runs.markFailed(orgId, boardId, s.getId(), period, source, GenerationRunStore.SYSTEM, 0, "org mismatch");
+                    }
                     failed++;
                     continue;
                 }
                 if (!resolved.active()) {
-                    runs.markCompleted(boardId, period, 0);
+                    for (FeeSchedule s : pending) {
+                        runs.markCompleted(orgId, boardId, s.getId(), period, source, GenerationRunStore.SYSTEM, 0);
+                    }
                     skipped++;
                     continue;
                 }
                 List<String> unitIds = resolved.units() == null ? List.of() : resolved.units().stream()
                         .filter(BoardInternalClient.UnitRef::active).map(BoardInternalClient.UnitRef::id)
                         .collect(Collectors.toList());
-                var outcome = charges.generateCharges(orgId, boardId, period, boardSchedules, unitIds);
-                runs.markCompleted(boardId, period, outcome.created().size());
-                created += outcome.created().size();
+                for (FeeSchedule s : pending) {
+                    current = s;
+                    var outcome = charges.generateCharges(orgId, boardId, period, List.of(s), unitIds);
+                    runs.markCompleted(orgId, boardId, s.getId(), period, source, GenerationRunStore.SYSTEM, outcome.created().size());
+                    boardCreated += outcome.created().size();
+                }
+                created += boardCreated;
                 ok++;
             } catch (Exception ex) {
                 log.error("ChargeGenerationJob: falló boardId={} periodo={}", boardId, period, ex);
-                try {
-                    runs.markFailed(boardId, period, ex.getClass().getSimpleName());
-                } catch (Exception inner) {
-                    log.error("Unhandled exception", inner);
+                created += boardCreated;
+                int partial = ex instanceof ChargeService.PartialGenerationException p ? p.created() : 0;
+                created += partial;
+                boolean reached = current == null;
+                for (FeeSchedule s : pending) {
+                    if (s == current) reached = true;
+                    if (!reached) continue; // ya quedó COMPLETED
+                    try {
+                        runs.markFailed(orgId, boardId, s.getId(), period, source, GenerationRunStore.SYSTEM,
+                                s == current ? partial : 0, ex.getClass().getSimpleName());
+                    } catch (Exception inner) {
+                        log.error("Unhandled exception", inner);
+                    }
                 }
                 failed++;
             }

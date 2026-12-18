@@ -1,0 +1,227 @@
+package com.condos.auth.service;
+
+import com.condos.auth.accounts.AuthAccount;
+import com.condos.auth.accounts.AuthAccountRepository;
+import com.condos.auth.api.UserApiClient;
+import com.condos.auth.api.UserApiClient.OrgAssignment;
+import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.Jwts;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+import org.springframework.web.server.ResponseStatusException;
+import reactor.core.publisher.Mono;
+
+import java.util.*;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
+
+/** S3-12 (SEC-06): QA-S3-12b/c y criterios de seguridad del cambio de contraseña/email. */
+class AccountManagementServiceTest {
+
+    AuthAccountRepository accounts = mock(AuthAccountRepository.class);
+    PasswordEncoder encoder = mock(PasswordEncoder.class);
+    UserApiClient userApi = mock(UserApiClient.class);
+    AccountAuditStore audit = mock(AccountAuditStore.class);
+    AccountManagementService svc = new AccountManagementService(accounts, encoder, userApi, audit);
+
+    static final String PWD = "gato verde en la azotea"; // frase sin apariencia de secreto (DoD gitleaks)
+
+    static Claims actor(String sub, String... orgRole) {
+        List<Map<String, String>> orgs = new ArrayList<>();
+        for (int i = 0; i < orgRole.length; i += 2) orgs.add(Map.of("orgId", orgRole[i], "role", orgRole[i + 1]));
+        Claims c = Jwts.claims().setSubject(sub);
+        c.put("orgs", orgs);
+        return c;
+    }
+
+    static AuthAccount account(String id, String email, Long ver) {
+        var a = new AuthAccount();
+        a.id = id;
+        a.email = email;
+        a.accountVersion = ver;
+        a.passwordHash = "h";
+        return a;
+    }
+
+    void targetIn(String id, String... orgRole) {
+        List<OrgAssignment> list = new ArrayList<>();
+        for (int i = 0; i < orgRole.length; i += 2) list.add(new OrgAssignment(orgRole[i], orgRole[i + 1], "ACTIVE", null));
+        when(userApi.getAssignmentsByUserId(id)).thenReturn(Mono.just(list));
+    }
+
+    @BeforeEach
+    void defaults() {
+        when(encoder.encode(anyString())).thenReturn("enc");
+    }
+
+    private static void assertStatus(Runnable r, HttpStatus st) {
+        assertThatThrownBy(r::run).isInstanceOfSatisfying(ResponseStatusException.class,
+                e -> assertThat(e.getStatusCode()).isEqualTo(st));
+    }
+
+    /** QA-S3-12b: admin en A + condómino en B → 403 sobre el admin de B (password y email). */
+    @Test
+    void adminInAAndCondominoInBCannotTakeOverAdminOfB() {
+        targetIn("admB", "B", "ADMINISTRADOR");
+        var a = actor("mix", "A", "ADMINISTRADOR", "B", "CONDOMINO");
+        assertStatus(() -> svc.changePasswordOf(a, "admB", PWD, "r"), HttpStatus.FORBIDDEN);
+        assertStatus(() -> svc.changeEmailOf(a, "admB", "x@example.com", "r"), HttpStatus.FORBIDDEN);
+        verify(accounts, never()).save(any());
+        verify(userApi, never()).updateEmail(any(), any());
+    }
+
+    /** QA-S3-12b: admin sobre operativo exclusivo de su org → OK, sube versión y audita. */
+    @Test
+    void adminChangesPasswordOfExclusiveOperativo() {
+        targetIn("op1", "A", "OPERATIVO");
+        var acc = account("op1", "op@example.com", 3L);
+        when(accounts.findById("op1")).thenReturn(Optional.of(acc));
+        svc.changePasswordOf(actor("adm", "A", "ADMINISTRADOR"), "op1", PWD, "req-1");
+        assertThat(acc.passwordHash).isEqualTo("enc");
+        assertThat(acc.accountVersion).isEqualTo(4L);
+        verify(audit).record("adm", "op1", AccountAuditStore.Action.PASSWORD, "req-1");
+    }
+
+    /** QA-S3-12b: par (admin sobre admin), objetivo en otra org también, y SUPERADMIN → 403. */
+    @Test
+    void peerOtherOrgAndSuperadminAreDenied() {
+        var adm = actor("adm", "A", "ADMINISTRADOR");
+        targetIn("peer", "A", "ADMINISTRADOR");
+        assertStatus(() -> svc.changePasswordOf(adm, "peer", PWD, "r"), HttpStatus.FORBIDDEN);
+        targetIn("shared", "A", "OPERATIVO", "B", "CONDOMINO");
+        assertStatus(() -> svc.changePasswordOf(adm, "shared", PWD, "r"), HttpStatus.FORBIDDEN);
+        targetIn("root", "R", "SUPERADMIN");
+        assertStatus(() -> svc.changePasswordOf(adm, "root", PWD, "r"), HttpStatus.FORBIDDEN);
+        // un supervisor tampoco cambia a un administrador
+        targetIn("adm2", "A", "ADMINISTRADOR");
+        assertStatus(() -> svc.changePasswordOf(actor("sup", "A", "SUPERVISOR"), "adm2", PWD, "r"), HttpStatus.FORBIDDEN);
+        verify(accounts, never()).save(any());
+    }
+
+    /** Objetivo inexistente → el mismo 403 (no revela nada); user-api caído → 503 (fail-closed). */
+    @Test
+    void unknownTargetIs403AndUserApiDownIs503() {
+        when(userApi.getAssignmentsByUserId("ghost")).thenReturn(Mono.just(List.of()));
+        assertStatus(() -> svc.changePasswordOf(actor("adm", "A", "ADMINISTRADOR"), "ghost", PWD, "r"), HttpStatus.FORBIDDEN);
+        when(userApi.getAssignmentsByUserId("op1")).thenReturn(Mono.error(new IllegalStateException("down")));
+        assertStatus(() -> svc.changePasswordOf(actor("adm", "A", "ADMINISTRADOR"), "op1", PWD, "r"), HttpStatus.SERVICE_UNAVAILABLE);
+        verify(accounts, never()).save(any());
+    }
+
+    /** SUPERADMIN cambia a cualquiera (incluido otro SUPERADMIN) sin consultar user-api. */
+    @Test
+    void superadminCanChangeAnyone() {
+        var acc = account("root2", "r2@example.com", null);
+        when(accounts.findById("root2")).thenReturn(Optional.of(acc));
+        svc.changePasswordOf(actor("root", "R", "SUPERADMIN"), "root2", PWD, "r");
+        assertThat(acc.accountVersion).isEqualTo(2L);
+        verify(userApi, never()).getAssignmentsByUserId(any());
+    }
+
+    /** QA-S3-12c: email sube accountVersion, se propaga a user-api primero; duplicado → 409. */
+    @Test
+    void emailChangeBumpsVersionPropagatesAndRejectsDuplicates() {
+        targetIn("op1", "A", "OPERATIVO");
+        var acc = account("op1", "op@example.com", 5L);
+        when(accounts.findById("op1")).thenReturn(Optional.of(acc));
+        when(accounts.findByEmail("new@example.com")).thenReturn(Optional.empty());
+        when(userApi.updateEmail("op1", "new@example.com")).thenReturn(Mono.empty());
+        svc.changeEmailOf(actor("adm", "A", "ADMINISTRADOR"), "op1", " New@Example.com ", "r");
+        assertThat(acc.email).isEqualTo("new@example.com");
+        assertThat(acc.accountVersion).isEqualTo(6L);
+        var order = inOrder(userApi, accounts);
+        order.verify(userApi).updateEmail("op1", "new@example.com");
+        order.verify(accounts).save(acc);
+        verify(audit).record("adm", "op1", AccountAuditStore.Action.EMAIL, "r");
+
+        when(accounts.findByEmail("taken@example.com")).thenReturn(Optional.of(account("other", "taken@example.com", 1L)));
+        assertStatus(() -> svc.changeEmailOf(actor("adm", "A", "ADMINISTRADOR"), "op1", "taken@example.com", "r"), HttpStatus.CONFLICT);
+    }
+
+    /** Si user-api rechaza el email (409), auth-api no cambia nada y responde el mismo error. */
+    @Test
+    void userApiRejectionLeavesNoPartialState() {
+        targetIn("op1", "A", "OPERATIVO");
+        var acc = account("op1", "op@example.com", 5L);
+        when(accounts.findById("op1")).thenReturn(Optional.of(acc));
+        when(accounts.findByEmail(anyString())).thenReturn(Optional.empty());
+        when(userApi.updateEmail(any(), any())).thenReturn(Mono.error(
+                WebClientResponseException.create(409, "Conflict", null, null, null)));
+        assertStatus(() -> svc.changeEmailOf(actor("adm", "A", "ADMINISTRADOR"), "op1", "n@example.com", "r"), HttpStatus.CONFLICT);
+        when(userApi.updateEmail(any(), any())).thenReturn(Mono.error(new IllegalStateException("timeout")));
+        assertStatus(() -> svc.changeEmailOf(actor("adm", "A", "ADMINISTRADOR"), "op1", "n@example.com", "r"), HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(acc.email).isEqualTo("op@example.com");
+        assertThat(acc.accountVersion).isEqualTo(5L);
+        verify(accounts, never()).save(any());
+        verify(audit, never()).record(any(), any(), any(), any());
+    }
+
+    /** PATCH /auth/me/password: con la contraseña actual; 401 si no coincide. */
+    @Test
+    void ownPasswordRequiresCurrent() {
+        var acc = account("u1", "u@example.com", 1L);
+        when(accounts.findById("u1")).thenReturn(Optional.of(acc));
+        when(encoder.matches("bad", "h")).thenReturn(false);
+        when(encoder.matches(eq("good"), anyString())).thenReturn(true);
+        assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "bad", PWD, "r"), HttpStatus.UNAUTHORIZED);
+        svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "good", PWD, "r");
+        assertThat(acc.accountVersion).isEqualTo(2L);
+        verify(audit).record("u1", "u1", AccountAuditStore.Action.PASSWORD, "r");
+        assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "good", " ", "r"), HttpStatus.BAD_REQUEST);
+    }
+
+    /** S3-16 (D9): la política aplica en cambios por admin y en /me/password. */
+    @Test
+    void passwordPolicyIsEnforced() {
+        targetIn("op1", "A", "OPERATIVO");
+        var acc = account("op1", "operador@example.com", 1L);
+        when(accounts.findById("op1")).thenReturn(Optional.of(acc));
+        var adm = actor("adm", "A", "ADMINISTRADOR");
+        assertThatThrownBy(() -> svc.changePasswordOf(adm, "op1", "corta", "r"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).contains("10 caracteres");
+                });
+        assertStatus(() -> svc.changePasswordOf(adm, "op1", "1234567890", "r"), HttpStatus.BAD_REQUEST);
+        assertStatus(() -> svc.changePasswordOf(adm, "op1", "soyoperador2026", "r"), HttpStatus.BAD_REQUEST);
+        verify(accounts, never()).save(any());
+
+        var me = account("u1", "u@example.com", 1L);
+        when(accounts.findById("u1")).thenReturn(Optional.of(me));
+        when(encoder.matches(eq("actual"), anyString())).thenReturn(true);
+        assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "actual", "qwertyuiop", "r"), HttpStatus.BAD_REQUEST);
+        // la nueva igual a la actual → 400
+        when(encoder.matches(eq(PWD), anyString())).thenReturn(true);
+        assertStatus(() -> svc.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "actual", PWD, "r"), HttpStatus.BAD_REQUEST);
+    }
+
+    /** S3-SEC-04: 5 fallos de la contraseña actual → 429 durante 15 minutos (por usuario). */
+    @Test
+    void ownPasswordAttemptsAreLimited() {
+        var clock = new java.util.concurrent.atomic.AtomicReference<>(java.time.Instant.parse("2026-12-17T12:00:00Z"));
+        java.time.Clock c = new java.time.Clock() {
+            public java.time.ZoneId getZone() { return java.time.ZoneOffset.UTC; }
+            public java.time.Clock withZone(java.time.ZoneId z) { return this; }
+            public java.time.Instant instant() { return clock.get(); }
+        };
+        var limited = new AccountManagementService(accounts, encoder, userApi, audit, c);
+        when(accounts.findById("u1")).thenReturn(Optional.of(account("u1", "u@example.com", 1L)));
+        when(encoder.matches(eq("mala"), anyString())).thenReturn(false);
+        when(encoder.matches(eq("buena"), anyString())).thenReturn(true);
+        for (int i = 0; i < 5; i++) {
+            assertStatus(() -> limited.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "mala", PWD, "r"), HttpStatus.UNAUTHORIZED);
+        }
+        assertStatus(() -> limited.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "buena", PWD, "r"), HttpStatus.TOO_MANY_REQUESTS);
+        // otro usuario no se ve afectado
+        when(accounts.findById("u2")).thenReturn(Optional.of(account("u2", "v@example.com", 1L)));
+        limited.changeOwnPassword(actor("u2", "A", "CONDOMINO"), "buena", PWD, "r");
+        clock.set(clock.get().plusSeconds(16 * 60));
+        limited.changeOwnPassword(actor("u1", "A", "CONDOMINO"), "buena", PWD, "r");
+    }
+}

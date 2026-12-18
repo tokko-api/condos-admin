@@ -1,0 +1,69 @@
+# =====================================================================
+# Overlay LOCAL (S3-11). Se usa SIEMPRE junto con el compose de producción y el overlay de MinIO:
+#   deploy/docker-compose.prod.yml + deploy/docker-compose.minio.yml + deploy/local/docker-compose.local.yml
+# Lo invoca deploy/local/up.sh (no a mano). Rutas relativas a deploy/ (directorio del primer -f).
+#
+# Diferencias con prod (todo lo demás es idéntico, así el entorno local prueba lo que se despliega):
+#  - Traefik publica SOLO en 127.0.0.1:8080/8443 (Podman rootless no publica < 1024 sin sysctl y el
+#    entorno con datos de prueba no se expone a la red), sin ACME y con el certificado de mkcert.
+#  - deploy/local/traefik/dynamic.yml: hosts *.condomina.localhost, SIN HSTS, mismas exclusiones,
+#    mismo r-auth-login con límite de intentos.
+#  - APIs con SPRING_PROFILES_ACTIVE=local (cuenta sembrada superadmin@system.local) y puerto 8080.
+#  - Redes con nombre propio (no se mezclan con las condos_* de otros stacks).
+#  - La web solo se levanta con el perfil `web` (up.sh --with-web).
+# =====================================================================
+services:
+  traefik:
+    command: !override
+      - "--api.dashboard=false"
+      - "--ping=true"
+      - "--global.sendanonymoususage=false"
+      - "--global.checknewversion=false"
+      - "--log.level=INFO"
+      - "--accesslog=true"
+      - "--entrypoints.web.address=:80"
+      # Redirige a https en el puerto 8443 del host (no al 443).
+      - "--entrypoints.web.http.redirections.entrypoint.to=:8443"
+      - "--entrypoints.web.http.redirections.entrypoint.scheme=https"
+      - "--entrypoints.websecure.address=:443"
+      - "--entrypoints.websecure.http.middlewares=security-headers@file"
+      - "--entrypoints.websecure.http.aliasHeadersStrategy=delete"
+      - "--entrypoints.websecure.http.encodedCharacters.allowEncodedSlash=false"
+      - "--entrypoints.websecure.http.encodedCharacters.allowEncodedBackSlash=false"
+      - "--entrypoints.websecure.http.encodedCharacters.allowEncodedSemicolon=false"
+      - "--entrypoints.websecure.http.encodedCharacters.allowEncodedPercent=false"
+      - "--entrypoints.websecure.http.encodedCharacters.allowEncodedNullCharacter=false"
+      - "--providers.file.directory=/etc/traefik/dynamic"
+      - "--providers.file.watch=false"
+    ports: !override
+      - "127.0.0.1:8080:80"
+      - "127.0.0.1:8443:443"
+    volumes: !override
+      - ./local/traefik:/etc/traefik/dynamic:ro
+      # Solo el certificado y la llave del HOST (nunca la CA de mkcert).
+      - ./local/certs:/etc/traefik/certs:ro
+
+  auth-api:
+    environment: &local-env
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_PORT: "8080"
+  user-api:
+    environment: *local-env
+  tenant-api:
+    environment: *local-env
+  board-api:
+    environment:
+      SPRING_PROFILES_ACTIVE: local
+      SERVER_PORT: "8080"
+      PUBLIC_API_BASE: https://api.condomina.localhost:8443
+  billing-api:
+    environment: *local-env
+
+  frontend:
+    profiles: ["web"]
+
+networks:
+  edge:
+    name: ${PROJECT_NAME:?PROJECT_NAME lo define up.sh}_edge
+  backend:
+    name: ${PROJECT_NAME:?PROJECT_NAME lo define up.sh}_backend

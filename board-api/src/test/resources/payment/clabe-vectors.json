@@ -1,0 +1,27 @@
+{
+  "_nota": "Vectores de QA (S3-04). Sintéticos de baja entropía salvo el ejemplo público de documentación (032). Los leen el test Java de board-api y el test TS del frontend; copiados idénticos.",
+  "valid": [
+    { "clabe": "032180000118359719", "bank": "IXE" },
+    { "clabe": "002180000000000012", "bank": "Banamex" },
+    { "clabe": "012180000000000015", "bank": "BBVA México" },
+    { "clabe": "014027000000000011", "bank": "Santander" },
+    { "clabe": "072580000000000011", "bank": "Banorte" },
+    { "clabe": "646180000000000012", "bank": "STP" },
+    { "clabe": "012180001234567899", "bank": "BBVA México" }
+  ],
+  "invalid": [
+    { "clabe": "032180000118359718", "reason": "CHECK_DIGIT" },
+    { "clabe": "002180000000000013", "reason": "CHECK_DIGIT" },
+    { "clabe": "032180000118359791", "reason": "CHECK_DIGIT" },
+    { "clabe": "012180001234567898", "reason": "CHECK_DIGIT" },
+    { "clabe": "03218000011835971", "reason": "LENGTH" },
+    { "clabe": "0321800001183597190", "reason": "LENGTH" },
+    { "clabe": "03218000011835971A", "reason": "FORMAT" },
+    { "clabe": "032-180-000118359719", "reason": "FORMAT" },
+    { "clabe": "٠٣٢١٨٠٠٠٠١١٨٣٥٩٧١٩", "reason": "FORMAT" },
+    { "clabe": "０３２１８００００１１８３５９７１９", "reason": "FORMAT" },
+    { "clabe": "000000000000000000", "reason": "UNKNOWN_BANK" },
+    { "clabe": " 032180000118359719", "reason": "FORMAT" },
+    { "clabe": "", "reason": "LENGTH" }
+  ]
+}

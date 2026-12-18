@@ -1,6 +1,7 @@
 package com.condos.auth.api;
 
 import com.condos.auth.accounts.AuthAccountRepository;
+import com.condos.auth.service.AccountManagementService;
 import com.condos.shared.security.JwtService;
 import com.condos.shared.security.JwtService.OrgRole;
 import io.swagger.v3.oas.annotations.Operation;
@@ -26,15 +27,18 @@ public class AuthController {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwt;
     private final UserApiClient userApi;
+    private final AccountManagementService management;
 
     public AuthController(AuthAccountRepository accounts,
                           PasswordEncoder passwordEncoder,
                           JwtService jwt,
-                          UserApiClient userApi) {
+                          UserApiClient userApi,
+                          AccountManagementService management) {
         this.accounts = accounts;
         this.passwordEncoder = passwordEncoder;
         this.jwt = jwt;
         this.userApi = userApi;
+        this.management = management;
     }
 
     // ===== DTOs =====
@@ -98,31 +102,37 @@ public class AuthController {
 
     @Operation(summary = "Quién soy", security = { @SecurityRequirement(name = "bearerAuth") })
     @GetMapping("/me")
-    public Map<String,Object> me(@RequestHeader("Authorization") String authorization) {
-        if (authorization == null || !authorization.startsWith("Bearer ")) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+    public Map<String,Object> me(@RequestHeader(value = "Authorization", required = false) String authorization) {
+        // SEC-25: sin token, token inválido o sin sub → 401 (antes, 500 por cabecera faltante o claims nulos).
+        var claims = claims(authorization);
+        String userId = claims.getSubject();
+        if (userId == null || userId.isBlank()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        String email  = claims.get("email") instanceof String e ? e : null;
+        List<Map<String, String>> orgsFromToken = new ArrayList<>();
+        if (claims.get("orgs") instanceof Collection<?> col) {
+            for (Object o : col) {
+                if (o instanceof Map<?, ?> m && m.get("orgId") != null && m.get("role") != null) {
+                    orgsFromToken.add(Map.of("orgId", String.valueOf(m.get("orgId")), "role", String.valueOf(m.get("role"))));
+                }
+            }
         }
-        var jws = jwt.parse(authorization.substring(7));
-        String userId = jws.getBody().getSubject();
-        String email  = (String) jws.getBody().get("email");
-        @SuppressWarnings("unchecked")
-        List<Map<String, String>> orgsFromToken = (List<Map<String, String>>) jws.getBody().get("orgs");
-        Long ver = ((Number) jws.getBody().get("ver")).longValue();
+        long ver = claims.get("ver") instanceof Number n ? n.longValue() : 1L;
 
         // --- Enriquecer con nombres de colonia ---
         Map<String, String> nameByOrg = new HashMap<>();
-        try {
-            // Asegúrate de que UserApiClient devuelva también orgName
-            var assignments = userApi.getAssignmentsByEmail(email).block(Duration.ofSeconds(3));
-            if (assignments != null) {
-                assignments.forEach(a -> {
-                    String id = a.orgId();
-                    String nm = a.orgName() != null && !a.orgName().isBlank() ? a.orgName() : id;
-                    nameByOrg.put(id, nm);
-                });
+        if (email != null) {
+            try {
+                var assignments = userApi.getAssignmentsByEmail(email).block(Duration.ofSeconds(3));
+                if (assignments != null) {
+                    assignments.forEach(a -> {
+                        String id = a.orgId();
+                        String nm = a.orgName() != null && !a.orgName().isBlank() ? a.orgName() : id;
+                        if (id != null) nameByOrg.put(id, nm);
+                    });
+                }
+            } catch (Exception ex) {
+                // si falla el user-api, devolvemos los IDs como fallback
             }
-        } catch (Exception ignored) {
-            // si falla el user-api, devolvemos los IDs como fallback
         }
 
         List<Map<String, String>> orgs = orgsFromToken.stream()
@@ -134,12 +144,12 @@ public class AuthController {
                 })
                 .toList();
 
-        return Map.of(
-                "id", userId,
-                "email", email,
-                "orgs", orgs,
-                "ver", ver
-        );
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", userId);
+        out.put("email", email);
+        out.put("orgs", orgs);
+        out.put("ver", ver);
+        return out;
     }
 
     // ===== Helpers =====
@@ -180,117 +190,57 @@ public class AuthController {
 
     public record ChangePasswordReq(String newPassword) {}
     public record ChangeEmailReq(String newEmail) {}
+    public record ChangeOwnPasswordReq(String currentPassword, String newPassword) {}
 
+    /** S3-12 (SEC-06): solo SUPERADMIN o rango estrictamente mayor en TODAS las orgs del objetivo. */
     @PatchMapping("/users/{id}/password")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void changePassword(
-            @RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Request-Id", required = false) String requestId,
             @PathVariable String id,
             @RequestBody ChangePasswordReq req
     ) {
-        if (authorization == null || !authorization.startsWith("Bearer ")) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
-        }
-
-        var jws = jwt.parse(authorization.substring(7));
-
-        @SuppressWarnings("unchecked")
-        List<Map<String, String>> requesterOrgs =
-                (List<Map<String, String>>) jws.getBody().get("orgs");
-
-        boolean isSuper = requesterOrgs.stream()
-                .anyMatch(o -> "SUPERADMIN".equalsIgnoreCase(o.get("role")));
-
-        boolean isAdmin = requesterOrgs.stream()
-                .anyMatch(o -> "ADMINISTRADOR".equalsIgnoreCase(o.get("role")));
-
-        // ===== Si no es super ni admin → prohibido =====
-        if (!isSuper && !isAdmin) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "not allowed");
-        }
-
-        // ===== Si es admin, verificar que el target pertenece a alguna de sus orgs =====
-        if (!isSuper) {
-            var targetAssignments = userApi.getAssignmentsByUserId(id).block();
-            boolean sameOrg = targetAssignments.stream().anyMatch(ta ->
-                    requesterOrgs.stream().anyMatch(ro ->
-                            ro.get("orgId").equals(ta.orgId())
-                    )
-            );
-            if (!sameOrg) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "not allowed (different org)");
-            }
-        }
-
-        // ===== Validar password =====
-        if (req.newPassword() == null || req.newPassword().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "password required");
-        }
-
-        var acc = accounts.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "account not found"));
-
-        acc.passwordHash = passwordEncoder.encode(req.newPassword().trim());
-        acc.accountVersion = acc.accountVersion == null ? 1L : acc.accountVersion + 1;
-
-        accounts.save(acc);
+        management.changePasswordOf(claims(authorization), id, req == null ? null : req.newPassword(), requestId(requestId));
     }
+
+    /** S3-12 (SEC-06): misma regla; sube accountVersion, 409 si el email está en uso y se propaga a user-api. */
     @PatchMapping("/users/{id}/email")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void changeEmail(
-            @RequestHeader("Authorization") String authorization,
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Request-Id", required = false) String requestId,
             @PathVariable String id,
             @RequestBody ChangeEmailReq req
     ) {
+        management.changeEmailOf(claims(authorization), id, req == null ? null : req.newEmail(), requestId(requestId));
+    }
+
+    /** S3-12: el propio usuario cambia su contraseña con la actual (401 si no coincide). */
+    @PatchMapping("/me/password")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void changeOwnPassword(
+            @RequestHeader(value = "Authorization", required = false) String authorization,
+            @RequestHeader(value = "X-Request-Id", required = false) String requestId,
+            @RequestBody ChangeOwnPasswordReq req
+    ) {
+        management.changeOwnPassword(claims(authorization), req == null ? null : req.currentPassword(),
+                req == null ? null : req.newPassword(), requestId(requestId));
+    }
+
+    private io.jsonwebtoken.Claims claims(String authorization) {
         if (authorization == null || !authorization.startsWith("Bearer ")) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
-
-        var jws = jwt.parse(authorization.substring(7));
-        @SuppressWarnings("unchecked")
-        List<Map<String, String>> requesterOrgs =
-                (List<Map<String, String>>) jws.getBody().get("orgs");
-
-        boolean isSuper = requesterOrgs.stream()
-                .anyMatch(o -> "SUPERADMIN".equalsIgnoreCase(o.get("role")));
-
-        boolean isAdmin = requesterOrgs.stream()
-                .anyMatch(o -> "ADMINISTRADOR".equalsIgnoreCase(o.get("role")));
-
-        // SUPERADMIN puede todo
-        if (!isSuper) {
-            if (!isAdmin) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "not allowed");
-            }
-
-            // ADMIN solo si el target pertenece a su org
-            var targetAssignments = userApi.getAssignmentsByUserId(id).block();
-            boolean sameOrg = targetAssignments.stream().anyMatch(ta ->
-                    requesterOrgs.stream().anyMatch(ro ->
-                            ro.get("orgId").equals(ta.orgId())
-                    )
-            );
-            if (!sameOrg) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "not allowed (different org)");
-            }
+        try {
+            return jwt.parse(authorization.substring(7)).getBody();
+        } catch (io.jsonwebtoken.JwtException | IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
+    }
 
-        if (req.newEmail() == null || req.newEmail().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "email required");
-        }
-
-        String normalized = normEmail(req.newEmail());
-
-        accounts.findByEmail(normalized).ifPresent(existing -> {
-            if (!existing.id.equals(id)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "email already in use");
-            }
-        });
-
-        var acc = accounts.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "account not found"));
-
-        acc.email = normalized;
-        accounts.save(acc);
+    private static String requestId(String header) {
+        if (header != null && header.matches("[A-Za-z0-9._-]{1,64}")) return header;
+        return UUID.randomUUID().toString();
     }
 }

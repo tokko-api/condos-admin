@@ -66,6 +66,10 @@ public class UserService {
             final String pwd = (req.tempPassword() == null || req.tempPassword().isBlank())
                     ? Passwords.generateSecure(12)
                     : req.tempPassword();
+            // S3-16 (D9): 400 con el motivo antes de provisionar la cuenta en auth-api.
+            com.condos.shared.security.PasswordPolicy.violation(pwd, email).ifPresent(msg -> {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, msg);
+            });
             accountId = authApiClient.provisionAccount(email, pwd);
         } else {
             accountId = authApiClient.findAccountIdByEmail(email)

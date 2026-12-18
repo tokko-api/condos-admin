@@ -6,6 +6,8 @@
 #                 5 imágenes sha-<7> existan y que vX.Y.Z NO exista (nunca se sobrescribe).
 #   2. promote  : environment `production` (aprobación de Jorge). Re-etiqueta sha-<7> -> vX.Y.Z
 #                 SIN recompilar y verifica que el digest sea EXACTAMENTE el que pasó CI.
+# S3-10: sha-<7> es un índice amd64+arm64; `imagetools create` con una sola fuente conserva el digest
+# del índice, así que la comparación de digest sigue valiendo. resolve exige las dos plataformas.
 # No se recompila en el tag: si sha-<7> no existe (CI en main aún corriendo o falló), el release
 # falla con un mensaje claro; se vuelve a lanzar con "Re-run" cuando backend-ci esté verde.
 # El despliegue NO lo hace este workflow: deploy.sh en el servidor (o deploy.yml).
@@ -81,7 +83,12 @@ jobs:
             if docker buildx imagetools inspect "${IMAGE_PREFIX}-${svc}:${TAG}" >/dev/null 2>&1; then
               echo "::error::${IMAGE_PREFIX}-${svc}:${TAG} ya existe: los tags de release son inmutables"; exit 1
             fi
-            echo "${svc}: ${d}"
+            # S3-10: el índice debe traer amd64 y arm64 (prod en amd64, entorno local en Apple Silicon).
+            plats="$(docker buildx imagetools inspect "$src" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}} {{end}}')"
+            if [[ " $plats " != *" linux/amd64 "* || " $plats " != *" linux/arm64 "* ]]; then
+              echo "::error::$src no es multi-arquitectura (plataformas: $plats)"; exit 1
+            fi
+            echo "${svc}: ${d} (${plats})"
           done
 
   promote:

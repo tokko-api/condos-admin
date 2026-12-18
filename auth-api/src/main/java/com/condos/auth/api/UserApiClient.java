@@ -85,6 +85,21 @@ public class UserApiClient {
                 .collectList();
     }
 
+    /**
+     * S3-12 (SEC-06): propaga el cambio de email a user-api ({@code PUT /internal/users/{id}/email}). Los 4xx se
+     * devuelven como {@link WebClientResponseException} con su estado (409 email en uso, 404, 400).
+     */
+    public Mono<Void> updateEmail(String userId, String email) {
+        return http.put()
+                .uri(uri -> uri.path("/internal/users/{id}/email").build(userId))
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("X-Internal-Secret", internalSecret)
+                .bodyValue(java.util.Map.of("email", email))
+                .retrieve()
+                .toBodilessEntity()
+                .then();
+    }
+
     /** DTO alineado con el user-api (orgId como String) */
     public record OrgAssignment(String orgId, String role, String status, String orgName) {
         public boolean isActive() { return "ACTIVE".equalsIgnoreCase(status); }

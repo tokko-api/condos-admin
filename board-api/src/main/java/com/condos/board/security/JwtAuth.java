@@ -132,6 +132,18 @@ public class JwtAuth {
                 .anyMatch(u -> boardId.equals(u.getBoardId()));
     }
 
+    /**
+     * S3-04: residente ACTIVO del board (unidad ACTIVE con residentUserId == sub) y la unidad es de la org del
+     * board. Board inexistente → false (mismo 403 que un board ajeno).
+     */
+    public boolean isActiveResidentOfBoard(Authentication auth, String boardId) {
+        if (boardId == null || auth == null || !auth.isAuthenticated() || auth.getName() == null) return false;
+        var board = boards.findById(boardId).orElse(null);
+        if (board == null) return false;
+        return units.findByBoardIdAndResidentUserIdAndStatus(boardId, auth.getName(), com.condos.board.model.UnitStatus.ACTIVE)
+                .stream().anyMatch(u -> java.util.Objects.equals(u.getOrgId(), board.orgId));
+    }
+
     /** ¿Es el operativo asignado a esta tarea/incidencia? Le permite cambiar su propio status. */
     public boolean isAssignedToTask(Authentication auth, String taskId) {
         if (taskId == null || auth == null || !auth.isAuthenticated()) return false;
