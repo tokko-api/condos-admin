@@ -81,6 +81,33 @@ class InternalSecretFilterTest {
         assertThatThrownBy(j::validateSecret).isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("JWT_SECRET").hasMessageNotContaining("too-short");
         org.springframework.test.util.ReflectionTestUtils.setField(j, "secret", SECRET);
+        // S4-02: sin URL de auth-api el modo remote (por defecto) no arranca; aquí solo se prueba JWT_SECRET.
+        org.springframework.test.util.ReflectionTestUtils.setField(j, "versionMode", "off");
         j.validateSecret();
+    }
+
+    /** S4-02: varios pares; cada secreto da INTERNAL_SERVICE + su autoridad de par, y un secreto ajeno da 401. */
+    @Test
+    void peersGetTheirOwnAuthority() throws Exception {
+        String a = "a".repeat(32), b = "b".repeat(32);
+        var f = InternalSecretFilter.ofPeers(java.util.Map.of("INTERNAL_A_SECRET", a, "INTERNAL_B_SECRET", b));
+        for (String[] c : new String[][]{{a, "INTERNAL_A_SECRET"}, {b, "INTERNAL_B_SECRET"}}) {
+            SecurityContextHolder.clearContext();
+            var req = new MockHttpServletRequest("GET", "/internal/accounts/u1/version");
+            req.addHeader(InternalSecretFilter.HEADER, c[0]);
+            var chain = new MockFilterChain();
+            f.doFilter(req, new MockHttpServletResponse(), chain);
+            assertThat(chain.getRequest()).isNotNull();
+            assertThat(SecurityContextHolder.getContext().getAuthentication().getAuthorities())
+                    .extracting(Object::toString)
+                    .containsExactlyInAnyOrder(InternalSecretFilter.AUTHORITY, InternalSecretFilter.peerAuthority(c[1]));
+        }
+        var req = new MockHttpServletRequest("GET", "/internal/accounts/u1/version");
+        req.addHeader(InternalSecretFilter.HEADER, "c".repeat(32));
+        var res = new MockHttpServletResponse();
+        f.doFilter(req, res, new MockFilterChain());
+        assertThat(res.getStatus()).isEqualTo(401);
+        assertThatThrownBy(() -> InternalSecretFilter.ofPeers(java.util.Map.of("INTERNAL_A_SECRET", a, "INTERNAL_C_SECRET", "corto")))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("INTERNAL_C_SECRET");
     }
 }

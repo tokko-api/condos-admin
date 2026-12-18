@@ -13,6 +13,7 @@ import static org.springframework.http.HttpStatus.NOT_FOUND;
 
 @Service
 @RequiredArgsConstructor
+@lombok.extern.slf4j.Slf4j
 public class AccountsService {
 
     private final AuthAccountRepository repo;
@@ -31,6 +32,23 @@ public class AccountsService {
 
         repo.save(acc);
         return new Resp(acc.id, acc.email);
+    }
+
+    /**
+     * S4-02 (SEC-12, parte): sube {@code accountVersion}; todo token emitido antes deja de servir en ≤ 60 s
+     * en todos los servicios. Lo llama user-api al suspender o archivar a un usuario.
+     */
+    public long revokeSessions(String id) {
+        var acc = repo.findById(id).orElseThrow(() -> new ResponseStatusException(NOT_FOUND, "account not found"));
+        acc.accountVersion = acc.accountVersion == null ? 2L : acc.accountVersion + 1;
+        repo.save(acc);
+        log.info("Sesiones revocadas: cuenta {} pasa a la versión {}", id, acc.accountVersion);
+        return acc.accountVersion;
+    }
+
+    /** S4-02: versión vigente de la cuenta (para el endpoint interno y la verificación local). */
+    public java.util.Optional<Long> currentVersion(String id) {
+        return repo.findById(id).map(a -> a.accountVersion == null ? 1L : a.accountVersion);
     }
 
     public Resp byEmail(String email) {

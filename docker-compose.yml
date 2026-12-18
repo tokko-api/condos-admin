@@ -166,6 +166,10 @@ services:
       # S2-02 / A5: secreto del par auth-api <-> user-api (>= 24 bytes, sin default).
       INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET is required}
       USER_API_INTERNAL_URL: http://user-api:8080
+      # S4-02 (SEC-12): un secreto por par servicio -> auth-api (versión de cuenta)
+      INTERNAL_AUTH_TENANT_SECRET: ${INTERNAL_AUTH_TENANT_SECRET:?INTERNAL_AUTH_TENANT_SECRET is required}
+      INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET is required}
+      INTERNAL_AUTH_BILLING_SECRET: ${INTERNAL_AUTH_BILLING_SECRET:?INTERNAL_AUTH_BILLING_SECRET is required}
     networks:
       - default
     healthcheck:
@@ -196,6 +200,9 @@ services:
       JWT_EXPIRES_MINUTES: ${JWT_EXPIRES_MINUTES:-240}
       # S2-02b (SEC-24): orígenes CORS explícitos (sin localhost en prod)
       APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
+      # S4-02: verificación del claim ver contra auth-api
+      INTERNAL_AUTH_TENANT_SECRET: ${INTERNAL_AUTH_TENANT_SECRET:?INTERNAL_AUTH_TENANT_SECRET is required}
+      AUTH_API_INTERNAL_URL: http://auth-api:8080
     networks:
       - default
     healthcheck:
@@ -206,6 +213,8 @@ services:
       start_period: 30s
     depends_on:
       mongo:
+        condition: service_healthy
+      auth-api:
         condition: service_healthy
 
   # ===========================================
@@ -268,6 +277,8 @@ services:
       MINIO_SERVICE_SECRET_KEY: ${MINIO_SERVICE_SECRET_KEY:?MINIO_SERVICE_SECRET_KEY is required}
       # S2-06 / A5: secreto del par billing-api -> board-api (>= 24 bytes, sin default)
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET is required}
+      INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET is required}
+      AUTH_API_INTERNAL_URL: http://auth-api:8080
     networks:
       - default
     healthcheck:
@@ -281,6 +292,8 @@ services:
         condition: service_healthy
       minio-init:
         condition: service_completed_successfully
+      auth-api:
+        condition: service_healthy
 
   billing-api:
     build:
@@ -302,6 +315,8 @@ services:
       # S2-06: endpoint interno de unidades (job de generación de cargos)
       BOARD_API_INTERNAL_URL: http://board-api:8080
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET is required}
+      INTERNAL_AUTH_BILLING_SECRET: ${INTERNAL_AUTH_BILLING_SECRET:?INTERNAL_AUTH_BILLING_SECRET is required}
+      AUTH_API_INTERNAL_URL: http://auth-api:8080
       MAILGUN_API_KEY: ${MAILGUN_API_KEY:-}
       MAILGUN_DOMAIN: ${MAILGUN_DOMAIN:-}
       MAIL_FROM: ${MAIL_FROM:-noreply@lokaly.site}

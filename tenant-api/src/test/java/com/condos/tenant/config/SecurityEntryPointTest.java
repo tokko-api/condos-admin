@@ -41,6 +41,12 @@ class SecurityEntryPointTest {
     @EnableWebSecurity
     @Import({SecurityConfig.class, JwtAuthFilter.class, SecurityEntryPointTest.Probe.class})
     static class Cfg {
+        /** S4-02: doble del verificador de ver (la versión vigente de todas las cuentas es 1). */
+        @Bean
+        com.condos.shared.security.AccountVersionChecker accountVersionChecker() {
+            return (sub, ver) -> ver >= 1;
+        }
+
         @Bean
         JwtService jwtService() {
             return jwt(5L);
@@ -88,6 +94,15 @@ class SecurityEntryPointTest {
     @Test
     void invalidTokenIs401() throws Exception {
         mvc.perform(get("/condos/api/probe").header("Authorization", "Bearer not-a-jwt"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    /** S4-02 (SEC-12): token auténtico con ver anterior al accountVersion vigente → 401. */
+    @Test
+    void staleAccountVersionIs401() throws Exception {
+        String stale = jwt(5L).generate("u1", "u@x.mx",
+                List.of(new JwtService.OrgRole("aaaaaaaaaaaaaaaaaaaaaaaa", "ADMINISTRADOR")), 0L);
+        mvc.perform(get("/condos/api/probe").header("Authorization", "Bearer " + stale))
                 .andExpect(status().isUnauthorized());
     }
 

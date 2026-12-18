@@ -54,6 +54,8 @@ class InternalUnitsSecurityTest {
     @Import({SecurityConfig.class, InternalUnitsController.class})
     static class Cfg {
         @Bean JwtService jwtService() { return new JwtService(); }
+        /** S4-02: doble del verificador de ver (la versión vigente de todas las cuentas es 2). */
+        @Bean com.condos.shared.security.AccountVersionChecker accountVersionChecker() { return (sub, ver) -> ver >= 2; }
         @Bean JwtAuthFilter jwtAuthFilter(JwtService j) { return new JwtAuthFilter(j); }
         @Bean BoardRepository boardRepository() { return mock(BoardRepository.class); }
         @Bean UnitRepository unitRepository() { return mock(UnitRepository.class); }
@@ -106,5 +108,17 @@ class InternalUnitsSecurityTest {
     void actuatorOtherThanHealthRequiresAuth() throws Exception {
         mvc.perform(get("/actuator/env")).andExpect(status().isUnauthorized());
         mvc.perform(get("/actuator/health")).andExpect(status().is(org.hamcrest.Matchers.not(401)));
+    }
+
+    /** S4-02 (SEC-12): con el SecurityConfig real, un token con ver anterior al vigente → 401 (vigente → pasa). */
+    @Test
+    void staleAccountVersionIs401() throws Exception {
+        JwtService j = wac.getBean(JwtService.class);
+        var orgs = List.of(new JwtService.OrgRole(ORG, "ADMINISTRADOR"));
+        // Ruta sin controller: autenticado → 404; anónimo → 401.
+        mvc.perform(get("/condos/api/board/s4-02-probe").header("Authorization", "Bearer " + j.generate("u1", "u@x.mx", orgs, 2L)))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/condos/api/board/s4-02-probe").header("Authorization", "Bearer " + j.generate("u1", "u@x.mx", orgs, 1L)))
+                .andExpect(status().isUnauthorized());
     }
 }

@@ -75,6 +75,9 @@ SPRING_DATA_MONGODB_URI=mongodb://$APP_U:$APP_P@mongo:27017/condos?replicaSet=rs
 JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')
 INTERNAL_AUTH_USER_SECRET=$(r 32)
 INTERNAL_BOARD_SECRET=$(r 32)
+INTERNAL_AUTH_TENANT_SECRET=$(r 32)
+INTERNAL_AUTH_BOARD_SECRET=$(r 32)
+INTERNAL_AUTH_BILLING_SECRET=$(r 32)
 OBJECT_STORAGE=minio
 S3_ENDPOINT=http://minio:9000
 S3_REGION=us-east-1
@@ -156,6 +159,7 @@ expect() {  # expect <código> <método> <ruta> [args]
 echo "== Superficie desde internet (S2-02 §5, QA-S2-02k, QA-S2-06n, S2-08 §3)"
 for p in \
   /internal/users/x /internal/auth/accounts /internal/boards/000000000000000000000000/units \
+  /internal/accounts/x/version /condos/api/auth/internal/accounts/x/version \
   /condos/api/auth/internal/accounts/by-email?email=a@b.c /condos/api/user/internal/users/x \
   '/condos/api/auth/internal;x/accounts' /condos/api/auth/INTERNAL/accounts \
   /condos/api/board/internal/boards/x/units /condos/api/billing/internal/x \
@@ -223,6 +227,17 @@ c="$(in_code billing-api http://board-api:8080/internal/boards/00000000000000000
 [[ "$c" == 401 || "$c" == 403 ]] && ok "board-api /internal con secreto incorrecto -> $c" || bad "board-api /internal con secreto incorrecto -> $c"
 c="$(in_code billing-api http://board-api:8080/internal/boards/000000000000000000000000/units INTERNAL_BOARD_SECRET)"
 [[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "board-api /internal con secreto correcto -> $c" || bad "board-api /internal con secreto correcto -> $c"
+# S4-02: versión de cuenta en auth-api, un secreto por par; los pares no usan el resto de /internal/auth/**.
+for pair in tenant-api:INTERNAL_AUTH_TENANT_SECRET board-api:INTERNAL_AUTH_BOARD_SECRET billing-api:INTERNAL_AUTH_BILLING_SECRET user-api:INTERNAL_AUTH_USER_SECRET; do
+  from="${pair%%:*}"; var="${pair#*:}"
+  c="$(in_code "$from" http://auth-api:8080/internal/accounts/no-existe/version "$var")"
+  [[ "$c" == 404 ]] && ok "$from -> auth-api /internal/accounts/{sub}/version con su secreto -> 404 (cuenta inexistente)" || bad "$from -> versión de cuenta con su secreto -> $c (esperado 404)"
+done
+c="$(in_code tenant-api http://auth-api:8080/internal/accounts/no-existe/version)"
+[[ "$c" == 401 ]] && ok "versión de cuenta con secreto incorrecto -> 401" || bad "versión de cuenta con secreto incorrecto -> $c"
+c="$(in_code billing-api 'http://auth-api:8080/internal/auth/accounts/by-email?email=x@y.z' INTERNAL_AUTH_BILLING_SECRET)"
+# 403 en el filtro; el despacho de error de Spring puede convertirlo en 401. Lo que importa: nunca llega al controller.
+[[ "$c" == 401 || "$c" == 403 ]] && ok "secreto billing->auth en /internal/auth/** -> $c (solo user-api)" || bad "secreto billing->auth en /internal/auth/** -> $c (esperado 401/403)"
 
 echo "== MinIO: usuario de servicio acotado (QA-S2-02m)"
 svc_env="$STACK/.svc.env"
@@ -239,6 +254,45 @@ vis="$(mc_svc ls svc/ 2>/dev/null || true)"
 mc_svc ls svc/smoke-ajeno >/dev/null 2>&1 && bad "el usuario de servicio puede listar un bucket ajeno" || ok "listar bucket ajeno denegado"
 mc_svc mb svc/otro-bucket >/dev/null 2>&1 && bad "el usuario de servicio puede crear buckets" || ok "crear bucket denegado"
 echo hola | mc_svc pipe svc/condos-attachments/ci/probe.txt >/dev/null 2>&1 && ok "PutObject en su bucket permitido" || bad "PutObject en su bucket denegado"
+
+echo "== S4-02 / SEC-12: un token con ver viejo -> 401 en los 5 servicios"
+OIDV=000000000000000000000002
+SVC_PATHS="/condos/api/auth/me /condos/api/user/users/$OIDV /condos/api/tenant/$OIDV /condos/api/board/amenities/$OIDV /condos/api/billing/schedules/$OIDV"
+tok="$(curl -sk --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -H 'Content-Type: application/json' \
+  --data "{\"email\":\"$BOOT_EMAIL\",\"password\":\"$BOOT_PWD\"}" "https://$API_HOST:$HTTPS_PORT/condos/api/auth/login" \
+  | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+if [[ -z "$tok" ]]; then bad "no se obtuvo token del bootstrap"; else
+  # Antes de revocar: el token sirve en auth-api y billing (billing guarda la versión en caché, 30 s).
+  for p in /condos/api/auth/me /condos/api/billing/schedules/$OIDV; do
+    c="$(code GET "$p" -H "Authorization: Bearer $tok")"
+    [[ "$c" != 401 && "$c" != 000 ]] && ok "token vigente: GET $p -> $c" || bad "token vigente: GET $p -> $c"
+  done
+  NEW_PWD="Ci2-$(r 12)"
+  c="$(code PATCH /condos/api/auth/me/password -H "Authorization: Bearer $tok" -H 'Content-Type: application/json' \
+        --data "{\"currentPassword\":\"$BOOT_PWD\",\"newPassword\":\"$NEW_PWD\"}")"
+  [[ "$c" =~ ^20[04]$ ]] && ok "cambio de contraseña propia -> $c (sube accountVersion)" || bad "cambio de contraseña propia -> $c"
+  # Sin caché previa (auth local; user, tenant y board nunca vieron el token): 401 inmediato.
+  for p in /condos/api/auth/me /condos/api/user/users/$OIDV /condos/api/tenant/$OIDV /condos/api/board/amenities/$OIDV; do
+    expect 401 GET "$p" -H "Authorization: Bearer $tok"
+  done
+  # Con la versión en caché (billing): 401 en <= 30 s (TTL), se sondea hasta 40 s.
+  t0=$SECONDS; c=""
+  while (( SECONDS - t0 <= 40 )); do
+    c="$(code GET /condos/api/billing/schedules/$OIDV -H "Authorization: Bearer $tok")"
+    [[ "$c" == 401 ]] && break; sleep 2
+  done
+  [[ "$c" == 401 ]] && ok "billing (versión en caché) -> 401 a los $((SECONDS - t0)) s (<= 30 s + sondeo)" || bad "billing sigue aceptando el token viejo tras 40 s ($c)"
+  # El token nuevo (tras volver a entrar) sí sirve en todos.
+  tok2="$(curl -sk --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -H 'Content-Type: application/json' \
+    --data "{\"email\":\"$BOOT_EMAIL\",\"password\":\"$NEW_PWD\"}" "https://$API_HOST:$HTTPS_PORT/condos/api/auth/login" \
+    | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+  for p in $SVC_PATHS; do
+    c="$(code GET "$p" -H "Authorization: Bearer $tok2")"
+    [[ -n "$tok2" && "$c" != 401 && "$c" != 000 ]] && ok "token nuevo: GET $p -> $c" || bad "token nuevo: GET $p -> $c"
+  done
+fi
+# Margen para que el cubo del límite de login (1 cada 6 s) se reponga antes de su propia verificación.
+sleep 12
 
 echo "== S3-12 / SEC-12: límite de intentos de login en Traefik (QA-S3-12d)"
 # 10/min por IP de la conexión con ráfaga de 10: el 11.º seguido da 429. Las 2 de "Cuentas" ya se

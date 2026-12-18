@@ -37,12 +37,13 @@ public class InternalSecretFilter extends OncePerRequestFilter {
 
     private static final String BODY = "{\"error\":\"Unauthorized\",\"status\":401}";
 
-    private final byte[] expected;
-    private final String principal;
+    /** Un secreto aceptado: su valor, el principal y las autoridades que otorga. */
+    private record Peer(byte[] expected, String principal, List<SimpleGrantedAuthority> authorities) {}
 
-    private InternalSecretFilter(byte[] expected, String principal) {
-        this.expected = expected;
-        this.principal = principal;
+    private final List<Peer> peers;
+
+    private InternalSecretFilter(List<Peer> peers) {
+        this.peers = peers;
     }
 
     /**
@@ -51,7 +52,31 @@ public class InternalSecretFilter extends OncePerRequestFilter {
      */
     public static InternalSecretFilter of(String propertyName, String secret) {
         requireSecret(propertyName, secret, MIN_SECRET_BYTES);
-        return new InternalSecretFilter(secret.getBytes(StandardCharsets.UTF_8), "internal:" + propertyName);
+        return new InternalSecretFilter(List.of(new Peer(secret.getBytes(StandardCharsets.UTF_8), "internal:" + propertyName,
+                List.of(new SimpleGrantedAuthority(AUTHORITY)))));
+    }
+
+    /**
+     * S4-02: varios pares (un secreto por servicio llamador). Cada secreto otorga {@link #AUTHORITY} y además
+     * {@link #peerAuthority(String)} con el nombre de su variable, para que el {@code SecurityConfig} limite qué
+     * rutas internas puede usar cada par. Todos los secretos son obligatorios (≥ {@value #MIN_SECRET_BYTES} bytes).
+     */
+    public static InternalSecretFilter ofPeers(java.util.Map<String, String> secretsByProperty) {
+        if (secretsByProperty == null || secretsByProperty.isEmpty()) {
+            throw new IllegalStateException("Se requiere al menos un secreto interno");
+        }
+        List<Peer> peers = new java.util.ArrayList<>();
+        new java.util.TreeMap<>(secretsByProperty).forEach((name, secret) -> {
+            requireSecret(name, secret, MIN_SECRET_BYTES);
+            peers.add(new Peer(secret.getBytes(StandardCharsets.UTF_8), "internal:" + name,
+                    List.of(new SimpleGrantedAuthority(AUTHORITY), new SimpleGrantedAuthority(peerAuthority(name)))));
+        });
+        return new InternalSecretFilter(List.copyOf(peers));
+    }
+
+    /** Autoridad propia del par cuyo secreto es la variable {@code propertyName}. */
+    public static String peerAuthority(String propertyName) {
+        return "INTERNAL_PEER:" + propertyName;
     }
 
     /** Valida que un secreto exista y tenga un mínimo de bytes; el mensaje nunca incluye el valor. */
@@ -64,14 +89,23 @@ public class InternalSecretFilter extends OncePerRequestFilter {
         }
     }
 
-    /** true si el header recibido coincide con el esperado (tiempo constante). */
+    /** true si el header recibido coincide con alguno de los esperados (tiempo constante). */
     boolean matches(String header) {
-        if (header == null || header.isEmpty()) {
-            // Compara igual contra el esperado para no cambiar el perfil de tiempo.
-            MessageDigest.isEqual(expected, new byte[0]);
-            return false;
+        return match(header) != null;
+    }
+
+    /**
+     * Par cuyo secreto coincide, o {@code null}. Compara contra TODOS los secretos sin cortar en el primero
+     * para no cambiar el perfil de tiempo según cuál coincide.
+     */
+    private Peer match(String header) {
+        byte[] got = header == null ? new byte[0] : header.getBytes(StandardCharsets.UTF_8);
+        Peer found = null;
+        for (Peer p : peers) {
+            boolean eq = MessageDigest.isEqual(p.expected(), got);
+            if (eq && found == null && got.length > 0) found = p;
         }
-        return MessageDigest.isEqual(expected, header.getBytes(StandardCharsets.UTF_8));
+        return found;
     }
 
     @Override
@@ -83,15 +117,15 @@ public class InternalSecretFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest req, HttpServletResponse res, FilterChain chain)
             throws ServletException, IOException {
-        if (!matches(req.getHeader(HEADER))) {
+        Peer peer = match(req.getHeader(HEADER));
+        if (peer == null) {
             SecurityContextHolder.clearContext();
             res.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
             res.setContentType("application/json");
             res.getWriter().write(BODY);
             return;
         }
-        var auth = new UsernamePasswordAuthenticationToken(principal, null,
-                List.of(new SimpleGrantedAuthority(AUTHORITY)));
+        var auth = new UsernamePasswordAuthenticationToken(peer.principal(), null, peer.authorities());
         SecurityContextHolder.getContext().setAuthentication(auth);
         chain.doFilter(req, res);
     }

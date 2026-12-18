@@ -164,7 +164,7 @@ gen_value() {  # gen_value <CLAVE> <archivo-env> -> valor local nuevo (nunca de 
       # Se arma con el usuario/contraseña de app QUE YA ESTÁN en el .env (se generan antes).
       echo "mongodb://$(env_get "$f" APP_MONGO_USER):$(env_get "$f" APP_MONGO_PASSWORD)@mongo:27017/condos?replicaSet=rs0&authSource=condos" ;;
     JWT_SECRET) openssl rand -base64 48 | tr -d '\n'; echo ;;
-    INTERNAL_AUTH_USER_SECRET|INTERNAL_BOARD_SECRET) rand_hex 32 ;;
+    INTERNAL_AUTH_USER_SECRET|INTERNAL_BOARD_SECRET|INTERNAL_AUTH_TENANT_SECRET|INTERNAL_AUTH_BOARD_SECRET|INTERNAL_AUTH_BILLING_SECRET) rand_hex 32 ;;
     OBJECT_STORAGE) echo minio ;;
     S3_ENDPOINT) echo "http://minio:9000" ;;
     S3_REGION) echo us-east-1 ;;

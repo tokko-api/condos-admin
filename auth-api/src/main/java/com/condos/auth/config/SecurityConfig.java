@@ -20,17 +20,28 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import java.util.List;
+import java.util.Map;
 
 @Configuration
 @EnableMethodSecurity
 public class SecurityConfig {
 
+    static final String USER_PEER = "INTERNAL_AUTH_USER_SECRET";
+
     @Bean
     SecurityFilterChain api(HttpSecurity http,
                             @Value("${internal.auth-user.secret:}") String internalSecret,
+                            @Value("${internal.auth-tenant.secret:}") String tenantSecret,
+                            @Value("${internal.auth-board.secret:}") String boardSecret,
+                            @Value("${internal.auth-billing.secret:}") String billingSecret,
                             @Value("${springdoc.api-docs.enabled:true}") boolean apiDocsEnabled) throws Exception {
         // S2-02 / A5: falla al arrancar si INTERNAL_AUTH_USER_SECRET falta o tiene < 24 bytes.
-        var internalFilter = InternalSecretFilter.of("INTERNAL_AUTH_USER_SECRET", internalSecret);
+        // S4-02: un secreto por par (user, tenant, board, billing → auth-api), todos obligatorios.
+        var internalFilter = InternalSecretFilter.ofPeers(Map.of(
+                USER_PEER, internalSecret,
+                "INTERNAL_AUTH_TENANT_SECRET", tenantSecret,
+                "INTERNAL_AUTH_BOARD_SECRET", boardSecret,
+                "INTERNAL_AUTH_BILLING_SECRET", billingSecret));
         http
                 .csrf(csrf -> csrf.disable())
                 .cors(Customizer.withDefaults())
@@ -46,7 +57,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET,  "/condos/api/auth/me").permitAll()
                         // S2-02 / A5: internos solo con X-Internal-Secret válido (lo valida el filtro);
                         // un interno bajo el prefijo público queda denegado por defensa en profundidad.
-                        .requestMatchers("/internal/**").hasAuthority(InternalSecretFilter.AUTHORITY)
+                        // S4-02: la versión de cuenta la consulta cualquier par; el resto de /internal/** solo user-api.
+                        .requestMatchers(HttpMethod.GET, "/internal/accounts/*/version").hasAuthority(InternalSecretFilter.AUTHORITY)
+                        .requestMatchers("/internal/**").hasAuthority(InternalSecretFilter.peerAuthority(USER_PEER))
                         .requestMatchers("/condos/api/*/internal/**").denyAll()
                         .requestMatchers("/actuator/health").permitAll()
                         // S2-11 (S2-SEC-04): Swagger solo si springdoc está activo; en prod

@@ -23,12 +23,63 @@ public class JwtService {
     @Value("${app.security.jwt.issuer}")  private String issuer;
     @Value("${app.security.jwt.expires-minutes}") private long expMin;
 
+    /**
+     * S4-02 (SEC-12, parte): verificación del claim {@code ver} contra el {@code accountVersion} actual.
+     * <ul>
+     *   <li>{@code remote} (por defecto): pregunta a auth-api ({@code auth.api.internal-url}) con el secreto del
+     *       par ({@code app.security.account-version.secret}); sin URL o sin secreto el servicio no arranca.</li>
+     *   <li>{@code local}: auth-api, que aporta su propio {@link AccountVersionChecker} (lee su colección).</li>
+     *   <li>{@code off}: sin verificación (solo pruebas); se loguea WARN al arrancar.</li>
+     * </ul>
+     */
+    @Value("${app.security.account-version.mode:remote}") private String versionMode;
+    @Value("${auth.api.internal-url:}") private String authApiInternalUrl;
+    @Value("${app.security.account-version.secret:}") private String versionSecret;
+    @Value("${app.security.account-version.cache-seconds:30}") private long versionCacheSeconds;
+
+    private AccountVersionChecker versionChecker;
+
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(JwtService.class);
+
+    /** Un {@link AccountVersionChecker} declarado como bean (auth-api, o un doble en pruebas) tiene prioridad. */
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setAccountVersionChecker(AccountVersionChecker checker) {
+        this.versionChecker = checker;
+    }
+
     /** S2-02: HS256 exige una llave de al menos 32 bytes; sin JWT_SECRET (o corto) el servicio no arranca. */
     public static final int MIN_SECRET_BYTES = 32;
 
     @jakarta.annotation.PostConstruct
     void validateSecret() {
         InternalSecretFilter.requireSecret("JWT_SECRET", secret, MIN_SECRET_BYTES);
+        initVersionCheck();
+    }
+
+    void initVersionCheck() {
+        String mode = versionMode == null ? "remote" : versionMode.trim().toLowerCase(java.util.Locale.ROOT);
+        switch (mode) {
+            case "off" -> {
+                versionChecker = null;
+                log.warn("Verificación de versión de cuenta (ver) DESACTIVADA: las sesiones no se revocan. Solo para pruebas.");
+            }
+            case "local" -> {
+                if (versionChecker == null) {
+                    throw new IllegalStateException("app.security.account-version.mode=local requiere un AccountVersionChecker");
+                }
+            }
+            case "remote" -> {
+                if (versionChecker != null) return;
+                if (authApiInternalUrl == null || authApiInternalUrl.isBlank()) {
+                    throw new IllegalStateException("AUTH_API_INTERNAL_URL (auth.api.internal-url) es obligatorio para verificar sesiones");
+                }
+                InternalSecretFilter.requireSecret("app.security.account-version.secret (INTERNAL_AUTH_*_SECRET)",
+                        versionSecret, InternalSecretFilter.MIN_SECRET_BYTES);
+                long seconds = Math.max(1, Math.min(60, versionCacheSeconds)); // ≤ 60 s por criterio de S4-02
+                versionChecker = RemoteAccountVersionChecker.http(authApiInternalUrl, versionSecret, Duration.ofSeconds(seconds));
+            }
+            default -> throw new IllegalStateException("app.security.account-version.mode inválido: " + mode);
+        }
     }
 
     // ========= NUEVO formato (multi-org + version) =========
@@ -89,11 +140,16 @@ public class JwtService {
 
     public Jws<Claims> parse(String token) {
         // S4-01: API de JJWT 0.12 (verifyWith + parseSignedClaims); solo HS256 con la llave compartida.
-        return Jwts.parser()
+        Jws<Claims> jws = Jwts.parser()
                 .requireIssuer(issuer)
                 .verifyWith(key())
                 .build()
                 .parseSignedClaims(token);
+        // S4-02: firma válida no basta; la versión de la cuenta debe seguir vigente (sesión no revocada).
+        if (versionChecker != null && !versionChecker.isCurrent(jws.getPayload().getSubject(), extractVersion(jws))) {
+            throw new RevokedTokenException("La sesión fue revocada");
+        }
+        return jws;
     }
 
     private SecretKey key() {

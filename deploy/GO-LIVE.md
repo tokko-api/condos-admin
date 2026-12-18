@@ -89,7 +89,8 @@ S# cp deploy/env.prod.example .env && chmod 600 .env && nano .env
 ```
 Generar cada valor con el comando indicado en la plantilla (`openssl rand -hex 32` para contraseñas de
 Mongo/MinIO —hex evita caracteres que rompen URIs—, `openssl rand -base64 48` para `JWT_SECRET`).
-`INTERNAL_AUTH_USER_SECRET` ≠ `INTERNAL_BOARD_SECRET`. `SPRING_DATA_MONGODB_URI` con el usuario de app,
+`INTERNAL_AUTH_USER_SECRET` ≠ `INTERNAL_BOARD_SECRET` ≠ `INTERNAL_AUTH_TENANT_SECRET` ≠ `INTERNAL_AUTH_BOARD_SECRET` ≠
+`INTERNAL_AUTH_BILLING_SECRET` (S4-02: los tres últimos son nuevos y obligatorios; sin ellos el compose no valida). `SPRING_DATA_MONGODB_URI` con el usuario de app,
 `replicaSet=rs0&authSource=condos`. Mailgun: **API key nueva** de envío restringida al dominio y **revocar** la anterior.
 - [ ] Evidencia (sin mostrar valores). R: DO.
 ```bash

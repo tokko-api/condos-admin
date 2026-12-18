@@ -79,4 +79,19 @@ class AuthMeTest {
         assertThat(out.get("ver")).isEqualTo(3L);
         assertThat((List<?>) out.get("orgs")).hasSize(1);
     }
+
+    /** S4-02: en auth-api el ver se compara con auth_accounts (LocalAccountVersionChecker): ver viejo → 401. */
+    @Test
+    void staleVersionIs401() {
+        var repo = mock(AuthAccountRepository.class);
+        var acc = new com.condos.auth.accounts.AuthAccount();
+        acc.id = "u1";
+        acc.accountVersion = 4L;                       // p. ej. suspendido o cambió su contraseña
+        when(repo.findById("u1")).thenReturn(java.util.Optional.of(acc));
+        jwt.setAccountVersionChecker(new com.condos.auth.service.LocalAccountVersionChecker(repo));
+        unauthorized(() -> ctl.me("Bearer " + token("u1", true)));   // token con ver 3
+        acc.accountVersion = 3L;
+        assertThat(ctl.me("Bearer " + token("u1", true)).get("id")).isEqualTo("u1");
+        unauthorized(() -> ctl.me("Bearer " + token("ghost", true))); // cuenta inexistente
+    }
 }

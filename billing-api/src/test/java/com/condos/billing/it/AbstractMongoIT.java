@@ -29,7 +29,10 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
                 "app.security.jwt.secret=it-secret-it-secret-it-secret-it-secret-1234",
                 "spring.profiles.active=it",
                 "internal.board.secret=it-board-internal-secret-0123456789",
-                "board.api.internal-url=http://127.0.0.1:9"
+                "board.api.internal-url=http://127.0.0.1:9",
+                // S4-02: el verificador de ver necesita URL y secreto del par para arrancar (no se llama en estos IT)
+                "auth.api.internal-url=http://127.0.0.1:9",
+                "app.security.account-version.secret=it-auth-billing-secret-0123456789"
         })
 public abstract class AbstractMongoIT {
 
