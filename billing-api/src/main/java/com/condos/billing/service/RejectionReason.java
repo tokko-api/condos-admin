@@ -7,8 +7,8 @@ import java.util.regex.Pattern;
 
 /**
  * S5-01 (S3-08): motivo de rechazo de un pago. Lo verá el condómino, así que es texto plano y acotado:
- * obligatorio, 3–300 caracteres (tras recortar espacios), sin URLs, sin etiquetas HTML ni caracteres de control
- * (se permiten saltos de línea y tabuladores).
+ * obligatorio, 3–300 caracteres (tras recortar espacios), sin URLs, sin etiquetas HTML, caracteres de control ni de formato invisibles
+ * (\p{Cf}: U+200B, U+202E…; S5-REV-02). Se permiten saltos de línea y tabuladores.
  */
 public final class RejectionReason {
 
@@ -17,7 +17,7 @@ public final class RejectionReason {
 
     private static final Pattern URL = Pattern.compile(
             "(?i)(\\b[a-z][a-z0-9+.-]*://|\\bwww\\.|\\b[a-z0-9-]+(\\.[a-z0-9-]+)*\\.(com|net|org|mx|io|co|ly|me|info|biz|app|dev|link|xyz|gl|site)\\b)");
-    private static final Pattern MARKUP_OR_CONTROL = Pattern.compile("[<>]|[\\p{Cntrl}&&[^\\n\\t]]");
+    private static final Pattern MARKUP_OR_CONTROL = Pattern.compile("[<>]|[\\p{Cntrl}&&[^\\n\\t]]|\\p{Cf}");
 
     private RejectionReason() {}
 

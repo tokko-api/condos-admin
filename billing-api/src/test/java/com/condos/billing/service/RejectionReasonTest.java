@@ -45,6 +45,12 @@ class RejectionReasonTest {
         assertBad(r);
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = {"motivo \u202Emoc.ofni", "pago-falso\u200B.com", "sin\u2066 aislar"})
+    void invisibleFormatCharsAre400(String r) {
+        assertBad(r);
+    }
+
     private static void assertBad(String r) {
         assertThatThrownBy(() -> RejectionReason.validate(r))
                 .isInstanceOf(ResponseStatusException.class)

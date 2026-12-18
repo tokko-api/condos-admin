@@ -135,6 +135,14 @@ class BillingSummaryWebTest {
     }
 
     @Test
+    void superadminGetsSummaryOfAnyOrg() throws Exception {
+        mvc.perform(get(SUMMARY).param("orgId", ORG_A).param("period", "2026-12")
+                        .header("Authorization", bearer(ORG_B, "SUPERADMIN")))
+                .andExpect(status().isOk());
+        verify(stats).summary(ORG_A, "2026-12");
+    }
+
+    @Test
     void invalidPeriodIs400() throws Exception {
         doThrow(new org.springframework.web.server.ResponseStatusException(
                 org.springframework.http.HttpStatus.BAD_REQUEST, "period debe tener formato AAAA-MM"))
