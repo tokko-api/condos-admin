@@ -46,10 +46,10 @@ class AuthMeTest {
     }
 
     private String token(String sub, boolean withClaims) {
-        var b = Jwts.builder().setIssuer("test").setIssuedAt(new Date())
-                .setExpiration(new Date(System.currentTimeMillis() + 60_000))
+        var b = Jwts.builder().issuer("test").issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + 60_000))
                 .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)));
-        if (sub != null) b.setSubject(sub);
+        if (sub != null) b.subject(sub);
         if (withClaims) b.claim("email", "a@example.com").claim("orgs", List.of(java.util.Map.of("orgId", "o1", "role", "CONDOMINO"))).claim("ver", 3);
         return b.compact();
     }

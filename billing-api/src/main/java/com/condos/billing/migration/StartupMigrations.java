@@ -103,21 +103,21 @@ public class StartupMigrations implements SmartInitializingSingleton {
 
     private void ensureIndexes() {
         var charges = mongo.indexOps("charges");
-        charges.ensureIndex(new Index().named("ix_charge_org_board_status_due")
+        charges.createIndex(new Index().named("ix_charge_org_board_status_due")
                 .on("orgId", Sort.Direction.ASC).on("boardId", Sort.Direction.ASC)
                 .on("status", Sort.Direction.ASC).on("dueDate", Sort.Direction.ASC));
-        charges.ensureIndex(new Index().named("ix_charge_status_due")
+        charges.createIndex(new Index().named("ix_charge_status_due")
                 .on("status", Sort.Direction.ASC).on("dueDate", Sort.Direction.ASC));
-        mongo.indexOps("payments").ensureIndex(new Index().named("ix_payment_org_board_recon")
+        mongo.indexOps("payments").createIndex(new Index().named("ix_payment_org_board_recon")
                 .on("orgId", Sort.Direction.ASC).on("boardId", Sort.Direction.ASC)
                 .on("reconciliationStatus", Sort.Direction.ASC));
         // S3-05: estado de cuenta por unidad (agregación y paginación).
-        charges.ensureIndex(new Index().named("ix_charge_org_unit_due")
+        charges.createIndex(new Index().named("ix_charge_org_unit_due")
                 .on("orgId", Sort.Direction.ASC).on("unitId", Sort.Direction.ASC).on("dueDate", Sort.Direction.ASC));
-        mongo.indexOps("payments").ensureIndex(new Index().named("ix_payment_org_unit_created")
+        mongo.indexOps("payments").createIndex(new Index().named("ix_payment_org_unit_created")
                 .on("orgId", Sort.Direction.ASC).on("unitId", Sort.Direction.ASC).on("createdAt", Sort.Direction.ASC));
         // S3-01: corridas por cuota × periodo; consultas por board y periodo.
-        mongo.indexOps("charge_generation_runs").ensureIndex(new Index().named("ix_run_board_period")
+        mongo.indexOps("charge_generation_runs").createIndex(new Index().named("ix_run_board_period")
                 .on("boardId", Sort.Direction.ASC).on("period", Sort.Direction.ASC));
     }
 }

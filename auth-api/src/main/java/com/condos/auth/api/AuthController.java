@@ -233,7 +233,7 @@ public class AuthController {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }
         try {
-            return jwt.parse(authorization.substring(7)).getBody();
+            return jwt.parse(authorization.substring(7)).getPayload();
         } catch (io.jsonwebtoken.JwtException | IllegalArgumentException ex) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         }

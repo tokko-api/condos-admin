@@ -1,6 +1,7 @@
 package com.condos.auth.config;
 
 import com.condos.shared.security.InternalSecretFilter;
+import com.condos.shared.security.PasswordPolicy;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
@@ -66,6 +67,30 @@ public class SecurityConfig {
         return http.build();
     }
 
+    /**
+     * S4-01 (ARQ-28): desde Spring Security 6.5 BCrypt lanza {@code IllegalArgumentException} con contraseñas de
+     * más de 72 bytes. Al cifrar, {@code PasswordPolicy} ya las rechazó con 400; al comparar (login, contraseña
+     * actual) una contraseña así nunca puede coincidir, así que responde {@code false} (401) en vez de un 500.
+     */
     @Bean
-    PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(); }
+    PasswordEncoder passwordEncoder() {
+        var bcrypt = new BCryptPasswordEncoder();
+        return new PasswordEncoder() {
+            @Override
+            public String encode(CharSequence raw) {
+                return bcrypt.encode(raw);
+            }
+
+            @Override
+            public boolean matches(CharSequence raw, String encoded) {
+                if (raw != null && PasswordPolicy.exceedsMaxBytes(raw.toString())) return false;
+                return bcrypt.matches(raw, encoded);
+            }
+
+            @Override
+            public boolean upgradeEncoding(String encoded) {
+                return bcrypt.upgradeEncoding(encoded);
+            }
+        };
+    }
 }

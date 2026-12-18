@@ -5,6 +5,7 @@ import io.jsonwebtoken.security.Keys;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -50,12 +51,12 @@ public class JwtService {
         claims.put("ver", version);
 
         return Jwts.builder()
-                .setIssuer(issuer)
-                .setSubject(userId)
-                .addClaims(claims)
-                .setIssuedAt(now)
-                .setExpiration(expiry)
-                .signWith(Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8))) // HS256 por defecto
+                .issuer(issuer)
+                .subject(userId)
+                .claims(claims)
+                .issuedAt(now)
+                .expiration(expiry)
+                .signWith(key(), Jwts.SIG.HS256)
                 .compact();
     }
 
@@ -75,38 +76,43 @@ public class JwtService {
         claims.put("orgId", orgId);
 
         return Jwts.builder()
-                .setIssuer(issuer)
-                .setSubject(userId)
-                .addClaims(claims)
-                .setIssuedAt(now)
-                .setExpiration(expiry)
-                .signWith(Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8)), SignatureAlgorithm.HS256)
+                .issuer(issuer)
+                .subject(userId)
+                .claims(claims)
+                .issuedAt(now)
+                .expiration(expiry)
+                .signWith(key(), Jwts.SIG.HS256)
                 .compact();
     }
 
     // ========= Parse / helpers =========
 
     public Jws<Claims> parse(String token) {
-        return Jwts.parserBuilder()
+        // S4-01: API de JJWT 0.12 (verifyWith + parseSignedClaims); solo HS256 con la llave compartida.
+        return Jwts.parser()
                 .requireIssuer(issuer)
-                .setSigningKey(Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8)))
+                .verifyWith(key())
                 .build()
-                .parseClaimsJws(token);
+                .parseSignedClaims(token);
+    }
+
+    private SecretKey key() {
+        return Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
     }
 
     // --- Helpers LEGACY ---
     public List<String> extractRoles(Jws<Claims> jws) {
-        Object roles = jws.getBody().get("roles");
+        Object roles = jws.getPayload().get("roles");
         return (roles instanceof List<?> l) ? l.stream().map(String::valueOf).toList() : List.of();
     }
 
     public String extractOrgId(Jws<Claims> jws) {
-        return jws.getBody().get("orgId", String.class);
+        return jws.getPayload().get("orgId", String.class);
     }
 
     public JwtPayload toPayload(Jws<Claims> jws) {
         // Mantiene compatibilidad con el payload viejo (orgId + roles)
-        String sub   = jws.getBody().getSubject();
+        String sub   = jws.getPayload().getSubject();
         String orgId = extractOrgId(jws);
         List<String> roles = extractRoles(jws);
         return new JwtPayload(sub, orgId, roles);
@@ -114,7 +120,7 @@ public class JwtService {
 
     // --- Helpers NUEVO formato ---
     public List<OrgRole> extractOrgRoles(Jws<Claims> jws) {
-        Object orgs = jws.getBody().get("orgs");
+        Object orgs = jws.getPayload().get("orgs");
         if (!(orgs instanceof List<?> list)) return List.of();
         List<OrgRole> result = new ArrayList<>();
         for (Object o : list) {
@@ -130,7 +136,7 @@ public class JwtService {
     }
 
     public long extractVersion(Jws<Claims> jws) {
-        Object v = jws.getBody().get("ver");
+        Object v = jws.getPayload().get("ver");
         if (v instanceof Number n) return n.longValue();
         try { return Long.parseLong(String.valueOf(v)); } catch (Exception ignored) { return 1L; }
     }

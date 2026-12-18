@@ -35,9 +35,7 @@ class AccountManagementServiceTest {
     static Claims actor(String sub, String... orgRole) {
         List<Map<String, String>> orgs = new ArrayList<>();
         for (int i = 0; i < orgRole.length; i += 2) orgs.add(Map.of("orgId", orgRole[i], "role", orgRole[i + 1]));
-        Claims c = Jwts.claims().setSubject(sub);
-        c.put("orgs", orgs);
-        return c;
+        return Jwts.claims().subject(sub).add("orgs", orgs).build();
     }
 
     static AuthAccount account(String id, String email, Long ver) {
@@ -190,6 +188,12 @@ class AccountManagementServiceTest {
                 });
         assertStatus(() -> svc.changePasswordOf(adm, "op1", "1234567890", "r"), HttpStatus.BAD_REQUEST);
         assertStatus(() -> svc.changePasswordOf(adm, "op1", "soyoperador2026", "r"), HttpStatus.BAD_REQUEST);
+        // S4-01 (ARQ-28): más de 72 bytes UTF-8 → 400 con mensaje claro (antes de llegar a BCrypt)
+        assertThatThrownBy(() -> svc.changePasswordOf(adm, "op1", "gato verde ñandú ".repeat(5), "r"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).contains("72 bytes");
+                });
         verify(accounts, never()).save(any());
 
         var me = account("u1", "u@example.com", 1L);

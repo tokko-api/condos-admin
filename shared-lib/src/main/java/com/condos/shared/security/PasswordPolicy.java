@@ -15,7 +15,9 @@ import java.util.Set;
 /**
  * S3-16 (D9 de Jorge, NIST 800-63B): política mínima de contraseñas, sin reglas de composición.
  * <ul>
- *   <li>10 a 128 caracteres (sin contar espacios al inicio o al final).</li>
+ *   <li>Al menos 10 caracteres (sin contar espacios al inicio o al final).</li>
+ *   <li>S4-01 (ARQ-28): como máximo {@value #MAX_BYTES} bytes en UTF-8 (límite de BCrypt; desde Spring Security
+ *       6.5 el encoder rechaza contraseñas más largas). Se cuentan los bytes de la contraseña tal como se cifra.</li>
  *   <li>No está en la lista de contraseñas comunes embebida ni es un solo carácter repetido.</li>
  *   <li>No contiene el correo ni su parte local (si tiene 3 caracteres o más).</li>
  * </ul>
@@ -24,9 +26,11 @@ import java.util.Set;
 public final class PasswordPolicy {
 
     public static final int MIN = 10;
-    public static final int MAX = 128;
+    /** S4-01 (ARQ-28): límite de BCrypt en bytes UTF-8 (un acento o una ñ ocupan 2; un emoji, 4). */
+    public static final int MAX_BYTES = 72;
     public static final String TOO_SHORT = "La contraseña debe tener al menos 10 caracteres.";
-    public static final String TOO_LONG = "La contraseña admite hasta 128 caracteres.";
+    public static final String TOO_LONG =
+            "La contraseña es demasiado larga: admite hasta 72 bytes (72 caracteres sin acentos ni emojis).";
     public static final String COMMON = "Esa contraseña es muy común. Elige otra.";
     public static final String HAS_EMAIL = "La contraseña no puede contener tu correo.";
 
@@ -38,7 +42,7 @@ public final class PasswordPolicy {
     public static Optional<String> violation(String password, String email) {
         String p = password == null ? "" : password.trim();
         if (p.length() < MIN) return Optional.of(TOO_SHORT);
-        if (p.length() > MAX) return Optional.of(TOO_LONG);
+        if (exceedsMaxBytes(password)) return Optional.of(TOO_LONG);
         String lower = p.toLowerCase(Locale.ROOT);
         if (COMMON_PASSWORDS.contains(lower) || lower.chars().distinct().count() == 1) return Optional.of(COMMON);
         if (email != null && !email.isBlank()) {
@@ -48,6 +52,11 @@ public final class PasswordPolicy {
             if (lower.contains(e) || (local.length() >= 3 && lower.contains(local))) return Optional.of(HAS_EMAIL);
         }
         return Optional.empty();
+    }
+
+    /** true si la contraseña (sin recortar, como se cifra) supera {@value #MAX_BYTES} bytes UTF-8. */
+    public static boolean exceedsMaxBytes(String password) {
+        return password != null && password.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES;
     }
 
     static Set<String> common() {

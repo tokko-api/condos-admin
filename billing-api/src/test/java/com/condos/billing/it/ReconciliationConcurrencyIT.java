@@ -13,7 +13,7 @@ import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.mock.mockito.SpyBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -42,7 +42,7 @@ class ReconciliationConcurrencyIT extends AbstractMongoIT {
     @Autowired UnitCreditRepository creditRepo;
     @Autowired MongoTemplate mongo;
     @Autowired StartupMigrations migrations;
-    @SpyBean CreditService credits;
+    @MockitoSpyBean CreditService credits;
 
     @BeforeEach
     void clean() {
