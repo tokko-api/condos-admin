@@ -98,7 +98,7 @@ class ReconciliationRetryTest {
     void exhaustedRetriesAre409AndPaymentStaysPending(CapturedOutput out) {
         payment("p1", "100.00");
         ReconciliationTx tx = mock(ReconciliationTx.class);
-        when(tx.reconcile(any(), anyBoolean(), any())).thenThrow(new OptimisticLockingFailureException("v"));
+        when(tx.reconcile(any(), anyBoolean(), any(), any())).thenThrow(new OptimisticLockingFailureException("v"));
         var service = new PaymentServiceImpl(paymentRepo, chargeRepo, tx, calendar);
 
         assertThatThrownBy(() -> service.reconcile("p1", true, "admin"))
@@ -106,7 +106,7 @@ class ReconciliationRetryTest {
                 .satisfies(e -> assertThat(((ResponseStatusException) e).getStatusCode().value()).isEqualTo(409))
                 .hasMessageContaining("operación simultánea")
                 .hasMessageNotContaining("version");
-        verify(tx, times(ConcurrencyRetry.MAX_ATTEMPTS)).reconcile("p1", true, "admin");
+        verify(tx, times(ConcurrencyRetry.MAX_ATTEMPTS)).reconcile("p1", true, null, "admin");
         assertThat(paymentStore.get("p1").getReconciliationStatus()).isEqualTo(ReconciliationStatus.PENDING);
         assertThat(out.getAll()).contains("paymentId=p1");
     }
@@ -115,24 +115,24 @@ class ReconciliationRetryTest {
     void retrySucceedsOnSecondAttempt() {
         payment("p1", "100.00");
         ReconciliationTx tx = mock(ReconciliationTx.class);
-        when(tx.reconcile(any(), anyBoolean(), any()))
+        when(tx.reconcile(any(), anyBoolean(), any(), any()))
                 .thenThrow(new DuplicateKeyException("unit_credits"))
                 .thenReturn(paymentStore.get("p1"));
         var service = new PaymentServiceImpl(paymentRepo, chargeRepo, tx, calendar);
 
         assertThat(service.reconcile("p1", true, "admin")).isNotNull();
-        verify(tx, times(2)).reconcile("p1", true, "admin");
+        verify(tx, times(2)).reconcile("p1", true, null, "admin");
     }
 
     @Test
     void nonRetryableErrorsPropagateImmediately() {
         payment("p1", "100.00");
         ReconciliationTx tx = mock(ReconciliationTx.class);
-        when(tx.reconcile(any(), anyBoolean(), any())).thenThrow(new IllegalStateException("boom"));
+        when(tx.reconcile(any(), anyBoolean(), any(), any())).thenThrow(new IllegalStateException("boom"));
         var service = new PaymentServiceImpl(paymentRepo, chargeRepo, tx, calendar);
 
         assertThatThrownBy(() -> service.reconcile("p1", true, "admin")).isInstanceOf(IllegalStateException.class);
-        verify(tx, times(1)).reconcile(any(), anyBoolean(), any());
+        verify(tx, times(1)).reconcile(any(), anyBoolean(), any(), any());
     }
 
     @Test
@@ -172,10 +172,10 @@ class ReconciliationRetryTest {
         when(chargeRepo.save(argThat(c -> c != null && "c2".equals(c.getId()))))
                 .thenThrow(new IllegalStateException("caída simulada"))
                 .thenAnswer(i -> i.getArgument(0));
-        assertThatThrownBy(() -> tx().reconcile("p1", true, "admin")).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> tx().reconcile("p1", true, null, "admin")).isInstanceOf(IllegalStateException.class);
         paymentStore.get("p1").setReconciliationStatus(ReconciliationStatus.PENDING); // reprocesable
 
-        tx().reconcile("p1", true, "admin");
+        tx().reconcile("p1", true, null, "admin");
 
         assertThat(store.get("c1").getAllocations()).hasSize(1);
         assertThat(store.get("c1").getPaidAmount()).isEqualByComparingTo("100.00");
@@ -188,8 +188,8 @@ class ReconciliationRetryTest {
         var c = charge("c1", "1000.00", "2027-02-10T06:00:00Z");
         payment("p1", "400.00", "c1");
         payment("p2", "600.00", "c1");
-        tx().reconcile("p1", true, "a");
-        tx().reconcile("p2", true, "a");
+        tx().reconcile("p1", true, null, "a");
+        tx().reconcile("p2", true, null, "a");
 
         assertThat(c.getAllocations()).extracting(ChargeAllocation::getPaymentId).containsExactly("p1", "p2");
         BigDecimal sum = c.getAllocations().stream().map(ChargeAllocation::getAmount).reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -204,7 +204,7 @@ class ReconciliationRetryTest {
         var a = charge("a", "100.00", "2027-02-10T06:00:00Z");
         var z = charge("z", "100.00", "2027-01-10T06:00:00Z");
         payment("p1", "150.00", "b", "a", "z");
-        tx().reconcile("p1", true, "x");
+        tx().reconcile("p1", true, null, "x");
         assertThat(z.getPaidAmount()).isEqualByComparingTo("100.00");
         assertThat(a.getPaidAmount()).isEqualByComparingTo("50.00");
         assertThat(b.getPaidAmount()).isEqualByComparingTo("0");
@@ -215,10 +215,10 @@ class ReconciliationRetryTest {
         var c = charge("c1", "100.00", "2027-02-01T06:00:00Z"); // venció; hoy es 5-feb en CDMX
         c.setStatus(ChargeStatus.OVERDUE);
         payment("p1", "30.00", "c1");
-        tx().reconcile("p1", true, "x");
+        tx().reconcile("p1", true, null, "x");
         assertThat(c.getStatus()).isEqualTo(ChargeStatus.OVERDUE);
         payment("p2", "70.00", "c1");
-        tx().reconcile("p2", true, "x");
+        tx().reconcile("p2", true, null, "x");
         assertThat(c.getStatus()).isEqualTo(ChargeStatus.PAID);
     }
 
@@ -227,7 +227,7 @@ class ReconciliationRetryTest {
         var c = charge("c1", "100.00", "2027-02-10T06:00:00Z");
         c.setStatus(ChargeStatus.CANCELLED);
         payment("p1", "100.00", "c1");
-        tx().reconcile("p1", true, "x");
+        tx().reconcile("p1", true, null, "x");
         assertThat(c.getPaidAmount()).isEqualByComparingTo("0");
         verify(credits).addCredit(eq("A"), eq("B"), eq("U"), argThat(v -> v.compareTo(new BigDecimal("100.00")) == 0));
     }
@@ -238,15 +238,15 @@ class ReconciliationRetryTest {
     void centsAreExact() {
         var tiny = charge("t", "0.01", "2027-02-10T06:00:00Z");
         payment("p0", "0.01", "t");
-        tx().reconcile("p0", true, "x");
+        tx().reconcile("p0", true, null, "x");
         assertThat(tiny.getStatus()).isEqualTo(ChargeStatus.PAID);
 
         var big = charge("c", "1250.50", "2027-02-10T06:00:00Z");
         payment("p1", "1250.49", "c");
-        tx().reconcile("p1", true, "x");
+        tx().reconcile("p1", true, null, "x");
         assertThat(big.getStatus()).isEqualTo(ChargeStatus.PARTIALLY_PAID);
         payment("p2", "0.01", "c");
-        tx().reconcile("p2", true, "x");
+        tx().reconcile("p2", true, null, "x");
         assertThat(big.getStatus()).isEqualTo(ChargeStatus.PAID);
         assertThat(big.getPaidAmount()).isEqualByComparingTo("1250.50");
         assertThat(big.getPaidAmount().scale()).isEqualTo(2);
@@ -256,7 +256,7 @@ class ReconciliationRetryTest {
     void rejectDoesNotTouchCharges() {
         var c = charge("c1", "100.00", "2027-02-10T06:00:00Z");
         payment("p1", "100.00", "c1");
-        tx().reconcile("p1", false, "x");
+        tx().reconcile("p1", false, "Comprobante ilegible", "x");
         assertThat(c.getPaidAmount()).isEqualByComparingTo("0");
         assertThat(paymentStore.get("p1").getReconciliationStatus()).isEqualTo(ReconciliationStatus.REJECTED);
         verify(chargeRepo, never()).save(any());
@@ -270,7 +270,7 @@ class ReconciliationRetryTest {
         c.setPaidAmount(new BigDecimal("50.00"));
         payment("p1", "50.00", "c1");
 
-        tx().reconcile("p1", true, "x");
+        tx().reconcile("p1", true, null, "x");
 
         assertThat(c.getAllocations()).hasSize(1);
         assertThat(c.getPaidAmount()).isEqualByComparingTo("50.00");

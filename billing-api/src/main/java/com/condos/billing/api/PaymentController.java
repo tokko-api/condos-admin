@@ -73,7 +73,7 @@ public class PaymentController {
     public PaymentResponse reconcile(@PathVariable String id,
                                       @Valid @RequestBody ReconcilePaymentRequest req,
                                       Authentication authentication) {
-        var p = payments.reconcile(id, req.approve(), authentication.getName());
+        var p = payments.reconcile(id, req.approve(), req.reason(), authentication.getName());
         return PaymentResponse.from(p);
     }
 
@@ -86,7 +86,7 @@ public class PaymentController {
     public List<BulkResultRow> reconcileBulk(@RequestParam String orgId,
                                               @Valid @RequestBody BulkReconcileRequest req,
                                               Authentication authentication) {
-        return payments.bulkReconcile(orgId, req.paymentIds(), req.approve(), authentication.getName());
+        return payments.bulkReconcile(orgId, req.paymentIds(), req.approve(), req.reason(), authentication.getName());
     }
 
     /** Importar pagos en lote desde Excel/CSV, ya parseado por el frontend (opción B del flujo masivo). */

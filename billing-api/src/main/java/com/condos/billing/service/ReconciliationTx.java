@@ -44,8 +44,8 @@ public class ReconciliationTx {
     private final BusinessCalendar calendar;
 
     @Transactional
-    public Payment reconcile(String id, boolean approve, String reconciledBy) {
-        Payment p = claim(id, approve, reconciledBy);
+    public Payment reconcile(String id, boolean approve, String rejectionReason, String reconciledBy) {
+        Payment p = claim(id, approve, rejectionReason, reconciledBy);
 
         // El pago se reparte entre sus cargos en orden determinista (vencimiento, luego id) para reducir
         // conflictos en cruces P1[C1,C2] / P2[C2,C3], sin exceder lo que cada cargo debe. Cada abono queda
@@ -92,8 +92,11 @@ public class ReconciliationTx {
         return p;
     }
 
-    /** S1-10: transición atómica PENDING → RECONCILED/REJECTED; 409 si otro proceso ganó. */
-    Payment claim(String id, boolean approve, String reconciledBy) {
+    /**
+     * S1-10: transición atómica PENDING → RECONCILED/REJECTED; 409 si otro proceso ganó.
+     * S5-01: al rechazar se guardan {@code rejectionReason} (ya validado) y {@code rejectedBy} (sub) en el mismo update.
+     */
+    Payment claim(String id, boolean approve, String rejectionReason, String reconciledBy) {
         Instant now = calendar.now();
         Query q = new Query(Criteria.where("id").is(id).orOperator(
                 Criteria.where("reconciliationStatus").is(ReconciliationStatus.PENDING.name()),
@@ -104,6 +107,9 @@ public class ReconciliationTx {
                 .set("reconciledBy", reconciledBy)
                 .set("reconciledAt", now)
                 .set("updatedAt", now);
+        if (!approve) {
+            u.set("rejectionReason", rejectionReason).set("rejectedBy", reconciledBy);
+        }
         Payment claimed = mongo.findAndModify(q, u, FindAndModifyOptions.options().returnNew(true), Payment.class);
         if (claimed == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "El pago ya fue procesado por otra operación");

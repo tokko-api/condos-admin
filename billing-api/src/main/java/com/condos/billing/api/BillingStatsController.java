@@ -1,5 +1,6 @@
 package com.condos.billing.api;
 
+import com.condos.billing.api.dto.BillingSummaryRes;
 import com.condos.billing.api.dto.BoardCollectionRes;
 import com.condos.billing.api.dto.BoardExpenseRes;
 import com.condos.billing.api.dto.ExpenseCategoryBreakdownRes;
@@ -32,6 +33,22 @@ public class BillingStatsController {
             @RequestParam String orgId,
             @RequestParam(required = false) String period) {
         return stats.collectionByBoard(orgId, period);
+    }
+
+    /**
+     * S5-01 (S3-08): resumen de cobranza de la org (recaudado, por cobrar, morosidad, por conciliar y por
+     * condominio). Solo staff ADMINISTRADOR/SUPERVISOR de esa org (o SUPERADMIN): 403 para OPERATIVO,
+     * CONDOMINO y otra org. {@code period} "yyyy-MM" (400 si no cumple); si falta, mes actual en CDMX.
+     */
+    @GetMapping("/summary")
+    @PreAuthorize("""
+        @jwtAuth.isSuperadmin(authentication) or
+        @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})
+    """)
+    public BillingSummaryRes summary(
+            @RequestParam String orgId,
+            @RequestParam(required = false) String period) {
+        return stats.summary(orgId, period);
     }
 
     /**

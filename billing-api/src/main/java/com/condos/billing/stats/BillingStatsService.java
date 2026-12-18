@@ -1,5 +1,6 @@
 package com.condos.billing.stats;
 
+import com.condos.billing.api.dto.BillingSummaryRes;
 import com.condos.billing.api.dto.BoardCollectionRes;
 import com.condos.billing.api.dto.BoardExpenseRes;
 import com.condos.billing.api.dto.ExpenseCategoryBreakdownRes;
@@ -14,6 +15,7 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.Instant;
 import java.time.YearMonth;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -37,6 +39,31 @@ public class BillingStatsService {
     private final ChargeRepository chargeRepo;
     private final ExpenseRepository expenseRepo;
     private final com.condos.billing.time.BusinessCalendar calendar; // S2-05: periodo actual en CDMX, no UTC
+    private final BillingSummaryQueries summaryQueries; // S5-01
+
+    /**
+     * S5-01 (S3-08): resumen de cobranza de la org para el panel. {@code orgId} ya pasó el @PreAuthorize;
+     * {@code period} inválido → 400; sin {@code period} → mes actual en CDMX.
+     */
+    public BillingSummaryRes summary(String orgId, String period) {
+        YearMonth p = SummaryMath.resolvePeriod(period, calendar.currentPeriod());
+        Instant from = calendar.startOfDay(p.atDay(1));
+        Instant to = calendar.startOfDay(p.plusMonths(1).atDay(1));
+        Instant prevFrom = calendar.startOfDay(p.minusMonths(1).atDay(1));
+
+        BillingSummaryQueries.ChargeSummary c = summaryQueries.charges(orgId, p.toString(), to, calendar.startOfToday());
+        BillingSummaryQueries.PaymentSummary pay = summaryQueries.payments(orgId, prevFrom, from, to);
+
+        return new BillingSummaryRes(
+                p.toString(),
+                pay.collected(),
+                pay.collectedPrevious(),
+                c.outstanding(),
+                c.unitsWithBalance(),
+                SummaryMath.percent(c.overdueRemaining(), c.liveAmount()),
+                new BillingSummaryRes.PendingReconciliation(pay.pendingCount(), pay.pendingAmount()),
+                c.byBoard().stream().map(BillingSummaryQueries.BoardRow::toSummary).toList());
+    }
 
     public List<BoardCollectionRes> collectionByBoard(String orgId, String period) {
         String effectivePeriod = (period != null && !period.isBlank())
