@@ -117,6 +117,34 @@ public class BoardApiClientImpl implements BoardApiClient {
         }
     }
 
+    @Override
+    public List<BoardListRef> listBoards(String orgId, String bearerToken) {
+        String url = UriComponentsBuilder.fromHttpUrl(boardApiBaseUrl)
+                .pathSegment("boards")
+                .queryParam("orgId", orgId)
+                .queryParam("size", 1000)
+                .queryParam("includeArchived", true)
+                .toUriString();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(bearerToken);
+        try {
+            var res = rest.exchange(url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
+            JsonNode root = mapper.readTree(res.getBody());
+            JsonNode content = root != null && root.has("content") ? root.get("content") : root;
+            List<BoardListRef> boards = new ArrayList<>();
+            if (content != null && content.isArray()) {
+                for (JsonNode n : content) {
+                    boards.add(new BoardListRef(text(n, "id"), text(n, "orgId"), text(n, "supervisorUserId")));
+                }
+            }
+            return boards;
+        } catch (Exception e) {
+            // Sin token en el mensaje. El llamador niega (fail-closed).
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "board-api no disponible para resolver los condominios de la org");
+        }
+    }
+
     private static UnitRef toUnitRef(JsonNode n) {
         return new UnitRef(
                 text(n, "id"),

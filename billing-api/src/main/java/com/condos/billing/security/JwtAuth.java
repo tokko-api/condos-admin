@@ -193,6 +193,45 @@ public class JwtAuth {
         }
     }
 
+    /** S6-02 (ARQ-40): ¿SUPERADMIN o staff (ADMINISTRADOR/SUPERVISOR/OPERATIVO) de esa org? */
+    public boolean isStaffOf(Authentication auth, String orgId) {
+        return isSuperadmin(auth) || hasRoleInOrg(auth, orgId, List.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO"));
+    }
+
+    // ===================== S6-01 (ARQ-39): alcance del SUPERVISOR =====================
+
+    /**
+     * Boards que puede ver en agregados de la org quien ya pasó el @PreAuthorize de staff.
+     * {@code null} = toda la org (SUPERADMIN o ADMINISTRADOR de esa org). Para un SUPERVISOR: los boards de la
+     * org cuyo {@code supervisorUserId} es su {@code sub}, resueltos en board-api (nunca del cliente).
+     * Cualquier otro caso → conjunto vacío. Fail-closed: si board-api falla → 503, nunca la org completa.
+     */
+    public Set<String> boardScope(Authentication auth, String orgId) {
+        if (isSuperadmin(auth) || hasRoleInOrg(auth, orgId, List.of("ADMINISTRADOR"))) return null;
+        if (!hasRoleInOrg(auth, orgId, List.of("SUPERVISOR"))) return Set.of();
+        String token = token(auth);
+        if (token == null) return Set.of();
+        List<BoardApiClient.BoardListRef> boards;
+        try {
+            boards = boardApi.listBoards(orgId, token);
+        } catch (Exception e) {
+            log.warn("No se pudieron resolver los boards del supervisor en board-api ({}); se niega el acceso",
+                    e.getClass().getSimpleName());
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE,
+                    "board-api no disponible para resolver los condominios del supervisor");
+        }
+        Set<String> out = new TreeSet<>();
+        if (boards != null) {
+            for (var b : boards) {
+                if (b.id() != null && orgId.equals(b.orgId()) && auth.getName().equals(b.supervisorUserId())) {
+                    out.add(b.id());
+                }
+            }
+        }
+        return out;
+    }
+
     private BoardApiClient.UnitRef resolveUnit(Authentication auth, String unitId) {
         String token = token(auth);
         if (token == null) return null;

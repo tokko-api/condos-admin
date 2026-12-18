@@ -46,13 +46,21 @@ public class BillingStatsService {
      * {@code period} inválido → 400; sin {@code period} → mes actual en CDMX.
      */
     public BillingSummaryRes summary(String orgId, String period) {
+        return summary(orgId, period, null);
+    }
+
+    /**
+     * S6-01 (ARQ-39): igual, limitado a {@code boardScope} (null = toda la org; vacío = nada). El alcance lo
+     * resuelve el servidor (JwtAuth#boardScope), nunca el cliente.
+     */
+    public BillingSummaryRes summary(String orgId, String period, java.util.Collection<String> boardScope) {
         YearMonth p = SummaryMath.resolvePeriod(period, calendar.currentPeriod());
         Instant from = calendar.startOfDay(p.atDay(1));
         Instant to = calendar.startOfDay(p.plusMonths(1).atDay(1));
         Instant prevFrom = calendar.startOfDay(p.minusMonths(1).atDay(1));
 
-        BillingSummaryQueries.ChargeSummary c = summaryQueries.charges(orgId, p.toString(), to, calendar.startOfToday());
-        BillingSummaryQueries.PaymentSummary pay = summaryQueries.payments(orgId, prevFrom, from, to);
+        BillingSummaryQueries.ChargeSummary c = summaryQueries.charges(orgId, boardScope, p.toString(), to, calendar.startOfToday());
+        BillingSummaryQueries.PaymentSummary pay = summaryQueries.payments(orgId, boardScope, prevFrom, from, to);
 
         return new BillingSummaryRes(
                 p.toString(),

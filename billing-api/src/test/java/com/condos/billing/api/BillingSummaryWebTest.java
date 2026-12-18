@@ -86,11 +86,12 @@ class BillingSummaryWebTest {
     @Autowired BillingStatsService stats;
     @Autowired PaymentService paymentService;
     @Autowired PaymentRepository paymentRepo;
+    @Autowired BoardApiClient boardApi;
     MockMvc mvc;
 
     @BeforeEach
     void setUp() {
-        reset(stats, paymentService, paymentRepo);
+        reset(stats, paymentService, paymentRepo, boardApi);
         mvc = MockMvcBuilders.webAppContextSetup(wac).apply(springSecurity()).build();
         doReturn(new BillingSummaryRes("2026-12", BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, 1, 18.4,
                 new BillingSummaryRes.PendingReconciliation(2, new BigDecimal("3600.00")), List.of()))
@@ -123,15 +124,31 @@ class BillingSummaryWebTest {
         verify(stats, never()).summary(any(), any());
     }
 
-    @ParameterizedTest
-    @ValueSource(strings = {"ADMINISTRADOR", "SUPERVISOR"})
-    void staffOfOrgGetsSummary(String role) throws Exception {
+    @Test
+    void adminOfOrgGetsSummary() throws Exception {
         mvc.perform(get(SUMMARY).param("orgId", ORG_A).param("period", "2026-12")
-                        .header("Authorization", bearer(ORG_A, role)))
+                        .header("Authorization", bearer(ORG_A, "ADMINISTRADOR")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.delinquencyRate").value(18.4))
                 .andExpect(jsonPath("$.pendingReconciliation.count").value(2));
         verify(stats).summary(ORG_A, "2026-12");
+    }
+
+    /** S6-01 (ARQ-39): el SUPERVISOR recibe el resumen limitado a sus boards, resueltos en board-api. */
+    @Test
+    void supervisorGetsSummaryScopedToAssignedBoards() throws Exception {
+        when(boardApi.listBoards(eq(ORG_A), anyString())).thenReturn(List.of(
+                new BoardApiClient.BoardListRef("b1", ORG_A, "u1"),
+                new BoardApiClient.BoardListRef("b2", ORG_A, "otro")));
+        doReturn(new BillingSummaryRes("2026-12", BigDecimal.ONE, BigDecimal.ONE, BigDecimal.ONE, 1, 5.0,
+                new BillingSummaryRes.PendingReconciliation(1, BigDecimal.ONE), List.of()))
+                .when(stats).summary(eq(ORG_A), any(), any());
+        mvc.perform(get(SUMMARY).param("orgId", ORG_A).param("period", "2026-12")
+                        .header("Authorization", bearer(ORG_A, "SUPERVISOR")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.delinquencyRate").value(5.0));
+        verify(stats).summary(ORG_A, "2026-12", java.util.Set.of("b1"));
+        verify(stats, never()).summary(ORG_A, "2026-12");
     }
 
     @Test

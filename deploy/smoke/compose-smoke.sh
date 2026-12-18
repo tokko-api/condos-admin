@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # compose-smoke (S2-07, QA-S2-02g/i/k/l/m, S2-04n, S2-06n, superficie de S2-08;
 # S3-09/S3-12 límite de login 429; S3-10 sin root, PID 1 java, memoria y apagado ordenado).
+# S6-03: 403 entre dos orgs sembradas; S6-04: límite de /auth/me/password persistente tras reiniciar auth-api.
 # Levanta el compose de PRODUCCIÓN (deploy/docker-compose.prod.yml + overlay MinIO) con
 # imágenes construidas localmente, un .env generado al vuelo (openssl rand) y un certificado
 # autofirmado, y verifica con curl lo que debe ver internet.
@@ -337,8 +338,101 @@ if [[ -z "$tok" ]]; then bad "no se obtuvo token del bootstrap"; else
     [[ -n "$tok2" && "$c" != 401 && "$c" != 000 ]] && ok "token nuevo: GET $p -> $c" || bad "token nuevo: GET $p -> $c"
   done
 fi
-# Margen para que el cubo del límite de login (1 cada 6 s) se reponga antes de su propia verificación.
-sleep 12
+echo "== S6-03 (ARQ-31): aislamiento entre orgs de punta a punta (2 orgs, usuarios y tokens reales)"
+# El SUPERADMIN (tok2) crea las orgs A y B y sus usuarios por los endpoints públicos; cada usuario entra con
+# POST /login. Contraseñas generadas al vuelo (nada fijo en el repo). Se usan 3 logins: ver el margen de abajo.
+api() {  # api <método> <ruta> <token> [json] -> cuerpo de la respuesta
+  local m="$1" p="$2" t="$3" extra=()
+  [[ -n "${4:-}" ]] && extra=(-H 'Content-Type: application/json' --data "$4")
+  curl -sk --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -X "$m" -H "Authorization: Bearer $t" \
+    "${extra[@]}" "https://$API_HOST:$HTTPS_PORT$p"
+}
+jid() { jq -r '.id // empty' 2>/dev/null; }
+login_tok() { curl -sk --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -H 'Content-Type: application/json' \
+  --data "{\"email\":\"$1\",\"password\":\"$2\"}" "https://$API_HOST:$HTTPS_PORT/condos/api/auth/login" | jq -r '.token // empty'; }
+SU="${tok2:-}"
+ORG_A="$( [[ -n "$SU" ]] && api POST /condos/api/tenant "$SU" "{\"name\":\"Smoke A\",\"slug\":\"smoke-a-$(r 3)\"}" | jid)"
+ORG_B="$( [[ -n "$SU" ]] && api POST /condos/api/tenant "$SU" "{\"name\":\"Smoke B\",\"slug\":\"smoke-b-$(r 3)\"}" | jid)"
+if [[ -z "$ORG_A" || -z "$ORG_B" ]]; then bad "no se pudieron crear las orgs A y B (SUPERADMIN ${SU:+con}${SU:-sin} token)"; else
+  ok "orgs A y B creadas por el SUPERADMIN"
+  PWD_A="Ci-$(r 12)"; PWD_B="Ci-$(r 12)"; PWD_C="Ci-$(r 12)"
+  ADM_A="adm-a-$(r 3)@ci.condosadmin.site"; ADM_B="adm-b-$(r 3)@ci.condosadmin.site"; CON_A="con-a-$(r 3)@ci.condosadmin.site"
+  mk_user() {  # mk_user <email> <org> <rol> <pwd>
+    api POST /condos/api/user/users "$SU" "{\"email\":\"$1\",\"fullName\":\"Smoke $3\",\"orgId\":\"$2\",\"role\":\"$3\",\"provisionAccount\":true,\"tempPassword\":\"$4\"}" >/dev/null
+  }
+  mk_user "$ADM_A" "$ORG_A" ADMINISTRADOR "$PWD_A"; mk_user "$ADM_B" "$ORG_B" ADMINISTRADOR "$PWD_B"; mk_user "$CON_A" "$ORG_A" CONDOMINO "$PWD_C"
+  TA="$(login_tok "$ADM_A" "$PWD_A")"; TB="$(login_tok "$ADM_B" "$PWD_B")"; TC="$(login_tok "$CON_A" "$PWD_C")"
+  if [[ -z "$TA" || -z "$TB" || -z "$TC" ]]; then bad "login de los usuarios sembrados (A:${TA:+ok} B:${TB:+ok} condómino A:${TC:+ok})"; else
+    ok "admin A, admin B y condómino A entran con POST /login"
+    BOARD_A="$(api POST /condos/api/board/boards "$TA" "{\"orgId\":\"$ORG_A\",\"name\":\"Smoke A1\"}" | jid)"
+    BOARD_B="$(api POST /condos/api/board/boards "$TB" "{\"orgId\":\"$ORG_B\",\"name\":\"Smoke B1\"}" | jid)"
+    UNIT_B="$( [[ -n "$BOARD_B" ]] && api POST "/condos/api/board/boards/$BOARD_B/units" "$TB" '{"identifier":"B-101"}' | jid)"
+    if [[ -z "$BOARD_A" || -z "$BOARD_B" || -z "$UNIT_B" ]]; then bad "no se sembraron boards/unidad (A:$BOARD_A B:$BOARD_B unidad B:$UNIT_B)"; else
+      HA=(-H "Authorization: Bearer $TA"); HB=(-H "Authorization: Bearer $TB"); HC=(-H "Authorization: Bearer $TC")
+      JS=(-H 'Content-Type: application/json' --data '{}')
+      # Recursos de B; cada uno se pide con el token de A (403) y con el de B (control: no 401/403).
+      B_RES=(
+        "GET /condos/api/board/reports?orgId=$ORG_B&from=2026-01-01&to=2026-01-31"
+        "GET /condos/api/board/tasks/stats/open-count?orgId=$ORG_B"
+        "GET /condos/api/board/boards/$BOARD_B/payment-info"
+        "GET /condos/api/board/payment-info/recent-changes?orgId=$ORG_B"
+        "GET /condos/api/billing/stats/summary?orgId=$ORG_B"
+        "GET /condos/api/billing/account-statement?orgId=$ORG_B&unitId=$UNIT_B"
+      )
+      for rq in "${B_RES[@]}"; do
+        expect 403 ${rq%% *} "${rq#* }" "${HA[@]}"
+        c="$(code ${rq%% *} "${rq#* }" "${HB[@]}")"
+        [[ "$c" =~ ^2 ]] && ok "control: el admin de B -> $c en ${rq#* }" || bad "control: el admin de B -> $c en ${rq#* } (esperado 2xx)"
+      done
+      expect 403 PUT "/condos/api/board/boards/$BOARD_B/payment-info" "${HA[@]}" "${JS[@]}"
+      # S6-05 (S6-REV-02): control, el admin de B sí pasa la autorización (400 por el cuerpo vacío es válido).
+      c="$(code PUT "/condos/api/board/boards/$BOARD_B/payment-info" "${HB[@]}" "${JS[@]}")"
+      [[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "control: el admin de B -> $c en PUT payment-info de B" || bad "control: el admin de B -> $c en PUT payment-info de B (esperado no 401/403)"
+      # Mismo org, rol sin permiso: el CONDOMINO de A no puede cambiar los datos de pago de su org.
+      expect 403 PUT "/condos/api/board/boards/$BOARD_A/payment-info" "${HC[@]}" "${JS[@]}"
+      c="$(code PUT "/condos/api/board/boards/$BOARD_A/payment-info" "${HA[@]}" "${JS[@]}")"
+      [[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "control: el admin de A -> $c en PUT payment-info de A" || bad "control: el admin de A -> $c en PUT payment-info de A (esperado no 401/403)"
+    fi
+  fi
+fi
+
+echo "== S6-04 (ARQ-32): el límite de PATCH /auth/me/password sobrevive a un reinicio de auth-api"
+if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el límite persistente"; else
+  wrong='{"currentPassword":"no-es-la-actual","newPassword":"gato verde en la azotea"}'
+  codes=()
+  for _ in 1 2 3 4 5; do
+    codes+=("$(code PATCH /condos/api/auth/me/password -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' --data "$wrong")")
+  done
+  [[ "${codes[*]}" == "401 401 401 401 401" ]] && ok "5 fallos de la contraseña actual -> 401" || bad "5 fallos -> ${codes[*]} (esperado 401 x5)"
+  dc restart auth-api >/dev/null
+  for _ in $(seq 1 45); do [[ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q auth-api)")" == healthy ]] && break; sleep 2; done
+  c="$(code PATCH /condos/api/auth/me/password -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' --data "$wrong")"
+  [[ "$c" == 429 ]] && ok "tras reiniciar auth-api, el 6.º intento -> 429 (contador en Mongo)" || bad "tras reiniciar auth-api, el 6.º intento -> $c (esperado 429)"
+  n="$(mongo_eval 'const c = db.getSiblingDB("condos").password_change_attempts; print(c.getIndexes().filter(i => i.name === "ttl_at" && i.expireAfterSeconds === 900).length)' | tail -n1 | tr -d '\r')"
+  [[ "$n" == 1 ]] && ok "password_change_attempts con índice TTL de 900 s" || bad "falta el índice TTL de 900 s en password_change_attempts ($n)"
+
+  echo "== S6-05 (S6-REV-01): 15 PATCH /auth/me/password en paralelo -> como máximo 5 llegan a verificar"
+  mongo_eval 'db.getSiblingDB("condos").password_change_attempts.deleteMany({})' >/dev/null
+  PAR="$STACK/par-pwd"; mkdir -p "$PAR"
+  for i in $(seq 1 15); do
+    code PATCH /condos/api/auth/me/password -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' --data "$wrong" >"$PAR/$i" &
+  done
+  wait
+  pcodes="$(cat "$PAR"/* | tr '\n' ' ')"
+  n401=0; n429=0; nother=0
+  for i in $(seq 1 15); do
+    case "$(cat "$PAR/$i")" in 401) n401=$((n401 + 1));; 429) n429=$((n429 + 1));; *) nother=$((nother + 1));; esac
+  done
+  (( n401 >= 1 && n401 <= 5 && n429 == 15 - n401 && nother == 0 )) \
+    && ok "en paralelo: $n401 x 401 y $n429 x 429 (como máximo 5 no-429)" \
+    || bad "en paralelo: $n401 x 401, $n429 x 429, $nother otros (esperado <= 5 x 401 y el resto 429): $pcodes"
+  n="$(mongo_eval 'print(db.getSiblingDB("condos").password_change_attempts.countDocuments({}))' | tail -n1 | tr -d '\r')"
+  [[ "$n" == "$n401" ]] && ok "intentos registrados en Mongo = $n (uno por fallo)" || bad "intentos en Mongo = $n (esperado $n401)"
+fi
+
+# Margen para que el cubo del límite de login (1 cada 6 s) se reponga antes de su propia verificación
+# (+18 s por los 3 logins de S6-03).
+sleep 30
 
 echo "== S3-12 / SEC-12: límite de intentos de login en Traefik (QA-S3-12d)"
 # 10/min por IP de la conexión con ráfaga de 10: el 11.º seguido da 429. Las 2 de "Cuentas" ya se
@@ -375,7 +469,7 @@ expect 401 GET  "/condos/api/board/reports?orgId=$OID&from=2026-01-01&to=2026-01
 expect 401 GET  "/condos/api/board/tasks/stats/open-count?orgId=$OID"
 # PUT /internal/users/{id}/email (S3-12) es interno: por Traefik nunca se enruta.
 expect 404 PUT  "/internal/users/$OID/email" -H 'Content-Type: application/json' --data '{}'
-# Pendiente (requiere sembrar 2 orgs con usuarios): reportes y payment-info con 403 cruzado, CONDOMINO PUT 403.
+# 403 cruzado entre orgs y CONDOMINO PUT 403: ver la sección S6-03.
 
 echo "== S3-10: imágenes sin root, java PID 1, memoria y apagado ordenado (QA-S3-10e/f/g/i/l)"
 APIS="auth-api user-api tenant-api board-api billing-api"

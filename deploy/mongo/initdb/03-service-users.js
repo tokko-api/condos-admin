@@ -16,7 +16,7 @@
   // Colecciones por servicio (@Document / constantes COLLECTION de cada módulo). Si un servicio agrega una
   // colección, se agrega aquí: sin privilegio la operación falla con Unauthorized (código 13).
   const SERVICES = [
-    { name: 'auth', env: 'AUTH', full: ['auth_account'], appendOnly: ['account_audit'] },
+    { name: 'auth', env: 'AUTH', full: ['auth_account', 'password_change_attempts'], appendOnly: ['account_audit'] },
     { name: 'user', env: 'USER', full: ['user_profile'], appendOnly: [] },
     { name: 'tenant', env: 'TENANT', full: ['tenants'], appendOnly: [] },
     { name: 'board', env: 'BOARD',

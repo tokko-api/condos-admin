@@ -22,6 +22,9 @@ public interface BoardApiClient {
     /** S1-04: referencia mínima de un board para validar pertenencia a la org. */
     record BoardRef(String id, String orgId) {}
 
+    /** S6-01: board de la lista de la org con su supervisor asignado ({@code supervisorUserId}, puede ser null). */
+    record BoardListRef(String id, String orgId, String supervisorUserId) {}
+
     List<UnitRef> listActiveUnitIds(String boardId, String bearerToken);
 
     /** Resuelve una unidad puntual (usado para validar ownership de un condomino). */
@@ -36,4 +39,10 @@ public interface BoardApiClient {
 
     /** S1-04: unidades del usuario del token (GET /units/mine). Lanza excepción si board-api falla. */
     List<UnitRef> listMyUnits(String bearerToken);
+
+    /**
+     * S6-01: todos los boards de la org (incluye archivados) vía GET /boards?orgId=…, con el token del usuario.
+     * Lanza excepción si board-api falla (el llamador debe negar: fail-closed).
+     */
+    List<BoardListRef> listBoards(String orgId, String bearerToken);
 }

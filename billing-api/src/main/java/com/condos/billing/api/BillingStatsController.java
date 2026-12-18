@@ -17,6 +17,7 @@ import java.util.List;
 public class BillingStatsController {
 
     private final BillingStatsService stats;
+    private final com.condos.billing.security.JwtAuth jwtAuth;
 
     /**
      * Cobranza del mes agrupada por condominio (boardId).
@@ -39,6 +40,8 @@ public class BillingStatsController {
      * S5-01 (S3-08): resumen de cobranza de la org (recaudado, por cobrar, morosidad, por conciliar y por
      * condominio). Solo staff ADMINISTRADOR/SUPERVISOR de esa org (o SUPERADMIN): 403 para OPERATIVO,
      * CONDOMINO y otra org. {@code period} "yyyy-MM" (400 si no cumple); si falta, mes actual en CDMX.
+     * S6-01 (ARQ-39): un SUPERVISOR solo ve los condominios que tiene asignados (resueltos en el servidor);
+     * ADMINISTRADOR y SUPERADMIN ven toda la org.
      */
     @GetMapping("/summary")
     @PreAuthorize("""
@@ -47,8 +50,10 @@ public class BillingStatsController {
     """)
     public BillingSummaryRes summary(
             @RequestParam String orgId,
-            @RequestParam(required = false) String period) {
-        return stats.summary(orgId, period);
+            @RequestParam(required = false) String period,
+            org.springframework.security.core.Authentication authentication) {
+        java.util.Set<String> scope = jwtAuth.boardScope(authentication, orgId);
+        return scope == null ? stats.summary(orgId, period) : stats.summary(orgId, period, scope);
     }
 
     /**
