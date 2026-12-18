@@ -88,7 +88,7 @@ public class AttachService {
         // contentType y size se toman del objeto guardado (detectados por el servidor), no del cliente.
         var board = boards.findById(boardId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "board not found"));
-        var stored = files.requireTaskAttachment(req.key(), board.orgId);
+        var stored = files.requireTaskAttachment(req.key(), board.orgId, boardId);
         var doc = AttachmentDoc.builder()
                 .taskId(taskId)
                 .key(stored.key())

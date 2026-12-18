@@ -28,7 +28,7 @@ public class ExpenseServiceImpl implements ExpenseService {
     public Expense create(String orgId, String boardId, String concept, ExpenseCategory category, String providerName,
                            BigDecimal amount, PaymentMethod method, LocalDate expenseDate,
                            String receiptFileId, String receiptFileName, String notes, String registeredBy) {
-        ReceiptKeys.requireExpenseReceipt(orgId, receiptFileId); // S2-04
+        ReceiptKeys.requireExpenseReceipt(orgId, boardId, receiptFileId); // S2-04 / S8-02
         Expense e = Expense.newExpense(orgId, boardId, concept, category, providerName, amount, method,
                 expenseDate, receiptFileId, receiptFileName, notes, registeredBy, calendar.now());
         return expenses.save(e);

@@ -452,6 +452,30 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
   fi
 fi
 
+echo "== S8-02 (ARQ-50): los archivos se autorizan por condominio (SUPERVISOR con la key de un board ajeno -> 403)"
+if [[ -z "${TS:-}" || -z "${BOARD_S:-}" || -z "${BOARD_A:-}" ]]; then bad "sin supervisor / boards (S7-01) para probar los archivos por condominio"; else
+  PDF_F="$STACK/s8-02.pdf"; printf '%%PDF-1.4\n%%%%EOF\n' >"$PDF_F"
+  up() {  # up <token> <purpose> [boardId] -> "código key"
+    local args=(--form-string "orgId=$ORG_A" --form-string "purpose=$2" -F "file=@$PDF_F;type=application/pdf")
+    [[ -n "${3:-}" ]] && args+=(--form-string "boardId=$3")
+    curl -sk --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -o "$STACK/up.json" -w '%{http_code}' -X POST \
+      -H "Authorization: Bearer $1" "${args[@]}" "https://$API_HOST:$HTTPS_PORT/condos/api/files"
+    printf ' %s' "$(jq -r '.key // empty' "$STACK/up.json" 2>/dev/null)"
+  }
+  read -r c KEY_A <<<"$(up "$TA" expense-receipt "$BOARD_A")"
+  if [[ "$c" != 201 || "$KEY_A" != "orgs/$ORG_A/boards/$BOARD_A/expense-receipt/"* ]]; then bad "el admin A no subió el comprobante con el prefijo del board ($c $KEY_A)"; else
+    ok "el admin A sube un comprobante con key orgs/{org}/boards/{board}/..."
+    expect 403 GET "/condos/api/files/$KEY_A" "${HS[@]}"
+    expect 200 GET "/condos/api/files/$KEY_A" "${HA[@]}"
+  fi
+  read -r c KEY_S <<<"$(up "$TS" task-attachment "$BOARD_S")"
+  [[ "$c" == 201 ]] && expect 200 GET "/condos/api/files/$KEY_S" "${HS[@]}" || bad "el supervisor no subió evidencia a su board ($c)"
+  read -r c _ <<<"$(up "$TS" task-attachment "$BOARD_A")"
+  [[ "$c" == 403 ]] && ok "el supervisor no sube archivos al board ajeno -> 403" || bad "el supervisor sube al board ajeno -> $c (esperado 403)"
+  read -r c _ <<<"$(up "$TA" announcement)"
+  [[ "$c" == 400 ]] && ok "subir un archivo de condominio sin boardId -> 400" || bad "subir sin boardId -> $c (esperado 400)"
+fi
+
 echo "== S6-04 (ARQ-32): el límite de PATCH /auth/me/password sobrevive a un reinicio de auth-api"
 if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el límite persistente"; else
   wrong='{"currentPassword":"no-es-la-actual","newPassword":"gato verde en la azotea"}'

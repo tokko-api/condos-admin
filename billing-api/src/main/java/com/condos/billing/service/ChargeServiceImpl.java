@@ -130,6 +130,7 @@ public class ChargeServiceImpl implements ChargeService {
                     "No hay unidades activas en boardId=" + req.boardId());
         }
 
+        ReceiptKeys.requireChargeAct(orgId, req.boardId(), req.attachmentFileId()); // S8-02
         AssemblyRef assemblyRef = (req.actaNumber() != null || req.actaDate() != null || req.attachmentFileId() != null)
                 ? AssemblyRef.builder()
                         .actaNumber(req.actaNumber())

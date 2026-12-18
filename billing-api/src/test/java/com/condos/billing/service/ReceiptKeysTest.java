@@ -29,11 +29,30 @@ class ReceiptKeysTest {
         }
     }
 
+    static final String BD = "cccccccccccccccccccccccc";
+    static final String BD2 = "dddddddddddddddddddddddd";
+
     @Test
-    void expenseReceipt() {
-        assertThatCode(() -> ReceiptKeys.requireExpenseReceipt(A, "orgs/" + A + "/expense-receipt/" + UUID + ".png"))
+    void expenseReceiptMustBeOfTheBoard() { // S8-02
+        assertThatCode(() -> ReceiptKeys.requireExpenseReceipt(A, BD, null)).doesNotThrowAnyException();
+        assertThatCode(() -> ReceiptKeys.requireExpenseReceipt(A, BD, "orgs/" + A + "/boards/" + BD + "/expense-receipt/" + UUID + ".png"))
                 .doesNotThrowAnyException();
-        assertThatThrownBy(() -> ReceiptKeys.requireExpenseReceipt(A, "orgs/" + B + "/expense-receipt/" + UUID + ".png"))
+        for (String bad : new String[]{
+                "orgs/" + B + "/boards/" + BD + "/expense-receipt/" + UUID + ".png",   // otra org
+                "orgs/" + A + "/boards/" + BD2 + "/expense-receipt/" + UUID + ".png",  // otro condominio
+                "orgs/" + A + "/expense-receipt/" + UUID + ".png",                     // legada (sin board)
+                "orgs/" + A + "/boards/" + BD + "/charge-act/" + UUID + ".png"}) {     // otro propósito
+            assertThatThrownBy(() -> ReceiptKeys.requireExpenseReceipt(A, BD, bad)).isInstanceOf(ResponseStatusException.class);
+        }
+    }
+
+    @Test
+    void chargeActMustBeOfTheBoard() { // S8-02
+        assertThatCode(() -> ReceiptKeys.requireChargeAct(A, BD, "orgs/" + A + "/boards/" + BD + "/charge-act/" + UUID + ".pdf"))
+                .doesNotThrowAnyException();
+        assertThatThrownBy(() -> ReceiptKeys.requireChargeAct(A, BD, "orgs/" + A + "/boards/" + BD2 + "/charge-act/" + UUID + ".pdf"))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> ReceiptKeys.requireChargeAct(A, BD, "orgs/" + A + "/charge-act/" + UUID + ".pdf"))
                 .isInstanceOf(ResponseStatusException.class);
     }
 }

@@ -41,7 +41,7 @@ class AttachServiceEvidenceTest {
         ReflectionTestUtils.setField(service, "publicApiBase", "http://api");
         var b = new Board(); b.id = "A1"; b.orgId = "A";
         when(boards.findById("A1")).thenReturn(Optional.of(b));
-        when(files.requireTaskAttachment(anyString(), eq("A")))
+        when(files.requireTaskAttachment(anyString(), eq("A"), anyString()))
                 .thenReturn(new FileStorageService.StoredObject("orgs/A/task-attachment/x.jpg", "image/jpeg", 10L));
         when(attachments.save(any())).thenAnswer(i -> Mono.just(i.getArgument(0)));
         when(comments.save(any())).thenAnswer(i -> Mono.just(i.getArgument(0)));
