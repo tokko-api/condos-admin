@@ -21,7 +21,7 @@
     { name: 'tenant', env: 'TENANT', full: ['tenants'], appendOnly: [] },
     { name: 'board', env: 'BOARD',
       full: ['boards', 'units', 'amenities', 'announcements', 'attachments', 'reservations', 'tasks', 'task_comments'],
-      appendOnly: ['payment_info_audit'] },
+      appendOnly: ['payment_info_audit', 'task_events'] }, // S8-01: bitácora de evidencia, solo inserción
     { name: 'billing', env: 'BILLING',
       full: ['charges', 'payments', 'unit_credits', 'fee_schedules', 'expenses', 'charge_generation_runs'],
       appendOnly: [] },

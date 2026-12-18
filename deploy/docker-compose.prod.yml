@@ -185,8 +185,6 @@ services:
       INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
       # Alias con el nombre previo a S2-02 (ventana de rollback, A5/S2-07). Mismo valor.
       INTERNAL_API_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
-      # S8 (BE-8.7): par board-api -> user-api (solo GET /internal/users/names)
-      INTERNAL_USER_BOARD_SECRET: ${INTERNAL_USER_BOARD_SECRET:?INTERNAL_USER_BOARD_SECRET es obligatorio}
       USER_API_INTERNAL_URL: http://user-api:8080
       # S4-02 (SEC-12): un secreto por par servicio -> auth-api para GET /internal/accounts/{sub}/version.
       INTERNAL_AUTH_TENANT_SECRET: ${INTERNAL_AUTH_TENANT_SECRET:?INTERNAL_AUTH_TENANT_SECRET es obligatorio}
@@ -212,6 +210,8 @@ services:
       SPRING_DATA_MONGODB_URI: "mongodb://${MONGO_USER_API_USER:?MONGO_USER_API_USER es obligatorio}:${MONGO_USER_API_PASSWORD:?MONGO_USER_API_PASSWORD es obligatorio}@mongo:27017/condos?replicaSet=rs0&authSource=condos"
       INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
       INTERNAL_API_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
+      # S8 (BE-8.7): par board-api -> user-api (solo GET /internal/users/names)
+      INTERNAL_USER_BOARD_SECRET: ${INTERNAL_USER_BOARD_SECRET:?INTERNAL_USER_BOARD_SECRET es obligatorio}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
       # S7-05 (S7-REV-03): alcance del SUPERVISOR en GET /users (token del usuario; 503 si no responde)
       BOARD_API_URL: http://board-api:8080/condos/api/board

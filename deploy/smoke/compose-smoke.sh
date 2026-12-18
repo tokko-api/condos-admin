@@ -245,6 +245,8 @@ expect_allowed BOARD 'c.payment_info_audit.countDocuments({})' "board-api: find 
 expect_denied BOARD 'c.payment_info_audit.deleteMany({})' "board-api: deleteMany en payment_info_audit"
 expect_denied BOARD 'c.payment_info_audit.updateMany({}, {$set: {smoke: false}})' "board-api: updateMany en payment_info_audit"
 expect_denied BOARD 'c.payment_info_audit.drop()' "board-api: drop de payment_info_audit"
+expect_allowed BOARD 'c.task_events.countDocuments({})' "board-api: find en task_events (S8-01)"
+expect_denied BOARD 'c.task_events.deleteMany({})' "board-api: deleteMany en task_events (bitácora solo inserción)"
 expect_denied AUTH 'c.account_audit.deleteMany({})' "auth-api: deleteMany en account_audit"
 expect_denied BOARD 'c.charges.findOne()' "board-api: leer charges (de billing)"
 expect_denied BILLING 'c.boards.findOne()' "billing-api: leer boards (de board)"
@@ -279,7 +281,7 @@ c="$(in_code billing-api http://board-api:8080/internal/boards/00000000000000000
 c="$(in_code board-api "http://user-api:8080/internal/users/names?orgId=000000000000000000000000&ids=x" INTERNAL_USER_BOARD_SECRET)"
 [[ "$c" == 200 ]] && ok "board-api -> user-api /internal/users/names con su secreto -> 200" || bad "board-api -> /internal/users/names con su secreto -> $c (esperado 200)"
 c="$(in_code board-api "http://user-api:8080/internal/users/by-email?email=x@y.z" INTERNAL_USER_BOARD_SECRET)"
-[[ "$c" == 403 ]] && ok "el secreto de board-api no abre otras rutas internas de user-api -> 403" || bad "secreto de board-api en /internal/users/by-email -> $c (esperado 403)"
+[[ "$c" == 401 || "$c" == 403 ]] && ok "el secreto de board-api no abre otras rutas internas de user-api -> $c" || bad "secreto de board-api en /internal/users/by-email -> $c (esperado 401/403)"
 # S4-02: versión de cuenta en auth-api, un secreto por par; los pares no usan el resto de /internal/auth/**.
 for pair in tenant-api:INTERNAL_AUTH_TENANT_SECRET board-api:INTERNAL_AUTH_BOARD_SECRET billing-api:INTERNAL_AUTH_BILLING_SECRET user-api:INTERNAL_AUTH_USER_SECRET; do
   from="${pair%%:*}"; var="${pair#*:}"

@@ -47,6 +47,7 @@ public class EvidenceService {
     private final String publicApiBase;
     private final Clock clock;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public EvidenceService(MongoTemplate mongo, TaskRepository tasks, JwtAuth jwtAuth, UserNamesClient names,
                            @Value("${public.api.base}") String publicApiBase) {
         this(mongo, tasks, jwtAuth, names, publicApiBase, Clock.systemUTC());
