@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # compose-smoke (S2-07, QA-S2-02g/i/k/l/m, S2-04n, S2-06n, superficie de S2-08;
 # S3-09/S3-12 límite de login 429; S3-10 sin root, PID 1 java, memoria y apagado ordenado).
-# S6-03: 403 entre dos orgs sembradas.
+# S6-03: 403 entre dos orgs sembradas; S6-04: límite de /auth/me/password persistente tras reiniciar auth-api.
 # Levanta el compose de PRODUCCIÓN (deploy/docker-compose.prod.yml + overlay MinIO) con
 # imágenes construidas localmente, un .env generado al vuelo (openssl rand) y un certificado
 # autofirmado, y verifica con curl lo que debe ver internet.
@@ -389,6 +389,22 @@ if [[ -z "$ORG_A" || -z "$ORG_B" ]]; then bad "no se pudieron crear las orgs A y
       expect 403 PUT "/condos/api/board/boards/$BOARD_A/payment-info" "${HC[@]}" "${JS[@]}"
     fi
   fi
+fi
+
+echo "== S6-04 (ARQ-32): el límite de PATCH /auth/me/password sobrevive a un reinicio de auth-api"
+if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el límite persistente"; else
+  wrong='{"currentPassword":"no-es-la-actual","newPassword":"gato verde en la azotea"}'
+  codes=()
+  for _ in 1 2 3 4 5; do
+    codes+=("$(code PATCH /condos/api/auth/me/password -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' --data "$wrong")")
+  done
+  [[ "${codes[*]}" == "401 401 401 401 401" ]] && ok "5 fallos de la contraseña actual -> 401" || bad "5 fallos -> ${codes[*]} (esperado 401 x5)"
+  dc restart auth-api >/dev/null
+  for _ in $(seq 1 45); do [[ "$(docker inspect -f '{{.State.Health.Status}}' "$(dc ps -q auth-api)")" == healthy ]] && break; sleep 2; done
+  c="$(code PATCH /condos/api/auth/me/password -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' --data "$wrong")"
+  [[ "$c" == 429 ]] && ok "tras reiniciar auth-api, el 6.º intento -> 429 (contador en Mongo)" || bad "tras reiniciar auth-api, el 6.º intento -> $c (esperado 429)"
+  n="$(mongo_eval 'const c = db.getSiblingDB("condos").password_change_attempts; print(c.getIndexes().filter(i => i.name === "ttl_at" && i.expireAfterSeconds === 900).length)' | tail -n1 | tr -d '\r')"
+  [[ "$n" == 1 ]] && ok "password_change_attempts con índice TTL de 900 s" || bad "falta el índice TTL de 900 s en password_change_attempts ($n)"
 fi
 
 # Margen para que el cubo del límite de login (1 cada 6 s) se reponga antes de su propia verificación

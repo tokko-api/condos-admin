@@ -3,7 +3,7 @@
 # de Chainguard) con secretos generados al vuelo y verifica con curl: Traefik bloquea /internal,
 # dashboard y Swagger (404), headers de seguridad, CORS, bootstrap del superadmin, replica set,
 # filtro de secreto interno, usuario de MinIO acotado, que solo Traefik publica puertos, el límite de
-# login (429, S3-12), 403 entre orgs (S6-03) y las imágenes sin root / PID 1 java / memoria / apagado ordenado (S3-10).
+# login (429, S3-12), 403 entre orgs (S6-03), límite persistente de /me/password (S6-04) y las imágenes sin root / PID 1 java / memoria / apagado ordenado (S3-10).
 # Ver deploy/smoke/compose-smoke.sh (se puede correr igual en local).
 #
 # Obligatorio en main y tags v*. En PR es INFORMATIVO las primeras 2 semanas (ARQ-12):
