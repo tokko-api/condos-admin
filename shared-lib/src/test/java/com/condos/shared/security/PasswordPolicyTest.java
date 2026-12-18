@@ -12,7 +12,6 @@ class PasswordPolicyTest {
         assertThat(PasswordPolicy.violation("corta1", null)).contains(PasswordPolicy.TOO_SHORT);
         assertThat(PasswordPolicy.violation("   nueve99 ", null)).contains(PasswordPolicy.TOO_SHORT);
         assertThat(PasswordPolicy.violation(null, null)).contains(PasswordPolicy.TOO_SHORT);
-        assertThat(PasswordPolicy.violation("x".repeat(129).replace("x", "ab").substring(0, 129), null)).contains(PasswordPolicy.TOO_LONG);
         assertThat(PasswordPolicy.violation("gato verde en la azotea", null)).isEmpty(); // frase sin números ni símbolos
         assertThat(PasswordPolicy.violation("solominusculas", null)).isEmpty();
     }
@@ -38,6 +37,17 @@ class PasswordPolicyTest {
         assertThat(PasswordPolicy.violation("gatoverde", null)).contains(PasswordPolicy.TOO_SHORT);   // 9
         assertThat(PasswordPolicy.violation("  gatoverde  ", null)).contains(PasswordPolicy.TOO_SHORT); // 9 tras trim
         assertThat(PasswordPolicy.violation("gatoverdes", null)).isEmpty();                          // 10
-        assertThat(PasswordPolicy.violation("ab".repeat(64), null)).isEmpty();                        // 128
+    }
+
+    /** S4-01 (ARQ-28): el máximo es de 72 BYTES UTF-8 (límite de BCrypt), no de caracteres. */
+    @Test
+    void maxIsSeventyTwoUtf8Bytes() {
+        assertThat(PasswordPolicy.violation("ab".repeat(36), null)).isEmpty();                         // 72 bytes
+        assertThat(PasswordPolicy.violation("ab".repeat(36) + "c", null)).contains(PasswordPolicy.TOO_LONG); // 73
+        assertThat(PasswordPolicy.violation("añ".repeat(24), null)).isEmpty();                         // 48 chars = 72 bytes
+        assertThat(PasswordPolicy.violation("añ".repeat(24) + "a", null)).contains(PasswordPolicy.TOO_LONG); // 49 chars = 73 bytes
+        assertThat(PasswordPolicy.violation("gato verde " + "\uD83D\uDE00".repeat(16), null))
+                .contains(PasswordPolicy.TOO_LONG);                                                    // 11 + 64 bytes
+        assertThat(PasswordPolicy.exceedsMaxBytes(null)).isFalse();
     }
 }

@@ -15,4 +15,10 @@ public interface AuthApiClient {
      * una segunda cuenta cuando auth-api está caído.
      */
     Optional<String> lookupAccountIdByEmail(String email);
+
+    /**
+     * S4-02 (SEC-12, parte): sube el accountVersion de la cuenta en auth-api para que sus tokens actuales dejen
+     * de servir (≤ 60 s). Lanza excepción si auth-api no lo confirma.
+     */
+    void revokeSessions(String accountId);
 }

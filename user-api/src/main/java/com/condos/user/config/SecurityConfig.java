@@ -72,7 +72,7 @@ public class SecurityConfig {
                 if (h != null && h.startsWith("Bearer ")) {
                     try {
                         var jws   = jwt.parse(h.substring(7));
-                        var body  = jws.getBody();
+                        var body  = jws.getPayload();
                         var userId = body.getSubject();
 
                         // opcional: derivamos roles raíz por conveniencia
@@ -131,7 +131,7 @@ public class SecurityConfig {
                 String token = header.substring(7);
                 try {
                     Jws<Claims> jws = jwtService.parse(token);
-                    Claims claims = jws.getBody();
+                    Claims claims = jws.getPayload();
 
                     String userId = claims.getSubject();
 

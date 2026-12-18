@@ -174,6 +174,10 @@ services:
       # Alias con el nombre previo a S2-02 (ventana de rollback, A5/S2-07). Mismo valor.
       INTERNAL_API_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
       USER_API_INTERNAL_URL: http://user-api:8080
+      # S4-02 (SEC-12): un secreto por par servicio -> auth-api para GET /internal/accounts/{sub}/version.
+      INTERNAL_AUTH_TENANT_SECRET: ${INTERNAL_AUTH_TENANT_SECRET:?INTERNAL_AUTH_TENANT_SECRET es obligatorio}
+      INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET es obligatorio}
+      INTERNAL_AUTH_BILLING_SECRET: ${INTERNAL_AUTH_BILLING_SECRET:?INTERNAL_AUTH_BILLING_SECRET es obligatorio}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 15s
@@ -214,6 +218,9 @@ services:
     image: ${IMAGE_PREFIX:-ghcr.io/tokko-api/condos}-tenant-api:${API_TAG:?API_TAG lo define deploy.sh}
     environment:
       <<: *java-env
+      # S4-02: verificación del claim ver contra auth-api (secreto del par tenant -> auth).
+      INTERNAL_AUTH_TENANT_SECRET: ${INTERNAL_AUTH_TENANT_SECRET:?INTERNAL_AUTH_TENANT_SECRET es obligatorio}
+      AUTH_API_INTERNAL_URL: http://auth-api:8080
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 15s
@@ -223,6 +230,8 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
+      auth-api:
+        condition: service_healthy
 
   board-api:
     <<: *java-service
@@ -231,6 +240,9 @@ services:
     environment:
       <<: *java-env
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET es obligatorio}
+      # S4-02: verificación del claim ver contra auth-api (secreto del par board -> auth).
+      INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET es obligatorio}
+      AUTH_API_INTERNAL_URL: http://auth-api:8080
       # Cliente S3 (SDK de MinIO 8.5) contra Spaces o MinIO. Endpoint SIN el bucket.
       MINIO_ENDPOINT: ${S3_ENDPOINT:?S3_ENDPOINT es obligatorio (p. ej. https://nyc3.digitaloceanspaces.com)}
       MINIO_REGION: ${S3_REGION:?S3_REGION es obligatorio (p. ej. nyc3)}
@@ -253,6 +265,8 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
+      auth-api:
+        condition: service_healthy
 
   billing-api:
     <<: *java-service
@@ -261,6 +275,9 @@ services:
     environment:
       <<: *java-env
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET es obligatorio}
+      # S4-02: verificación del claim ver contra auth-api (secreto del par billing -> auth).
+      INTERNAL_AUTH_BILLING_SECRET: ${INTERNAL_AUTH_BILLING_SECRET:?INTERNAL_AUTH_BILLING_SECRET es obligatorio}
+      AUTH_API_INTERNAL_URL: http://auth-api:8080
       BOARD_API_URL: http://board-api:8080/condos/api/board
       BOARD_API_INTERNAL_URL: http://board-api:8080
       USER_API_URL: http://user-api:8080/condos/api/user
@@ -276,6 +293,8 @@ services:
       start_period: 60s
     depends_on:
       mongo:
+        condition: service_healthy
+      auth-api:
         condition: service_healthy
       board-api:
         condition: service_healthy

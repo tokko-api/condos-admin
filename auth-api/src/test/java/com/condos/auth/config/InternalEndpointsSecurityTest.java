@@ -24,10 +24,18 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  * exigen X-Internal-Secret (antes se comparaba con equals y vivían bajo el prefijo público).
  */
 @SpringJUnitWebConfig(InternalEndpointsSecurityTest.Cfg.class)
-@TestPropertySource(properties = "internal.auth-user.secret=" + InternalEndpointsSecurityTest.INTERNAL)
+@TestPropertySource(properties = {
+        "internal.auth-user.secret=" + InternalEndpointsSecurityTest.INTERNAL,
+        "internal.auth-tenant.secret=" + InternalEndpointsSecurityTest.TENANT,
+        "internal.auth-board.secret=" + InternalEndpointsSecurityTest.BOARD,
+        "internal.auth-billing.secret=" + InternalEndpointsSecurityTest.BILLING})
 class InternalEndpointsSecurityTest {
 
     static final String INTERNAL = "internal-test-secret-0123456789";
+    // S4-02: relleno de baja entropía, uno por par
+    static final String TENANT = "nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn";
+    static final String BOARD = "oooooooooooooooooooooooooooooooo";
+    static final String BILLING = "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii";
 
     @Configuration
     @EnableWebMvc
@@ -39,6 +47,12 @@ class InternalEndpointsSecurityTest {
     static class Probe {
         @GetMapping("/internal/auth/accounts/by-email")
         String byEmail() { return "ok"; }
+
+        @GetMapping("/internal/accounts/{sub}/version")
+        String version() { return "{\"version\":1}"; }
+
+        @org.springframework.web.bind.annotation.PostMapping("/internal/auth/accounts/{id}/revoke-sessions")
+        String revoke() { return "{\"version\":2}"; }
 
         @GetMapping("/condos/api/auth/internal/accounts/by-email")
         String legacy() { return "legacy"; }
@@ -91,5 +105,31 @@ class InternalEndpointsSecurityTest {
     @Test
     void swaggerOpenOutsideProd() throws Exception {
         mvc.perform(get("/v3/api-docs")).andExpect(status().isOk()); // springdoc activo por defecto (dev)
+    }
+
+    /** S4-02: cada par consulta la versión con SU secreto; solo user-api usa el resto de /internal/**. */
+    @Test
+    void versionEndpointIsOpenToEveryPeerButOtherInternalsOnlyToUserApi() throws Exception {
+        for (String peer : new String[]{INTERNAL, TENANT, BOARD, BILLING}) {
+            mvc.perform(get("/internal/accounts/u1/version").header("X-Internal-Secret", peer))
+                    .andExpect(status().isOk());
+        }
+        mvc.perform(get("/internal/accounts/u1/version")).andExpect(status().isUnauthorized());
+        for (String peer : new String[]{TENANT, BOARD, BILLING}) {
+            mvc.perform(get("/internal/auth/accounts/by-email").header("X-Internal-Secret", peer))
+                    .andExpect(status().isForbidden());
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                            .post("/internal/auth/accounts/u1/revoke-sessions").header("X-Internal-Secret", peer))
+                    .andExpect(status().isForbidden());
+        }
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .post("/internal/auth/accounts/u1/revoke-sessions").header("X-Internal-Secret", INTERNAL))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void missingPeerSecretFailsAtStartup() {
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new SecurityConfig().api(null, INTERNAL, TENANT, "", BILLING, true))
+                .isInstanceOf(IllegalStateException.class).hasMessageContaining("INTERNAL_AUTH_BOARD_SECRET");
     }
 }

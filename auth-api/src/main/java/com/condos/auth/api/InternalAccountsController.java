@@ -27,7 +27,14 @@ public class InternalAccountsController {
         return service.byEmail(email);
     }
 
+    /** S4-02: user-api revoca las sesiones de un usuario al suspenderlo o archivarlo (solo el par auth↔user). */
+    @PostMapping("/accounts/{id}/revoke-sessions")
+    public VersionResp revokeSessions(@PathVariable String id) {
+        return new VersionResp(service.revokeSessions(id));
+    }
+
     // DTOs
+    public record VersionResp(long version) {}
     public record CreateReq(String email, String password) {}
     public record Resp(String id, String email) {}
 }

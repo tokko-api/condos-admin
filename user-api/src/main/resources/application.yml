@@ -56,3 +56,8 @@ app:
       secret: ${JWT_SECRET}
       issuer: condos-auth
       expires-minutes: ${JWT_EXPIRES_MINUTES:240}
+    # S4-02 (SEC-12): el claim ver se verifica contra auth-api (GET /internal/accounts/{sub}/version) con
+    # caché de 30 s; si auth-api no responde se rechaza el token (fail-closed). Secreto del par, SIN default.
+    account-version:
+      secret: ${INTERNAL_AUTH_USER_SECRET}
+      cache-seconds: ${ACCOUNT_VERSION_CACHE_SECONDS:30}

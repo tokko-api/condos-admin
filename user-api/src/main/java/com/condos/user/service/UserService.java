@@ -27,6 +27,7 @@ import java.util.stream.Collectors;
 import static org.springframework.http.HttpStatus.*;
 
 @Service
+@lombok.extern.slf4j.Slf4j
 public class UserService {
 
     private final UserProfileRepository repo;
@@ -305,10 +306,25 @@ public class UserService {
             return toSummary(up);
         }
 
+        // S4-02: suspender o archivar revoca las sesiones vigentes ANTES de guardar (si auth-api falla, no cambia nada).
+        if (next == UserStatus.SUSPENDED || next == UserStatus.ARCHIVED) {
+            revokeSessions(up.getId());
+        }
         assign.status = next;
 
         repo.save(up);
         return toSummary(up);
+    }
+
+    /** S4-02: 503 si auth-api no confirma la revocación (el cambio de estado no se guarda). */
+    private void revokeSessions(String accountId) {
+        try {
+            authApiClient.revokeSessions(accountId);
+        } catch (RuntimeException ex) {
+            log.error("No se pudieron revocar las sesiones de la cuenta {}", accountId, ex);
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "No se pudieron cerrar las sesiones del usuario; intenta de nuevo.");
+        }
     }
 
     private boolean matchesOrgId(Object stored, String hex) {
@@ -368,6 +384,7 @@ public class UserService {
         if (archived == 0) {
             throw new org.springframework.security.access.AccessDeniedException("cannot delete user");
         }
+        revokeSessions(up.getId()); // S4-02
         repo.save(up);
     }
 

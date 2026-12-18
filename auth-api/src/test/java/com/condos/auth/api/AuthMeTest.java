@@ -46,10 +46,10 @@ class AuthMeTest {
     }
 
     private String token(String sub, boolean withClaims) {
-        var b = Jwts.builder().setIssuer("test").setIssuedAt(new Date())
-                .setExpiration(new Date(System.currentTimeMillis() + 60_000))
+        var b = Jwts.builder().issuer("test").issuedAt(new Date())
+                .expiration(new Date(System.currentTimeMillis() + 60_000))
                 .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8)));
-        if (sub != null) b.setSubject(sub);
+        if (sub != null) b.subject(sub);
         if (withClaims) b.claim("email", "a@example.com").claim("orgs", List.of(java.util.Map.of("orgId", "o1", "role", "CONDOMINO"))).claim("ver", 3);
         return b.compact();
     }
@@ -78,5 +78,20 @@ class AuthMeTest {
         assertThat(out.get("email")).isEqualTo("a@example.com");
         assertThat(out.get("ver")).isEqualTo(3L);
         assertThat((List<?>) out.get("orgs")).hasSize(1);
+    }
+
+    /** S4-02: en auth-api el ver se compara con auth_accounts (LocalAccountVersionChecker): ver viejo → 401. */
+    @Test
+    void staleVersionIs401() {
+        var repo = mock(AuthAccountRepository.class);
+        var acc = new com.condos.auth.accounts.AuthAccount();
+        acc.id = "u1";
+        acc.accountVersion = 4L;                       // p. ej. suspendido o cambió su contraseña
+        when(repo.findById("u1")).thenReturn(java.util.Optional.of(acc));
+        jwt.setAccountVersionChecker(new com.condos.auth.service.LocalAccountVersionChecker(repo));
+        unauthorized(() -> ctl.me("Bearer " + token("u1", true)));   // token con ver 3
+        acc.accountVersion = 3L;
+        assertThat(ctl.me("Bearer " + token("u1", true)).get("id")).isEqualTo("u1");
+        unauthorized(() -> ctl.me("Bearer " + token("ghost", true))); // cuenta inexistente
     }
 }

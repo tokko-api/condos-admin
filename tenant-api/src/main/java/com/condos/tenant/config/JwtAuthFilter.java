@@ -43,7 +43,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
         if (header != null && header.startsWith("Bearer ")) {
             try {
                 var jws = jwt.parse(header.substring(7));
-                var userId = jws.getBody().getSubject();
+                var userId = jws.getPayload().getSubject();
 
                 List<JwtService.OrgRole> orgRoles = jwt.extractOrgRoles(jws);
 

@@ -65,6 +65,24 @@ file_mode()  { if [[ "$(uname -s)" == Darwin ]]; then stat -f '%Lp' "$1"; else s
 file_owner() { if [[ "$(uname -s)" == Darwin ]]; then stat -f '%u' "$1"; else stat -c '%u' "$1"; fi; }
 rand_hex() { openssl rand -hex "$1"; }
 
+# S4-04 (ARQ-33): Docker Hub limita las descargas anónimas por IP. Ante `toomanyrequests` en un
+# pull (build, up, web) se termina con qué hacer en vez del error crudo del daemon.
+DOCKERHUB_LIMIT_RE='toomanyrequests|pull rate limit'
+dockerhub_limit_msg() {
+  printf 'Límite de descargas de Docker Hub: corre `%s login docker.io` (cuenta gratuita, token de solo lectura) o espera unas horas y repite.' "$ENGINE"
+}
+hub_guard() {  # hub_guard <comando...>: lo corre tal cual (stdout intacto, stderr también a un log temporal)
+  local log rc=0
+  log="$(mktemp "${TMPDIR:-/tmp}/condomina-pull.XXXXXX")"
+  { "$@" 2>&1 1>&3 3>&- | tee "$log" >&2; } 3>&1 || rc=$?
+  if (( rc != 0 )) && grep -qiE "$DOCKERHUB_LIMIT_RE" "$log"; then
+    rm -f "$log"
+    die "$(dockerhub_limit_msg)"
+  fi
+  rm -f "$log"
+  return "$rc"
+}
+
 # ---------------------------------------------------------------- argumentos
 CMD=up; MODE=build; GHCR_TAG=""; WEB_DIR=""; RESET=0; YES=0; DRY=0; SAFARI=0
 while [[ $# -gt 0 ]]; do
@@ -164,7 +182,7 @@ gen_value() {  # gen_value <CLAVE> <archivo-env> -> valor local nuevo (nunca de 
       # Se arma con el usuario/contraseña de app QUE YA ESTÁN en el .env (se generan antes).
       echo "mongodb://$(env_get "$f" APP_MONGO_USER):$(env_get "$f" APP_MONGO_PASSWORD)@mongo:27017/condos?replicaSet=rs0&authSource=condos" ;;
     JWT_SECRET) openssl rand -base64 48 | tr -d '\n'; echo ;;
-    INTERNAL_AUTH_USER_SECRET|INTERNAL_BOARD_SECRET) rand_hex 32 ;;
+    INTERNAL_AUTH_USER_SECRET|INTERNAL_BOARD_SECRET|INTERNAL_AUTH_TENANT_SECRET|INTERNAL_AUTH_BOARD_SECRET|INTERNAL_AUTH_BILLING_SECRET) rand_hex 32 ;;
     OBJECT_STORAGE) echo minio ;;
     S3_ENDPOINT) echo "http://minio:9000" ;;
     S3_REGION) echo us-east-1 ;;
@@ -350,7 +368,7 @@ mongo_preflight() {
     salt="$(cut -d: -f1 "$FINGERPRINT")"; want="$(cut -d: -f2 "$FINGERPRINT")"
     [[ "$(mongo_fingerprint "$salt")" == "$want" ]] || die "$MONGO_MSG"
   fi
-  dc up -d --no-deps mongo >/dev/null
+  hub_guard dc up -d --no-deps mongo >/dev/null
   for i in $(seq 1 60); do
     # `compose exec` se cuelga con Podman + docker-compose (S3-21): se usa el exec del motor directo, sin stdin.
     cid="$("$ENGINE" ps -q --filter "label=com.docker.compose.project=${PROJECT_NAME}" --filter "label=com.docker.compose.service=mongo" | head -n1)"
@@ -495,20 +513,20 @@ dc config -q
 
 if [[ "$MODE" == ghcr ]]; then
   info "Imágenes de GHCR ($GHCR_TAG)"; ghcr_login
-  dc pull --quiet auth-api user-api tenant-api board-api billing-api
+  hub_guard dc pull --quiet auth-api user-api tenant-api board-api billing-api
 else
   info "Compilando las APIs (Dockerfile común; la caché de Maven acelera la 2.ª vez)"
-  dc build auth-api user-api tenant-api board-api billing-api
+  hub_guard dc build auth-api user-api tenant-api board-api billing-api
 fi
 if [[ -n "$WEB_DIR" ]]; then
   [[ -f "$WEB_DIR/Dockerfile" && -f "$WEB_DIR/package.json" ]] || die "--with-web: $WEB_DIR no parece el repo del frontend"
   info "Construyendo la web contra la API local"
-  "$ENGINE" build --build-arg "EXPO_PUBLIC_API_BASE=https://$API_HOST:$HTTPS_PORT/condos/api" -t "$WEB_IMAGE:$WEB_TAG" "$WEB_DIR"
+  hub_guard "$ENGINE" build --build-arg "EXPO_PUBLIC_API_BASE=https://$API_HOST:$HTTPS_PORT/condos/api" -t "$WEB_IMAGE:$WEB_TAG" "$WEB_DIR"
 fi
 
 mongo_preflight
 info "Levantando $PROJECT_NAME"
-dc up -d --no-build --remove-orphans
+hub_guard dc up -d --no-build --remove-orphans
 wait_healthy
 smoke_https
 summary

@@ -23,6 +23,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringJUnitWebConfig(SwaggerClosedInProdTest.Cfg.class)
 @TestPropertySource(properties = {
         "internal.auth-user.secret=" + InternalEndpointsSecurityTest.INTERNAL,
+        "internal.auth-tenant.secret=" + InternalEndpointsSecurityTest.TENANT,
+        "internal.auth-board.secret=" + InternalEndpointsSecurityTest.BOARD,
+        "internal.auth-billing.secret=" + InternalEndpointsSecurityTest.BILLING,
         "springdoc.api-docs.enabled=false"})
 class SwaggerClosedInProdTest {
 

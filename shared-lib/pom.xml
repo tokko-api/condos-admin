@@ -20,14 +20,12 @@
         <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-web</artifactId>
-            <version>6.1.13</version>
         </dependency>
 
         <!-- Spring Context (por si usas @Component o similares en el shared) -->
         <dependency>
             <groupId>org.springframework</groupId>
             <artifactId>spring-context</artifactId>
-            <version>6.1.13</version>
         </dependency>
 
         <!-- Validación para ConstraintViolationException -->
@@ -49,7 +47,6 @@
         <dependency>
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-core</artifactId>
-            <version>6.3.3</version>
         </dependency>
 
         <!-- JWT (jjwt) -->

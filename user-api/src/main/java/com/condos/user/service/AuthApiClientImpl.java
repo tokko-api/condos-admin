@@ -67,6 +67,16 @@ public class AuthApiClientImpl implements AuthApiClient {
                 .blockOptional(TIMEOUT);
     }
 
+    @Override
+    public void revokeSessions(String accountId) {
+        webClient.post()
+                .uri(uri -> uri.path("/internal/auth/accounts/{id}/revoke-sessions").build(accountId))
+                .header("X-Internal-Secret", internalSecret)
+                .retrieve()
+                .toBodilessEntity()
+                .block(TIMEOUT);
+    }
+
     private Mono<String> requestAccountId(String email) {
         record Resp(String id, String email) {}
         return webClient.get()
