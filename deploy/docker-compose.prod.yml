@@ -211,6 +211,8 @@ services:
       INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
       INTERNAL_API_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
+      # S7-05 (S7-REV-03): alcance del SUPERVISOR en GET /users (token del usuario; 503 si no responde)
+      BOARD_API_URL: http://board-api:8080/condos/api/board
       # Dueño único del bootstrap (A5/S2-02). Vacías = no hace nada.
       BOOTSTRAP_SUPERADMIN_EMAIL: ${BOOTSTRAP_SUPERADMIN_EMAIL:-}
       BOOTSTRAP_SUPERADMIN_PASSWORD: ${BOOTSTRAP_SUPERADMIN_PASSWORD:-}

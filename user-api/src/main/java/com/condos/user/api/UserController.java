@@ -24,6 +24,8 @@ public class UserController {
 
     private final UserService service;
     private final JwtAuth jwtAuth;
+    // S7-05 (S7-REV-03): el SUPERVISOR solo ve a los condóminos de sus condominios (staff de la org sí).
+    private final com.condos.user.service.SupervisorUserScope supervisorScope;
 
     @PostMapping("/users")
     @PreAuthorize("""
@@ -63,12 +65,13 @@ public class UserController {
         if (!superadmin && (orgId == null || orgId.isBlank())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "orgId is required");
         }
-        return service.list(orgId, role, status, q, !superadmin);
+        return supervisorScope.filter(authentication, orgId, service.list(orgId, role, status, q, !superadmin));
     }
 
     @GetMapping("/users/{id}")
     @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canViewUser(authentication, #id)")
-    public UserSummary get(@PathVariable String id) {
+    public UserSummary get(@PathVariable String id, Authentication authentication) {
+        supervisorScope.checkCanView(authentication, id);
         return service.get(id);
     }
 
@@ -76,13 +79,15 @@ public class UserController {
     @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManageUser(authentication, #id)")
     public UserSummary update(@PathVariable String id, @RequestBody UpdateUserRequest req,
                               Authentication authentication) {
+        supervisorScope.checkCanView(authentication, id); // ARQ-39c-b: tampoco editar condóminos ajenos
         return service.update(authentication, id, req);
     }
 
     @RequestMapping(value = "/users/{id}/orgs/{orgId}/role", method = {RequestMethod.PUT, RequestMethod.PATCH})
     @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canChangeRole(authentication, #id, #orgId, #req.role())")
     public UserSummary changeRole(@PathVariable String id, @PathVariable String orgId,
-                                  @RequestBody ChangeRoleRequest req) {
+                                  @RequestBody ChangeRoleRequest req, Authentication authentication) {
+        supervisorScope.checkCanView(authentication, id); // ARQ-39c-b
         // Validate allowed roles. S1-02: SUPERADMIN ya no es asignable por API.
         if (!"ADMINISTRADOR".equals(req.role())
                 && !"SUPERVISOR".equals(req.role()) && !"OPERATIVO".equals(req.role())
@@ -100,12 +105,14 @@ public class UserController {
                                     @PathVariable String orgId,
                                     @RequestBody ChangeStatusRequest req,
                                     Authentication auth) {
+        supervisorScope.checkCanView(auth, id); // ARQ-39c-b
         return service.changeStatus(id, orgId, req.status());
     }
 
     @DeleteMapping("/users/{id}")
     @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManageUser(authentication, #id)")
     public  ResponseEntity<Void> delete(@PathVariable String id, Authentication authentication) {
+        supervisorScope.checkCanView(authentication, id); // ARQ-39c-b
         service.delete(authentication, id);
         return ResponseEntity.noContent().build();
     }

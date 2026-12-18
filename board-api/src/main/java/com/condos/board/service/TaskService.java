@@ -70,8 +70,12 @@ public class TaskService {
 
     public Task changeStatus(String id, TaskStatus status) {
         Task t = repo.findById(id).orElseThrow(NoSuchElementException::new);
+        Instant now = Instant.now();
+        // BE-4: completedAt se fija al pasar a DONE y se limpia al salir de DONE.
+        if (status == TaskStatus.DONE && t.getStatus() != TaskStatus.DONE) t.setCompletedAt(now);
+        else if (status != TaskStatus.DONE) t.setCompletedAt(null);
         t.setStatus(status);
-        t.setUpdatedAt(Instant.now());
+        t.setUpdatedAt(now);
         return repo.save(t);
     }
 
@@ -85,6 +89,14 @@ public class TaskService {
     public Page<Task> listByAssignee(String orgId, String assigneeId,
                                      TaskStatus status, boolean overdue, String q,
                                      int page, int size, String sortBy, Sort.Direction dir) {
+        return listByAssignee(orgId, assigneeId, status, overdue, q, page, size, sortBy, dir, null);
+    }
+
+    /** S7-01: {@code boardScope} != null limita a esos boards (SUPERVISOR consultando tareas de otra persona). */
+    public Page<Task> listByAssignee(String orgId, String assigneeId,
+                                     TaskStatus status, boolean overdue, String q,
+                                     int page, int size, String sortBy, Sort.Direction dir,
+                                     java.util.Set<String> boardScope) {
         var pageable = PageRequest.of(page, size, Sort.by(dir, sortBy));
         Page<Task> p;
 
@@ -97,6 +109,7 @@ public class TaskService {
         // filtros simples en memoria (si no quieres query compleja)
         var now = Instant.now();
         var filtered = p.getContent().stream()
+                .filter(t -> boardScope == null || boardScope.contains(t.getBoardId()))
                 .filter(t -> !overdue || (t.getDueDate() != null && t.getDueDate().isBefore(now)
                         && t.getStatus() != TaskStatus.DONE && t.getStatus() != TaskStatus.CANCELED))
                 .filter(t -> q == null || q.isBlank()

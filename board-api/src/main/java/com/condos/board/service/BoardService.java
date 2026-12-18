@@ -15,4 +15,8 @@ public interface BoardService {
 
     Page<Board> list(String orgId, String q, int page, int size, String sortBy, Sort.Direction dir);
     Page<Board> listActive(String orgId, String q, int page, int size, String sortBy, Sort.Direction dir);
+
+    /** S7-01 (ARQ-39b): solo los boards de la org asignados a {@code supervisorUserId}. */
+    Page<Board> listForSupervisor(String orgId, String supervisorUserId, String q, int page, int size,
+                                  String sortBy, Sort.Direction dir, boolean includeArchived);
 }

@@ -42,6 +42,9 @@ public class Task {
     private Instant createdAt;
     private Instant updatedAt;
 
+    /** BE-4 (S7): cuándo pasó a DONE; null si no está terminada. */
+    private Instant completedAt;
+
     public static Task newTask(String orgId, String boardId, String title, String description,
                                String assigneeId, Instant dueDate, String reportedBy) {
         Instant now = Instant.now();

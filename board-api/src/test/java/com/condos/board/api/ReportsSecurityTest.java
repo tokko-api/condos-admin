@@ -52,15 +52,19 @@ class ReportsSecurityTest {
     /** Los 9 endpoints, parametrizados por orgId. */
     List<Consumer<String>> endpoints() {
         return List.of(
-                org -> reports.get(org, F, T),
-                org -> reports.exportCsv(org, F, T),
-                org -> reports.exportXlsx(org, F, T),
-                org -> reports.exportPdf(org, F, T),
-                org -> stats.open(org),
-                org -> stats.overdue(org),
-                org -> stats.done30d(org),
-                org -> stats.byDay(org, F, T),
-                org -> stats.byBoard(org, F, T));
+                org -> reports.get(org, F, T, cur()),
+                org -> reports.exportCsv(org, F, T, cur()),
+                org -> reports.exportXlsx(org, F, T, cur()),
+                org -> reports.exportPdf(org, F, T, cur()),
+                org -> stats.open(org, cur()),
+                org -> stats.overdue(org, cur()),
+                org -> stats.done30d(org, cur()),
+                org -> stats.byDay(org, F, T, cur()),
+                org -> stats.byBoard(org, F, T, cur()));
+    }
+
+    static Authentication cur() {
+        return SecurityContextHolder.getContext().getAuthentication();
     }
 
     @AfterEach

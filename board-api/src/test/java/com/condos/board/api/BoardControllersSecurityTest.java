@@ -36,6 +36,7 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.fail;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
@@ -90,6 +91,9 @@ class BoardControllersSecurityTest {
     @Autowired BoardRepository boardRepo;
     @Autowired UnitRepository unitRepo;
     @Autowired ReservationRepository reservationRepo;
+    @Autowired TaskRepository taskRepo;
+    @Autowired TaskService taskService;
+    @Autowired BoardService boardService;
 
     static Authentication auth(String userId, String... orgRolePairs) {
         List<Map<String, Object>> orgs = new ArrayList<>();
@@ -125,12 +129,36 @@ class BoardControllersSecurityTest {
         assertThatThrownBy(call::run).isInstanceOf(AccessDeniedException.class);
     }
 
+    /** BE-5: 403 por @PreAuthorize o por la regla de transición del controlador. */
+    static void assertForbidden(Runnable call) {
+        assertThatThrownBy(call::run).satisfiesAnyOf(
+                e -> org.assertj.core.api.Assertions.assertThat(e).isInstanceOf(AccessDeniedException.class),
+                e -> org.assertj.core.api.Assertions.assertThat(e)
+                        .isInstanceOf(org.springframework.web.server.ResponseStatusException.class)
+                        .extracting(x -> ((org.springframework.web.server.ResponseStatusException) x).getStatusCode().value())
+                        .isEqualTo(403));
+    }
+
     @BeforeEach
     void data() {
-        reset(boardRepo, unitRepo, reservationRepo);
+        reset(boardRepo, unitRepo, reservationRepo, taskRepo, taskService);
         var a1 = new Board();
         a1.id = "A1";
         a1.orgId = "A";
+        a1.supervisorUserId = "sup";          // S7-01: A1 es del supervisor "sup"
+        var a2 = new Board();
+        a2.id = "A2";
+        a2.orgId = "A";
+        a2.supervisorUserId = "sup2";         // A2: misma org, otro supervisor
+        when(boardRepo.findById("A2")).thenReturn(Optional.of(a2));
+        var t1 = com.condos.board.model.Task.builder().id("t1").boardId("A1").orgId("A")
+                .assigneeId("op").status(com.condos.board.model.TaskStatus.OPEN).build();
+        var t2 = com.condos.board.model.Task.builder().id("t2").boardId("A2").orgId("A")
+                .assigneeId("op").status(com.condos.board.model.TaskStatus.IN_PROGRESS).build();
+        when(taskRepo.findById("t1")).thenReturn(Optional.of(t1));
+        when(taskRepo.findById("t2")).thenReturn(Optional.of(t2));
+        when(taskService.get("t1")).thenReturn(Optional.of(t1));
+        when(taskService.get("t2")).thenReturn(Optional.of(t2));
         var b1 = new Board();
         b1.id = "B1";
         b1.orgId = "B";
@@ -241,5 +269,77 @@ class BoardControllersSecurityTest {
         assertThatThrownBy(() -> files.download(new org.springframework.mock.web.MockHttpServletRequest(),
                 new org.springframework.mock.web.MockHttpServletResponse(), null))
                 .isInstanceOf(AccessDeniedException.class);
+    }
+
+    // ===================== S7-01 (ARQ-39b) / BE-3 / BE-5 =====================
+
+    @Test
+    void supervisorOnlyReachesAssignedBoards() {
+        login(auth("sup", "A", "SUPERVISOR"));
+        assertAllowed(() -> boards.get("A1"));
+        assertDenied(() -> boards.get("A2"));
+        assertAllowed(() -> tasks.list("A1", null, 0, 20, "createdAt", null, false));
+        assertDenied(() -> tasks.list("A2", null, 0, 20, "createdAt", null, false));
+        assertAllowed(() -> tasks.get("t1"));
+        assertDenied(() -> tasks.get("t2"));
+        assertDenied(() -> taskComments.listComments("A2", "t2", 0, 20));
+        // ADMINISTRADOR de la org: ambos
+        login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> boards.get("A2"));
+        assertAllowed(() -> tasks.get("t2"));
+    }
+
+    @Test
+    void taskSubresourcesRequireTaskOfPathBoard() {
+        // BE-3 (SEC-11): t2 es de A2; usar en la URL el board A1 (al que sí tiene acceso) → 403.
+        var adm = login(auth("adm", "A", "ADMINISTRADOR"));
+        assertDenied(() -> taskComments.listComments("A1", "t2", 0, 20));
+        assertDenied(() -> taskComments.listAttachments("A1", "t2", 0, 20));
+        assertDenied(() -> taskComments.complete("A1", "t2", null, adm));
+        assertAllowed(() -> taskComments.listComments("A2", "t2", 0, 20));
+    }
+
+    @Test
+    void assigneeOnlyAdvancesForward() {
+        // BE-5: el operativo asignado solo OPEN→IN_PROGRESS→DONE; cancelar/reabrir → 403.
+        var op = login(auth("op", "A", "OPERATIVO"));
+        assertAllowed(() -> tasks.changeStatus("t1", new com.condos.board.api.dto.StatusReq(com.condos.board.model.TaskStatus.IN_PROGRESS), op));
+        assertForbidden(() -> tasks.changeStatus("t1", new com.condos.board.api.dto.StatusReq(com.condos.board.model.TaskStatus.CANCELED), op));
+        assertForbidden(() -> tasks.changeStatus("t1", new com.condos.board.api.dto.StatusReq(com.condos.board.model.TaskStatus.DONE), op));
+        assertAllowed(() -> tasks.changeStatus("t2", new com.condos.board.api.dto.StatusReq(com.condos.board.model.TaskStatus.DONE), op));
+        assertForbidden(() -> tasks.changeStatus("t2", new com.condos.board.api.dto.StatusReq(com.condos.board.model.TaskStatus.OPEN), op));
+        // El supervisor de A1 sí puede cancelar t1; no puede tocar t2 (A2 no es suyo).
+        var sup = login(auth("sup", "A", "SUPERVISOR"));
+        assertAllowed(() -> tasks.changeStatus("t1", new com.condos.board.api.dto.StatusReq(com.condos.board.model.TaskStatus.CANCELED), sup));
+        assertForbidden(() -> tasks.changeStatus("t2", new com.condos.board.api.dto.StatusReq(com.condos.board.model.TaskStatus.CANCELED), sup));
+    }
+
+    // ===================== S7-05 (S7-REV-01) =====================
+
+    @Test
+    void onlyAdminCreatesBoardsAndAssignsSupervisor() {
+        var req = new com.condos.board.api.dto.CreateBoardRequest("A", "Nuevo", null, null, null);
+        login(auth("sup", "A", "SUPERVISOR"));
+        assertDenied(() -> boards.create(req));
+        login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> boards.create(req));
+
+        var a1 = boardRepo.findById("A1").orElseThrow();
+        when(boardService.get("A1")).thenReturn(Optional.of(a1));
+        var sup = login(auth("sup", "A", "SUPERVISOR"));
+        // cambiar o quitar el supervisor → 403
+        assertForbidden(() -> boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, "sup2", "Otro"), sup));
+        assertForbidden(() -> boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, "", null), sup));
+        // mismo supervisor (el formulario lo reenvía) o sin campo → se permite y no se tocan los campos de supervisor
+        reset(boardService);
+        when(boardService.get("A1")).thenReturn(Optional.of(a1));
+        when(boardService.update(any(), any(), any(), any(), any())).thenReturn(a1);
+        boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, "sup", "Nombre cambiado"), sup);
+        boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, null, null), sup);
+        verify(boardService, times(2)).update("A1", "X", null, null, null);
+        // ADMINISTRADOR sí reasigna
+        var adm = login(auth("adm", "A", "ADMINISTRADOR"));
+        boards.update("A1", new com.condos.board.api.dto.UpdateBoardRequest("X", null, "sup2", "Otro"), adm);
+        verify(boardService).update("A1", "X", null, "sup2", "Otro");
     }
 }

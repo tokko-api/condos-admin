@@ -56,10 +56,11 @@ class UserEscalationChainTest {
 
     @Configuration
     @EnableMethodSecurity
-    @Import({UserController.class, UserService.class})
+    @Import({UserController.class, UserService.class, com.condos.user.service.SupervisorUserScope.class})
     static class Cfg {
         @Bean UserProfileRepository userProfileRepository() { return mock(UserProfileRepository.class); }
         @Bean AuthApiClient authApiClient() { return mock(AuthApiClient.class); }
+        @Bean com.condos.user.service.BoardScopeClient boardScopeClient() { return mock(com.condos.user.service.BoardScopeClient.class); }
         @Bean MongoTemplate mongoTemplate() { return mock(MongoTemplate.class); }
         @Bean JwtAuth jwtAuth(UserProfileRepository repo) { return new JwtAuth(repo); }
     }

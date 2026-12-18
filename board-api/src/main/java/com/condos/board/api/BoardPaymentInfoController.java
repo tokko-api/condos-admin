@@ -26,9 +26,11 @@ import java.util.UUID;
 public class BoardPaymentInfoController {
 
     private final PaymentInfoService service;
+    private final com.condos.board.security.JwtAuth jwtAuth;
 
-    public BoardPaymentInfoController(PaymentInfoService service) {
+    public BoardPaymentInfoController(PaymentInfoService service, com.condos.board.security.JwtAuth jwtAuth) {
         this.service = service;
+        this.jwtAuth = jwtAuth;
     }
 
     @GetMapping("/boards/{id}/payment-info")
@@ -57,8 +59,12 @@ public class BoardPaymentInfoController {
         @jwtAuth.isSuperadmin(authentication) or
         @jwtAuth.hasRoleInOrg(authentication, #orgId, {'ADMINISTRADOR','SUPERVISOR'})
     """)
-    public java.util.List<PaymentInfoService.RecentChange> recentChanges(@RequestParam String orgId) {
-        return service.recentChanges(orgId);
+    public java.util.List<PaymentInfoService.RecentChange> recentChanges(@RequestParam String orgId,
+                                                                        Authentication authentication) {
+        // S7-01 (ARQ-39b): un SUPERVISOR solo ve avisos de sus condominios.
+        var scope = jwtAuth.supervisorBoardScope(authentication, orgId);
+        return service.recentChanges(orgId).stream()
+                .filter(c -> scope == null || scope.contains(c.boardId())).toList();
     }
 
     @ExceptionHandler(PaymentInfoValidationException.class)

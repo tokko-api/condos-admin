@@ -98,7 +98,7 @@ public class JwtAuth {
         if (boardId == null) return false;
         var board = boards.findById(boardId).orElse(null);
         if (board == null) return false;
-        return hasRoleInOrg(auth, board.orgId, rolesReq);
+        return hasRoleOnBoard(auth, board, rolesReq);
     }
 
     /** ¿Tiene alguno de los roles requeridos en el org dueño del board al que pertenece esta task? */
@@ -106,7 +106,8 @@ public class JwtAuth {
         if (taskId == null) return false;
         var task = tasks.findById(taskId).orElse(null);
         if (task == null) return false;
-        return hasRoleInOrg(auth, task.getOrgId(), rolesReq);
+        return hasRoleInOrg(auth, task.getOrgId(), rolesReq)
+                && boardInScope(auth, task.getOrgId(), task.getBoardId(), rolesReq);
     }
 
     /** ¿Tiene alguno de los roles requeridos en el org dueño de la unidad? */
@@ -114,7 +115,8 @@ public class JwtAuth {
         if (unitId == null) return false;
         var unit = units.findById(unitId).orElse(null);
         if (unit == null) return false;
-        return hasRoleInOrg(auth, unit.getOrgId(), rolesReq);
+        return hasRoleInOrg(auth, unit.getOrgId(), rolesReq)
+                && boardInScope(auth, unit.getOrgId(), unit.getBoardId(), rolesReq);
     }
 
     /** Resident (condomino) check: is this the unit's assigned resident? */
@@ -165,7 +167,8 @@ public class JwtAuth {
         if (amenityId == null) return false;
         var amenity = amenities.findById(amenityId).orElse(null);
         if (amenity == null) return false;
-        return hasRoleInOrg(auth, amenity.getOrgId(), rolesReq);
+        return hasRoleInOrg(auth, amenity.getOrgId(), rolesReq)
+                && boardInScope(auth, amenity.getOrgId(), amenity.getBoardId(), rolesReq);
     }
 
     /**
@@ -186,7 +189,8 @@ public class JwtAuth {
         if (reservationId == null) return false;
         var reservation = reservations.findById(reservationId).orElse(null);
         if (reservation == null) return false;
-        return hasRoleInOrg(auth, reservation.getOrgId(), rolesReq);
+        return hasRoleInOrg(auth, reservation.getOrgId(), rolesReq)
+                && boardInScope(auth, reservation.getOrgId(), reservation.getBoardId(), rolesReq);
     }
 
     /** ¿Es quien hizo esta reservación? Le permite cancelarla. */
@@ -202,6 +206,65 @@ public class JwtAuth {
         if (announcementId == null) return false;
         var announcement = announcements.findById(announcementId).orElse(null);
         if (announcement == null) return false;
-        return hasRoleInOrg(auth, announcement.getOrgId(), rolesReq);
+        return hasRoleInOrg(auth, announcement.getOrgId(), rolesReq)
+                && boardInScope(auth, announcement.getOrgId(), announcement.getBoardId(), rolesReq);
+    }
+
+    // ===================== S7-01 (ARQ-39b): alcance del SUPERVISOR =====================
+    //
+    // Una sola regla, reutilizada por todos los hasAccessToX: si lo ÚNICO que le da acceso en la org es el rol
+    // SUPERVISOR, el board debe tener supervisorUserId == sub (resuelto aquí, en el servidor; nunca del request).
+    // ADMINISTRADOR/SUPERADMIN sin cambios; OPERATIVO y CONDOMINO conservan sus reglas.
+
+    /** ¿El acceso en esta org con estos roles admitidos se lo da solo SUPERVISOR? */
+    public boolean isSupervisorScoped(Authentication auth, String orgId, Collection<String> rolesReq) {
+        if (auth == null || rolesReq == null || !rolesReq.contains("SUPERVISOR") || isSuperadmin(auth)) return false;
+        if (!hasRoleInOrg(auth, orgId, List.of("SUPERVISOR"))) return false;
+        var others = new ArrayList<>(rolesReq);
+        others.remove("SUPERVISOR");
+        return others.isEmpty() || !hasRoleInOrg(auth, orgId, others);
+    }
+
+    /** Rol requerido en la org del board y, si aplica, el board está asignado al supervisor. */
+    public boolean hasRoleOnBoard(Authentication auth, com.condos.board.model.Board board, Collection<String> rolesReq) {
+        if (board == null || !hasRoleInOrg(auth, board.orgId, rolesReq)) return false;
+        return !isSupervisorScoped(auth, board.orgId, rolesReq) || Objects.equals(board.supervisorUserId, auth.getName());
+    }
+
+    /** Para recursos con boardId: true si no aplica el alcance; si aplica, el board es suyo y de la misma org. */
+    boolean boardInScope(Authentication auth, String orgId, String boardId, Collection<String> rolesReq) {
+        if (!isSupervisorScoped(auth, orgId, rolesReq)) return true;
+        if (boardId == null) return false;
+        var board = boards.findById(boardId).orElse(null);
+        return board != null && Objects.equals(board.orgId, orgId)
+                && Objects.equals(board.supervisorUserId, auth.getName());
+    }
+
+    /**
+     * Boards visibles en agregados de la org para quien ya pasó el @PreAuthorize de staff: {@code null} = toda
+     * la org (SUPERADMIN, ADMINISTRADOR u OPERATIVO de esa org); SUPERVISOR = los boards que tiene asignados.
+     */
+    public Set<String> supervisorBoardScope(Authentication auth, String orgId) {
+        if (!isSupervisorScoped(auth, orgId, List.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO"))) return null;
+        Set<String> out = new TreeSet<>();
+        for (var b : boards.findByOrgIdAndSupervisorUserId(orgId, auth.getName())) out.add(b.id);
+        return out;
+    }
+
+    /**
+     * S7-01 / BE-3 (SEC-11): la tarea existe, pertenece al board de la ruta y a la org de ese board. Evita leer o
+     * escribir comentarios/adjuntos de una tarea de OTRO board usando en la URL un board al que sí se tiene acceso.
+     */
+    public boolean isTaskOfBoard(String taskId, String boardId) {
+        if (taskId == null || boardId == null) return false;
+        var task = tasks.findById(taskId).orElse(null);
+        if (task == null || !boardId.equals(task.getBoardId())) return false;
+        var board = boards.findById(boardId).orElse(null);
+        return board != null && Objects.equals(board.orgId, task.getOrgId());
+    }
+
+    /** BE-5: ¿SUPERADMIN o ADMINISTRADOR/SUPERVISOR (con alcance) de la tarea? Puede cualquier transición. */
+    public boolean canManageTask(Authentication auth, String taskId) {
+        return isSuperadmin(auth) || hasAccessToTask(auth, taskId, List.of("ADMINISTRADOR", "SUPERVISOR"));
     }
 }

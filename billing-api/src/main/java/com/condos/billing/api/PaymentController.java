@@ -24,6 +24,7 @@ public class PaymentController {
 
     private final PaymentService payments;
     private final PaymentBulkImportService bulkImport;
+    private final com.condos.billing.security.JwtAuth jwtAuth;
 
     @PostMapping("/boards/{boardId}/payments")
     @ResponseStatus(HttpStatus.CREATED)
@@ -86,6 +87,16 @@ public class PaymentController {
     public List<BulkResultRow> reconcileBulk(@RequestParam String orgId,
                                               @Valid @RequestBody BulkReconcileRequest req,
                                               Authentication authentication) {
+        // S7-01 (ARQ-39b): un SUPERVISOR solo concilia pagos de sus condominios; si alguno es ajeno → 403.
+        java.util.Set<String> scope = jwtAuth.boardScope(authentication, orgId);
+        if (scope != null && req.paymentIds() != null) {
+            for (String pid : req.paymentIds()) {
+                var p = payments.get(pid).orElse(null);
+                if (p != null && orgId.equals(p.getOrgId()) && !scope.contains(p.getBoardId())) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+                }
+            }
+        }
         return payments.bulkReconcile(orgId, req.paymentIds(), req.approve(), req.reason(), authentication.getName());
     }
 

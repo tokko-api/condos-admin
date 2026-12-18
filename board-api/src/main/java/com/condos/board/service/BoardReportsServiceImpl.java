@@ -32,19 +32,24 @@ public class BoardReportsServiceImpl implements BoardReportsService {
 
     @Override
     public BoardReportRes buildReport(String orgId, LocalDate from, LocalDate to) {
+        return buildReport(orgId, from, to, null);
+    }
+
+    @Override
+    public BoardReportRes buildReport(String orgId, LocalDate from, LocalDate to, java.util.Set<String> scope) {
         Instant start = from.atStartOfDay().toInstant(ZoneOffset.UTC);
         Instant endExclusive = to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
 
         Instant now = Instant.now();
         Instant last30d = Instant.now().minusSeconds(30L * 24 * 3600);
 
-        long activeBoards  = countActiveBoards(orgId);
-        long openTasks     = countOpenTasks(orgId);
-        long overdueTasks  = countOverdueTasks(orgId, now);
-        long completed30   = countCompletedLast30d(orgId, last30d);
+        long activeBoards  = countActiveBoards(orgId, scope);
+        long openTasks     = countOpenTasks(orgId, scope);
+        long overdueTasks  = countOverdueTasks(orgId, now, scope);
+        long completed30   = countCompletedLast30d(orgId, last30d, scope);
 
-        List<PerDay>   perDay   = tasksPerDay(orgId, start, endExclusive, from, to);
-        List<PerBoard> perBoard = tasksPerBoard(orgId, start, endExclusive);
+        List<PerDay>   perDay   = tasksPerDay(orgId, start, endExclusive, from, to, scope);
+        List<PerBoard> perBoard = tasksPerBoard(orgId, start, endExclusive, scope);
 
         // ---- statusPie (dona)
         var statusPie = List.of(
@@ -88,7 +93,12 @@ public class BoardReportsServiceImpl implements BoardReportsService {
 
     @Override
     public String buildCsv(String orgId, LocalDate from, LocalDate to) {
-        BoardReportRes r = buildReport(orgId, from, to);
+        return buildCsv(orgId, from, to, null);
+    }
+
+    @Override
+    public String buildCsv(String orgId, LocalDate from, LocalDate to, java.util.Set<String> scope) {
+        BoardReportRes r = buildReport(orgId, from, to, scope);
 
         StringBuilder sb = new StringBuilder();
         // KPIs
@@ -131,7 +141,12 @@ public class BoardReportsServiceImpl implements BoardReportsService {
 
     @Override
     public byte[] buildXlsx(String orgId, LocalDate from, LocalDate to) {
-        var r = buildReport(orgId, from, to);
+        return buildXlsx(orgId, from, to, null);
+    }
+
+    @Override
+    public byte[] buildXlsx(String orgId, LocalDate from, LocalDate to, java.util.Set<String> scope) {
+        var r = buildReport(orgId, from, to, scope);
 
         try (var wb = new org.apache.poi.xssf.usermodel.XSSFWorkbook();
              var bos = new ByteArrayOutputStream()) {
@@ -198,7 +213,12 @@ public class BoardReportsServiceImpl implements BoardReportsService {
 
     @Override
     public byte[] buildPdf(String orgId, LocalDate from, LocalDate to) {
-        var r = buildReport(orgId, from, to);
+        return buildPdf(orgId, from, to, null);
+    }
+
+    @Override
+    public byte[] buildPdf(String orgId, LocalDate from, LocalDate to, java.util.Set<String> scope) {
+        var r = buildReport(orgId, from, to, scope);
 
         try (var bos = new ByteArrayOutputStream()) {
             var doc = new com.lowagie.text.Document(com.lowagie.text.PageSize.A4.rotate(), 24,24,24,24);
@@ -266,25 +286,29 @@ public class BoardReportsServiceImpl implements BoardReportsService {
 
     /* ========================== Aggregations ========================== */
 
-    private long countActiveBoards(String orgId) {
+    private long countActiveBoards(String orgId, java.util.Set<String> scope) {
         var c = Criteria.where("orgId").is(orgId).and("status").is("ACTIVE");
+        if (scope != null) {   // S7-01: solo los boards del SUPERVISOR
+            c = c.and("_id").in(scope.stream().filter(x -> x.matches("^[0-9a-fA-F]{24}$"))
+                    .map(org.bson.types.ObjectId::new).toList());
+        }
         return mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "boards");
     }
 
-    private long countOpenTasks(String orgId) {
-        var c = Criteria.where("orgId").is(orgId).and("status").in(List.of("OPEN","IN_PROGRESS"));
+    private long countOpenTasks(String orgId, java.util.Set<String> scope) {
+        var c = com.condos.board.stats.TaskStatsService.base(orgId, scope).and("status").in(List.of("OPEN","IN_PROGRESS"));
         return mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "tasks");
     }
 
-    private long countOverdueTasks(String orgId, Instant now) {
-        var c = Criteria.where("orgId").is(orgId)
+    private long countOverdueTasks(String orgId, Instant now, java.util.Set<String> scope) {
+        var c = com.condos.board.stats.TaskStatsService.base(orgId, scope)
                 .and("dueDate").lt(Date.from(now))
                 .and("status").nin(List.of("DONE","CANCELLED","ARCHIVED"));
         return mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "tasks");
     }
 
-    private long countCompletedLast30d(String orgId, Instant since) {
-        var c = Criteria.where("orgId").is(orgId)
+    private long countCompletedLast30d(String orgId, Instant since, java.util.Set<String> scope) {
+        var c = com.condos.board.stats.TaskStatsService.base(orgId, scope)
                 .and("status").is("DONE")
                 .and("updatedAt").gte(Date.from(since));
         return mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "tasks");
@@ -303,10 +327,11 @@ public class BoardReportsServiceImpl implements BoardReportsService {
         return out;
     }
 
-    private List<PerDay> tasksPerDay(String orgId, Instant start, Instant endExclusive, LocalDate from, LocalDate to) {
+    private List<PerDay> tasksPerDay(String orgId, Instant start, Instant endExclusive, LocalDate from, LocalDate to,
+                                     java.util.Set<String> scope) {
         // actividad dentro del rango (updatedAt en rango o, si no existe, createdAt en rango)
         MatchOperation match = match(new Criteria().andOperator(
-                Criteria.where("orgId").is(orgId),
+                com.condos.board.stats.TaskStatsService.base(orgId, scope),
                 new Criteria().orOperator(
                         Criteria.where("updatedAt").gte(Date.from(start)).lt(Date.from(endExclusive)),
                         new Criteria().andOperator(
@@ -340,9 +365,9 @@ public class BoardReportsServiceImpl implements BoardReportsService {
 
     /* ======= Serie por board: tareas activas en el periodo ======= */
 
-    private List<PerBoard> tasksPerBoard(String orgId, Instant start, Instant endExclusive) {
+    private List<PerBoard> tasksPerBoard(String orgId, Instant start, Instant endExclusive, java.util.Set<String> scope) {
         Criteria activeInWindow = new Criteria().andOperator(
-                Criteria.where("orgId").is(orgId),
+                com.condos.board.stats.TaskStatsService.base(orgId, scope),
                 Criteria.where("createdAt").lt(Date.from(endExclusive)),
                 new Criteria().orOperator(
                         Criteria.where("updatedAt").gte(Date.from(start)).lt(Date.from(endExclusive)),

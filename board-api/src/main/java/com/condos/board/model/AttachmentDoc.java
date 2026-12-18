@@ -23,4 +23,5 @@ public class AttachmentDoc {
     Long size;
     Instant createdAt;
     String createdBy;
+    AttachmentPhase phase;   // S7 BE-2: BEFORE | AFTER | null (otros)
 }
