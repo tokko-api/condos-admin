@@ -25,6 +25,13 @@ public record AccountStatementResponse(
         PageInfo chargesPage,
         PageInfo paymentsPage
 ) {
+    /** S6-02 (ARQ-40): el mismo estado de cuenta con los pagos en su vista de condómino. */
+    public AccountStatementResponse forResident() {
+        return new AccountStatementResponse(unitId, boardId, totalCharged, totalPaid, balance, creditBalance, charges,
+                payments == null ? null : payments.stream().map(PaymentResponse::forResident).toList(),
+                summary, chargesPage, paymentsPage);
+    }
+
     /** Resumen sin truncar (agregación). Montos escala 2; fechas como instantes UTC. */
     public record Summary(BigDecimal balance, BigDecimal overdue, BigDecimal upcoming, BigDecimal creditBalance,
                           int overdueCount, BigDecimal totalCharged, BigDecimal totalPaid, NextDue nextDue) {}

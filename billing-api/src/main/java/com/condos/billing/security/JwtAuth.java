@@ -193,6 +193,11 @@ public class JwtAuth {
         }
     }
 
+    /** S6-02 (ARQ-40): ¿SUPERADMIN o staff (ADMINISTRADOR/SUPERVISOR/OPERATIVO) de esa org? */
+    public boolean isStaffOf(Authentication auth, String orgId) {
+        return isSuperadmin(auth) || hasRoleInOrg(auth, orgId, List.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO"));
+    }
+
     // ===================== S6-01 (ARQ-39): alcance del SUPERVISOR =====================
 
     /**

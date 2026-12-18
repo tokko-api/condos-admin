@@ -24,11 +24,14 @@ import java.nio.charset.StandardCharsets;
 public class AccountStatementController {
 
     private final AccountStatementService statements;
+    private final com.condos.billing.security.JwtAuth jwtAuth;
 
     /**
      * Estado de cuenta (mismos campos de siempre + {@code summary}, {@code chargesPage}, {@code paymentsPage}).
      * S3-05: {@code *Size} máx. 100 (si se pide más se recorta), {@code *Page} &lt; 0 → 400, {@code order} asc|desc
      * (por defecto asc, compatible).
+     * S6-02 (ARQ-40): si quien pide no es staff de la org (o SUPERADMIN), los pagos van sin identificadores del
+     * staff y con el motivo de rechazo.
      */
     @GetMapping("/account-statement")
     @PreAuthorize("""
@@ -40,8 +43,10 @@ public class AccountStatementController {
                                             @RequestParam(defaultValue = "100") int chargesSize,
                                             @RequestParam(defaultValue = "0") int paymentsPage,
                                             @RequestParam(defaultValue = "100") int paymentsSize,
-                                            @RequestParam(defaultValue = "asc") String order) {
-        return statements.forUnit(orgId, unitId, chargesPage, chargesSize, paymentsPage, paymentsSize, direction(order));
+                                            @RequestParam(defaultValue = "asc") String order,
+                                            org.springframework.security.core.Authentication authentication) {
+        var st = statements.forUnit(orgId, unitId, chargesPage, chargesSize, paymentsPage, paymentsSize, direction(order));
+        return st == null || jwtAuth.isStaffOf(authentication, orgId) ? st : st.forResident();
     }
 
     /** S3-05: solo el resumen (lo consume el Inicio del condómino). Mismos permisos. */
