@@ -123,6 +123,19 @@ Para cerrar la sesión de GHCR: `podman logout ghcr.io`. Para rotar el token: cr
 | `ERR_CERT_AUTHORITY_INVALID` | Certificado sin una CA de confianza | CA de mkcert instalada (con aviso) y certificado para `*.condomina.localhost` |
 | HSTS en el navegador | Un gateway que mandó `Strict-Transport-Security` | El gateway local **no** manda HSTS. Si Chrome lo tiene cacheado de antes: `chrome://net-internals/#hsts` → *Delete domain security policies* → `api.condomina.localhost` (y `app.…`) → **Delete** |
 | 502 en el login | El navegador llegó a Traefik antes de que las APIs estuvieran sanas | `up.sh` espera los healthchecks y prueba el login por HTTPS antes de decir "Listo" |
+| `toomanyrequests: You have reached your unauthenticated pull rate limit` (S4-04, 2026-12-17) | Docker Hub limita las descargas **anónimas** por IP (`traefik`, `mongo` y las imágenes base cuentan) | Termina con: "Límite de descargas de Docker Hub: corre `podman login docker.io` (cuenta gratuita, token de solo lectura) o espera unas horas y repite." Ver abajo |
+
+**Límite de Docker Hub** (S4-04). Con una cuenta gratuita el límite es mayor y se cuenta por cuenta, no por IP. Crea un *Personal access token* de **solo lectura** (Docker Hub → Account settings → Personal access
+tokens → *Read-only*) y entra una sola vez; Podman lo guarda en su archivo de autenticación y `up.sh` no lo pide ni
+lo imprime:
+
+```bash
+podman login docker.io          # usuario de Docker Hub; como contraseña, el token de solo lectura
+deploy/local/up.sh              # repetir; las imágenes ya descargadas no vuelven a contar
+```
+
+Sin cuenta, basta esperar unas horas: el contador anónimo se repone solo. `up.sh` detecta el límite en la compilación,
+en el arranque de Mongo, en el `up` general y en `--with-web`; cualquier otro error se muestra tal cual.
 
 **Borrar los datos locales** (por ejemplo, si perdiste el `.env` anterior):
 
