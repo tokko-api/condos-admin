@@ -139,7 +139,7 @@ class UserControllerSecurityTest {
         loginAs(auth("me", ORG_A, "ADMINISTRADOR"));
         when(repo.findById("me")).thenReturn(Optional.of(user("me", ORG_A, UserRole.ADMINISTRADOR)));
 
-        assertThatThrownBy(() -> controller.changeRole("me", ROOT, new Dtos.ChangeRoleRequest("SUPERADMIN")))
+        assertThatThrownBy(() -> controller.changeRole("me", ROOT, new Dtos.ChangeRoleRequest("SUPERADMIN"), org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()))
                 .isInstanceOf(AccessDeniedException.class);
         verify(service, never()).changeRole(anyString(), anyString(), anyString());
     }
@@ -148,7 +148,7 @@ class UserControllerSecurityTest {
     void superadminAssigningSuperadminIs400() {
         loginAs(auth("root", ROOT, "SUPERADMIN"));
 
-        assertThatThrownBy(() -> controller.changeRole("x", ORG_A, new Dtos.ChangeRoleRequest("SUPERADMIN")))
+        assertThatThrownBy(() -> controller.changeRole("x", ORG_A, new Dtos.ChangeRoleRequest("SUPERADMIN"), org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()))
                 .isInstanceOf(ResponseStatusException.class)
                 .satisfies(e -> assertThat(status(e)).isEqualTo(HttpStatus.BAD_REQUEST.value()));
         verify(service, never()).changeRole(anyString(), anyString(), anyString());
@@ -159,7 +159,7 @@ class UserControllerSecurityTest {
         loginAs(auth("me", ORG_A, "ADMINISTRADOR"));
         when(repo.findById("x")).thenReturn(Optional.of(user("x", ORG_B, UserRole.CONDOMINO)));
 
-        assertThatThrownBy(() -> controller.changeRole("x", ORG_B, new Dtos.ChangeRoleRequest("CONDOMINO")))
+        assertThatThrownBy(() -> controller.changeRole("x", ORG_B, new Dtos.ChangeRoleRequest("CONDOMINO"), org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()))
                 .isInstanceOf(AccessDeniedException.class);
     }
 
@@ -169,9 +169,9 @@ class UserControllerSecurityTest {
         when(repo.findById("x")).thenReturn(Optional.of(user("x", ORG_A, UserRole.ADMINISTRADOR)));
         when(repo.findById("me")).thenReturn(Optional.of(user("me", ORG_A, UserRole.ADMINISTRADOR)));
 
-        assertThatThrownBy(() -> controller.changeRole("x", ORG_A, new Dtos.ChangeRoleRequest("ADMINISTRADOR")))
+        assertThatThrownBy(() -> controller.changeRole("x", ORG_A, new Dtos.ChangeRoleRequest("ADMINISTRADOR"), org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()))
                 .isInstanceOf(AccessDeniedException.class);
-        assertThatThrownBy(() -> controller.changeRole("me", ORG_A, new Dtos.ChangeRoleRequest("ADMINISTRADOR")))
+        assertThatThrownBy(() -> controller.changeRole("me", ORG_A, new Dtos.ChangeRoleRequest("ADMINISTRADOR"), org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()))
                 .isInstanceOf(AccessDeniedException.class);
     }
 
@@ -180,7 +180,7 @@ class UserControllerSecurityTest {
         loginAs(auth("me", ORG_A, "ADMINISTRADOR"));
         when(repo.findById("x")).thenReturn(Optional.of(user("x", ORG_A, UserRole.OPERATIVO)));
 
-        controller.changeRole("x", ORG_A, new Dtos.ChangeRoleRequest("SUPERVISOR"));
+        controller.changeRole("x", ORG_A, new Dtos.ChangeRoleRequest("SUPERVISOR"), org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication());
         verify(service).changeRole("x", ORG_A, "SUPERVISOR");
     }
 
@@ -279,7 +279,7 @@ class UserControllerSecurityTest {
 
         controller.update("op", new Dtos.UpdateUserRequest("Nuevo", null), sup);
         controller.changeStatus("op", ORG_A, new Dtos.ChangeStatusRequest(com.condos.user.model.UserStatus.SUSPENDED), sup);
-        controller.changeRole("op", ORG_A, new Dtos.ChangeRoleRequest("CONDOMINO"));
+        controller.changeRole("op", ORG_A, new Dtos.ChangeRoleRequest("CONDOMINO"), org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication());
         controller.delete("op", sup);
         verify(service).delete(any(), eq("op"));
     }
@@ -296,7 +296,7 @@ class UserControllerSecurityTest {
         assertThatThrownBy(() -> controller.update("adm", new Dtos.UpdateUserRequest("x", null), sup))
                 .isInstanceOf(AccessDeniedException.class);
         // no puede promover a un operativo a SUPERVISOR (su propio rango)
-        assertThatThrownBy(() -> controller.changeRole("op", ORG_A, new Dtos.ChangeRoleRequest("SUPERVISOR")))
+        assertThatThrownBy(() -> controller.changeRole("op", ORG_A, new Dtos.ChangeRoleRequest("SUPERVISOR"), org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication()))
                 .isInstanceOf(AccessDeniedException.class);
     }
 
@@ -369,5 +369,22 @@ class UserControllerSecurityTest {
         controller.get("op", sup);
         assertThatThrownBy(() -> controller.get("c-other", sup)).satisfies(e -> assertThat(status(e)).isEqualTo(403));
         verify(service, never()).get("c-other");
+    }
+
+    @Test
+    void supervisorCannotModifyResidentOfOtherBoard() { // ARQ-39c-b
+        var sup = auth("sup", ORG_A, "SUPERVISOR");
+        loginAs(sup);
+        when(repo.findById("c-other")).thenReturn(Optional.of(user("c-other", ORG_A, UserRole.CONDOMINO)));
+        when(boardScope.residentUserIdsOfSupervisedBoards(eq(ORG_A), eq("sup"), any())).thenReturn(java.util.Set.of("c-mine"));
+        assertThatThrownBy(() -> controller.update("c-other", new Dtos.UpdateUserRequest("X", null), sup))
+                .satisfies(e -> assertThat(status(e)).isEqualTo(403));
+        assertThatThrownBy(() -> controller.changeStatus("c-other", ORG_A, new Dtos.ChangeStatusRequest(null), sup))
+                .satisfies(e -> assertThat(status(e)).isEqualTo(403));
+        assertThatThrownBy(() -> controller.delete("c-other", sup))
+                .satisfies(e -> assertThat(status(e)).isEqualTo(403));
+        verify(service, never()).update(any(), eq("c-other"), any());
+        verify(service, never()).changeStatus(eq("c-other"), any(), any());
+        verify(service, never()).delete(any(), eq("c-other"));
     }
 }
