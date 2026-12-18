@@ -62,7 +62,7 @@ class AttachServiceEvidenceTest {
     @Test
     void listReturnsWhoWhenAndPhase() {
         var at = Instant.parse("2026-12-16T16:20:00Z");
-        when(attachments.findByTaskId(eq("t1"), any())).thenReturn(Flux.just(AttachmentDoc.builder()
+        when(attachments.findByTaskIdAndRemovedAtIsNull(eq("t1"), any())).thenReturn(Flux.just(AttachmentDoc.builder()
                 .id("a1").taskId("t1").key("k").contentType("image/png").size(5L)
                 .createdAt(at).createdBy("luis").phase(AttachmentPhase.AFTER).build()));
         var list = service.listAttachments("t1", 0, 20).collectList().block();

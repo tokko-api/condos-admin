@@ -82,6 +82,7 @@ MONGO_BILLING_API_PASSWORD=$(r 32)
 JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')
 INTERNAL_AUTH_USER_SECRET=$(r 32)
 INTERNAL_BOARD_SECRET=$(r 32)
+INTERNAL_USER_BOARD_SECRET=$(r 32)
 INTERNAL_AUTH_TENANT_SECRET=$(r 32)
 INTERNAL_AUTH_BOARD_SECRET=$(r 32)
 INTERNAL_AUTH_BILLING_SECRET=$(r 32)
@@ -274,6 +275,11 @@ c="$(in_code billing-api http://board-api:8080/internal/boards/00000000000000000
 [[ "$c" == 401 || "$c" == 403 ]] && ok "board-api /internal con secreto incorrecto -> $c" || bad "board-api /internal con secreto incorrecto -> $c"
 c="$(in_code billing-api http://board-api:8080/internal/boards/000000000000000000000000/units INTERNAL_BOARD_SECRET)"
 [[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "board-api /internal con secreto correcto -> $c" || bad "board-api /internal con secreto correcto -> $c"
+# S8 (BE-8.7): board-api -> user-api solo /internal/users/names con su secreto; ese secreto no abre el resto.
+c="$(in_code board-api "http://user-api:8080/internal/users/names?orgId=000000000000000000000000&ids=x" INTERNAL_USER_BOARD_SECRET)"
+[[ "$c" == 200 ]] && ok "board-api -> user-api /internal/users/names con su secreto -> 200" || bad "board-api -> /internal/users/names con su secreto -> $c (esperado 200)"
+c="$(in_code board-api "http://user-api:8080/internal/users/by-email?email=x@y.z" INTERNAL_USER_BOARD_SECRET)"
+[[ "$c" == 403 ]] && ok "el secreto de board-api no abre otras rutas internas de user-api -> 403" || bad "secreto de board-api en /internal/users/by-email -> $c (esperado 403)"
 # S4-02: versión de cuenta en auth-api, un secreto por par; los pares no usan el resto de /internal/auth/**.
 for pair in tenant-api:INTERNAL_AUTH_TENANT_SECRET board-api:INTERNAL_AUTH_BOARD_SECRET billing-api:INTERNAL_AUTH_BILLING_SECRET user-api:INTERNAL_AUTH_USER_SECRET; do
   from="${pair%%:*}"; var="${pair#*:}"
@@ -474,6 +480,20 @@ if [[ -z "${TS:-}" || -z "${BOARD_S:-}" || -z "${BOARD_A:-}" ]]; then bad "sin s
   [[ "$c" == 403 ]] && ok "el supervisor no sube archivos al board ajeno -> 403" || bad "el supervisor sube al board ajeno -> $c (esperado 403)"
   read -r c _ <<<"$(up "$TA" announcement)"
   [[ "$c" == 400 ]] && ok "subir un archivo de condominio sin boardId -> 400" || bad "subir sin boardId -> $c (esperado 400)"
+
+  echo "== S8-01 (ARQ-53): el autor quita su evidencia; queda en la bitácora con su nombre (BE-8.7, user-api)"
+  T_S="$(api POST "/condos/api/board/boards/$BOARD_S/tasks" "$TS" '{"title":"Smoke evidencia"}' | jid)"
+  ATT="$( [[ -n "$T_S" && -n "${KEY_S:-}" ]] && api POST "/condos/api/board/$BOARD_S/tasks/$T_S/attachments/complete" "$TS" "{\"key\":\"$KEY_S\",\"phase\":\"BEFORE\"}" | jid)"
+  if [[ -z "$T_S" || -z "$ATT" ]]; then bad "no se sembró la evidencia (tarea:${T_S:+ok} adjunto:${ATT:+ok})"; else
+    perm="$(api GET "/condos/api/board/$BOARD_S/tasks/$T_S/attachments" "$TS" | jq -r '.[0].permissions | "\(.remove)/\(.reasonRequired)"' 2>/dev/null)"
+    [[ "$perm" == "true/false" ]] && ok "permissions del autor: quitar sin motivo" || bad "permissions del autor = $perm (esperado true/false)"
+    expect 204 POST "/condos/api/board/$BOARD_S/tasks/$T_S/attachments/$ATT/remove" "${HS[@]}" -H 'Content-Type: application/json' --data '{}'
+    n="$(api GET "/condos/api/board/$BOARD_S/tasks/$T_S/attachments" "$TS" | jq -r 'length' 2>/dev/null)"
+    [[ "$n" == 0 ]] && ok "la evidencia retirada ya no se lista" || bad "el listado trae $n evidencias (esperado 0)"
+    who="$(api GET "/condos/api/board/$BOARD_S/tasks/$T_S/events" "$TS" | jq -r '.[0] | "\(.type)/\(.actorName)"' 2>/dev/null)"
+    [[ "$who" == "EVIDENCE_REMOVED/Smoke SUPERVISOR" ]] && ok "bitácora: EVIDENCE_REMOVED por Smoke SUPERVISOR" || bad "bitácora = $who (esperado EVIDENCE_REMOVED/Smoke SUPERVISOR)"
+    expect 404 POST "/condos/api/board/$BOARD_S/tasks/$T_S/attachments/$ATT/remove" "${HS[@]}" -H 'Content-Type: application/json' --data '{}'
+  fi
 fi
 
 echo "== S6-04 (ARQ-32): el límite de PATCH /auth/me/password sobrevive a un reinicio de auth-api"

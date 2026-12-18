@@ -106,14 +106,39 @@ public class AttachService {
                 });
     }
 
+    /** S8-01: complete con los permisos del autor (la evidencia recién subida ya muestra su menú). */
+    public Mono<AttachmentDto> complete(String boardId, String taskId, CompleteUploadDto req, String user,
+                                        com.condos.board.evidence.EvidenceService.Ctx ctx) {
+        return complete(boardId, taskId, req, user).map(dto -> {
+            var doc = AttachmentDoc.builder().createdBy(dto.createdBy()).contentType(dto.contentType()).build();
+            return new AttachmentDto(dto.id(), dto.key(), dto.contentType(), dto.size(), dto.url(), dto.createdAt(),
+                    dto.createdBy(), dto.phase(), com.condos.board.evidence.EvidenceService.permissions(ctx, doc));
+        });
+    }
+
     /**
      * Lista adjuntos de una tarea, devolviendo siempre URLs de lectura
      * vía la API (mismo formato que complete()).
      */
     public Flux<AttachmentDto> listAttachments(String taskId, int page, int size) {
+        return listAttachments(taskId, page, size, null);
+    }
+
+    /**
+     * S8-01 (BE-8.3): sin las retiradas y con los permisos del usuario. El contexto se calcula ANTES (en el hilo del
+     * controlador) para no bloquear dentro del flujo reactivo.
+     */
+    public Flux<AttachmentDto> listAttachments(String taskId, int page, int size,
+                                               com.condos.board.evidence.EvidenceService.Ctx ctx) {
         var pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdAt"));
-        return attachmentRepo.findByTaskId(taskId, pageable)
-                .map(doc -> toDto(doc, String.format("%s/condos/api/files/%s", publicApiBase, doc.getKey())));
+        return attachmentRepo.findByTaskIdAndRemovedAtIsNull(taskId, pageable)
+                .map(doc -> {
+                    var dto = toDto(doc, String.format("%s/condos/api/files/%s", publicApiBase, doc.getKey()));
+                    if (ctx == null) return dto;
+                    return new AttachmentDto(dto.id(), dto.key(), dto.contentType(), dto.size(), dto.url(),
+                            dto.createdAt(), dto.createdBy(), dto.phase(),
+                            com.condos.board.evidence.EvidenceService.permissions(ctx, doc));
+                });
     }
 
     /** BE-1/BE-2 (S7): quién y cuándo subió la evidencia, y su fase (antes/después; null = otros). */

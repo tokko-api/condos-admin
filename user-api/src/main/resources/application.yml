@@ -44,6 +44,9 @@ board:
 internal:
   auth-user:
     secret: ${INTERNAL_AUTH_USER_SECRET}
+  # S8 (BE-8.7): par board-api -> user-api (solo nombres para mostrar), SIN default (>= 24 bytes o no arranca).
+  user-board:
+    secret: ${INTERNAL_USER_BOARD_SECRET}
 
 # S2-02: bootstrap del superadmin (solo perfiles != local). Vacías = no hace nada.
 bootstrap:

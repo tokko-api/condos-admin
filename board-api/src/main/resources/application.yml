@@ -42,6 +42,8 @@ user:
   api:
     base-url: ${USER_API_URL:http://user-api:8080/condos/api/user}
     internal-path: /internal
+    # S8 (BE-8.7): internos de user-api en la raíz /internal/users/** (red de Docker)
+    internal-url: ${USER_API_INTERNAL_URL:http://user-api:8080}
 
 app:
   errors:
@@ -61,6 +63,9 @@ app:
 internal:
   board:
     secret: ${INTERNAL_BOARD_SECRET}
+  # S8 (BE-8.7): par board-api -> user-api (nombres para mostrar), SIN default (>= 24 bytes o no arranca).
+  user-board:
+    secret: ${INTERNAL_USER_BOARD_SECRET}
 
 # Almacenamiento de objetos S3-compatible (S2-02 / S2-04): MinIO en dev/CI, DigitalOcean Spaces en prod.
 # board-api usa un USUARIO DE SERVICIO (política limitada al bucket), nunca el root; sin defaults de

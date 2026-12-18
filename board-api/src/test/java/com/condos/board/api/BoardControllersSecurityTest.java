@@ -70,6 +70,7 @@ class BoardControllersSecurityTest {
         @Bean com.condos.board.service.AttachService attachService() { return mock(com.condos.board.service.AttachService.class); }
         @Bean io.minio.MinioClient minioClient() { return mock(io.minio.MinioClient.class); }
         @Bean com.condos.board.files.FileStorageService fileStorageService() { return mock(com.condos.board.files.FileStorageService.class); }
+        @Bean com.condos.board.evidence.EvidenceService evidenceService() { return mock(com.condos.board.evidence.EvidenceService.class); }
 
         @Bean
         JwtAuth jwtAuth(BoardRepository b, TaskRepository t, UnitRepository u, AmenityRepository a,
@@ -294,9 +295,27 @@ class BoardControllersSecurityTest {
         // BE-3 (SEC-11): t2 es de A2; usar en la URL el board A1 (al que sí tiene acceso) → 403.
         var adm = login(auth("adm", "A", "ADMINISTRADOR"));
         assertDenied(() -> taskComments.listComments("A1", "t2", 0, 20));
-        assertDenied(() -> taskComments.listAttachments("A1", "t2", 0, 20));
+        assertDenied(() -> taskComments.listAttachments("A1", "t2", 0, 20, adm));
         assertDenied(() -> taskComments.complete("A1", "t2", null, adm));
         assertAllowed(() -> taskComments.listComments("A2", "t2", 0, 20));
+        // S8-01: retirar, mover y la bitácora también exigen que la tarea sea del board de la ruta
+        assertDenied(() -> taskComments.removeAttachment("A1", "t2", "x", null, adm));
+        assertDenied(() -> taskComments.changePhase("A1", "t2", "x", null, adm));
+        assertDenied(() -> taskComments.events("A1", "t2"));
+        assertAllowed(() -> taskComments.events("A2", "t2"));
+    }
+
+    @Test
+    void evidenceEndpointsFollowSupervisorScopeAndExcludeResidents() {
+        // S8-01: el supervisor de A1 no alcanza t2 (A2); un condómino que no reportó ni está asignado tampoco.
+        var sup = login(auth("sup", "A", "SUPERVISOR"));
+        assertDenied(() -> taskComments.removeAttachment("A2", "t2", "x", null, sup));
+        assertDenied(() -> taskComments.events("A2", "t2"));
+        var res = login(auth("res-x", "A", "CONDOMINO"));
+        assertDenied(() -> taskComments.removeAttachment("A1", "t1", "x", null, res));
+        assertDenied(() -> taskComments.changePhase("A1", "t1", "x", null, res));
+        var adm = login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> taskComments.removeAttachment("A2", "t2", "x", null, adm));
     }
 
     @Test

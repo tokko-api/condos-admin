@@ -24,4 +24,9 @@ public class AttachmentDoc {
     Instant createdAt;
     String createdBy;
     AttachmentPhase phase;   // S7 BE-2: BEFORE | AFTER | null (otros)
+
+    // S8-01 (BE-8.3): borrado lógico auditado. El objeto en MinIO se conserva; el listado excluye las retiradas.
+    Instant removedAt;
+    String removedBy;        // sub del JWT de quien la retiró
+    String removalReason;    // texto plano 3–300 (null si la quitó su autor con la tarea abierta)
 }

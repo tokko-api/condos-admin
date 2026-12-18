@@ -236,6 +236,8 @@ services:
       # S2-02b (SEC-24): orígenes CORS explícitos (sin localhost en prod)
       APP_CORS_ALLOWED_ORIGINS: ${APP_CORS_ALLOWED_ORIGINS:-https://condosadmin.site}
       INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET is required}
+      # S8 (BE-8.7): par board-api -> user-api (solo GET /internal/users/names)
+      INTERNAL_USER_BOARD_SECRET: ${INTERNAL_USER_BOARD_SECRET:?INTERNAL_USER_BOARD_SECRET is required}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
       # S7-05 (S7-REV-03): alcance del SUPERVISOR en GET /users (con el token del usuario; 503 si no responde)
       BOARD_API_URL: http://board-api:8080/condos/api/board
@@ -279,6 +281,7 @@ services:
       MINIO_SERVICE_SECRET_KEY: ${MINIO_SERVICE_SECRET_KEY:?MINIO_SERVICE_SECRET_KEY is required}
       # S2-06 / A5: secreto del par billing-api -> board-api (>= 24 bytes, sin default)
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET is required}
+      INTERNAL_USER_BOARD_SECRET: ${INTERNAL_USER_BOARD_SECRET:?INTERNAL_USER_BOARD_SECRET is required}
       INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET is required}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
     networks:
