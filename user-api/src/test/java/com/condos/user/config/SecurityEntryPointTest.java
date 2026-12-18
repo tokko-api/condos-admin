@@ -38,7 +38,7 @@ class SecurityEntryPointTest {
 
     static final String SECRET = "test-secret-test-secret-test-secret-123456";
     static final String INTERNAL = "internal-test-secret-0123456789";
-    static final String BOARD_INTERNAL = "b".repeat(32); // S8 (BE-8.7): par board-api -> user-api
+    static final String BOARD_INTERNAL = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"; // S8 (BE-8.7): par board-api -> user-api
 
     @Configuration
     @EnableWebMvc
