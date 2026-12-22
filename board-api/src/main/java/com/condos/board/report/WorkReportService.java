@@ -32,6 +32,9 @@ public class WorkReportService {
 
     public static final int MAX_DAYS = 366;
     public static final int MAX_PHOTO_TASKS = 60;
+    /** S9-02 (ARQ-54): tope del PDF. Terminadas en total (con foto + en lista) y fotos leídas de MinIO. */
+    public static final int MAX_PDF_DONE = 200;
+    public static final int MAX_PDF_PHOTOS = 120;
     public static final String UNKNOWN_PERSON = "Personal de la administración";
 
     private final MongoTemplate mongo;
@@ -65,6 +68,12 @@ public class WorkReportService {
         if (to.isAfter(YearMonth.from(today).atEndOfMonth())) throw new CodedException(HttpStatus.BAD_REQUEST, "PERIOD_INVALID", "No se puede reportar un periodo futuro");
         if (ChronoUnit.DAYS.between(from, to) + 1 > MAX_DAYS) throw new CodedException(HttpStatus.BAD_REQUEST, "PERIOD_INVALID", "Elige un periodo de hasta un año");
         return new LocalDate[]{from, to};
+    }
+
+    /** Org dueña del board (para el límite de concurrencia). Board inexistente → 404 como en {@link #build}. */
+    public String orgOf(String boardId) {
+        return boards.findById(boardId).map(b -> b.orgId).orElseThrow(() ->
+                new CodedException(HttpStatus.NOT_FOUND, "NOT_FOUND", "El condominio no existe"));
     }
 
     public WorkReport build(String boardId, LocalDate from, LocalDate to, String requesterId) {

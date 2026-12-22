@@ -49,10 +49,14 @@ public final class WorkReportPdf {
         }
     }
 
-    /** @param photo key → JPEG ya reducido (o null si no se pudo leer). Se llama solo para las primeras 60 tareas. */
+    /**
+     * @param photo key → JPEG ya reducido (o null si no se pudo leer). Se llama solo para las primeras 60 tareas y,
+     *              S9-02 (ARQ-54), como máximo {@link WorkReportService#MAX_PDF_PHOTOS} veces por PDF.
+     */
     public byte[] render(WorkReport r, Function<String, byte[]> photo) {
         var cache = new java.util.HashMap<String, byte[]>();
         Function<String, byte[]> cached = k -> cache.computeIfAbsent(k, kk -> {
+            if (cache.size() >= WorkReportService.MAX_PDF_PHOTOS) return new byte[0]; // "Foto disponible en Condomina"
             byte[] b = photo.apply(kk);
             return b == null ? new byte[0] : b;
         });
@@ -81,7 +85,9 @@ public final class WorkReportPdf {
                 if (ctx.y - SLOT < BOTTOM) ctx.newPage();
                 ctx.slot(r.done().get(i), photo);
             }
-            if (r.done().size() > shown) ctx.otherDone(r.done().subList(shown, r.done().size()));
+            // S9-02 (ARQ-54): a lo más MAX_PDF_DONE terminadas en el PDF; el resto se cuenta al final de la lista.
+            int listed = Math.min(r.done().size(), WorkReportService.MAX_PDF_DONE);
+            if (listed > shown) ctx.otherDone(r.done().subList(shown, listed), r.done().size() - listed);
             ctx.pending();
             ctx.footer();
             int n = writer.getPageNumber();
@@ -122,7 +128,7 @@ public final class WorkReportPdf {
             String[][] kpis = {
                     {String.valueOf(s.done()), "Terminadas", ""},
                     {String.valueOf(s.inProgress()), "En curso", ""},
-                    {String.valueOf(s.open()), "Pendientes", s.overdue() == 0 ? "Ninguna vencida" : s.overdue() + (s.overdue() == 1 ? " vencida" : " vencidas")},
+                    {String.valueOf(s.open()), "Pendientes", overdueNote(openOverdue(r))},
                     {avg(s.avgCloseDays()), "Promedio de cierre", "De creada a terminada"}};
             for (int i = 0; i < 4; i++) {
                 float bx = M + i * (bw + 8);
@@ -204,7 +210,7 @@ public final class WorkReportPdf {
         }
 
         /** Tareas terminadas más allá de las 60 con foto: tabla Tarea · Terminada · Responsable. */
-        void otherDone(List<WorkReport.DoneTask> rest) {
+        void otherDone(List<WorkReport.DoneTask> rest, int omitted) {
             float[] cols = {M, M + 300, M + 390};
             title("Otras tareas terminadas", rest.isEmpty());
             header(cols, new String[]{"Tarea", "Terminada", "Responsable"});
@@ -214,6 +220,12 @@ public final class WorkReportPdf {
                 row(cols, new float[]{290, 85, 114}, i++, safe(t.title()),
                         t.completedAt() != null ? SpanishDates.shortDate(t.completedAt()) : "—",
                         t.assigneeName() != null ? t.assigneeName() : "Sin asignar");
+            }
+            if (omitted > 0) {
+                if (y - ROW < BOTTOM) newPage();
+                text(regular, 9, DARK, M, y - 13, "y " + omitted + (omitted == 1 ? " tarea terminada más" : " tareas terminadas más")
+                        + "; consúltalas en Condomina.");
+                y -= ROW;
             }
             y -= 10;
         }
@@ -306,6 +318,18 @@ public final class WorkReportPdf {
             cb.showTextAligned(align, s, x, ty, 0);
             cb.endText();
         }
+    }
+
+    /**
+     * S9-02 (ARQ-58 / S8-REV-05): el KPI "Pendientes" cuenta las OPEN; su pie cuenta las vencidas de ESAS mismas
+     * (las en curso vencidas se ven en la tabla "Pendientes al…" con su estado).
+     */
+    static int openOverdue(WorkReport r) {
+        return (int) r.pending().stream().filter(p -> p.overdue() && "OPEN".equals(p.status())).count();
+    }
+
+    static String overdueNote(int k) {
+        return k == 0 ? "Ninguna vencida" : k + (k == 1 ? " vencida" : " vencidas");
     }
 
     static String statusText(WorkReport.PendingTask p) {

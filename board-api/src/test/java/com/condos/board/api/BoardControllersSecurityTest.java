@@ -71,6 +71,7 @@ class BoardControllersSecurityTest {
         @Bean com.condos.board.service.AmenityService amenityService() { return mock(com.condos.board.service.AmenityService.class); }
         @Bean com.condos.board.service.AnnouncementService announcementService() { return mock(com.condos.board.service.AnnouncementService.class); }
         @Bean com.condos.board.service.AttachService attachService() { return mock(com.condos.board.service.AttachService.class); }
+        @Bean com.condos.board.report.ReportConcurrency reportConcurrency() { return new com.condos.board.report.ReportConcurrency(); } // S9-02
         @Bean io.minio.MinioClient minioClient() { return mock(io.minio.MinioClient.class); }
         @Bean com.condos.board.files.FileStorageService fileStorageService() { return mock(com.condos.board.files.FileStorageService.class); }
         @Bean com.condos.board.evidence.EvidenceService evidenceService() { return mock(com.condos.board.evidence.EvidenceService.class); }

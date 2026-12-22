@@ -247,6 +247,8 @@ expect_denied BOARD 'c.payment_info_audit.updateMany({}, {$set: {smoke: false}})
 expect_denied BOARD 'c.payment_info_audit.drop()' "board-api: drop de payment_info_audit"
 expect_allowed BOARD 'c.task_events.countDocuments({})' "board-api: find en task_events (S8-01)"
 expect_denied BOARD 'c.task_events.deleteMany({})' "board-api: deleteMany en task_events (bitácora solo inserción)"
+expect_denied BOARD 'c.task_events.updateMany({}, {$set: {smoke: true}})' "board-api: updateMany en task_events (S9-02, ARQ-58)"
+expect_denied BOARD 'c.task_events.drop()' "board-api: drop de task_events (S9-02, ARQ-58)"
 expect_denied AUTH 'c.account_audit.deleteMany({})' "auth-api: deleteMany en account_audit"
 expect_denied BOARD 'c.charges.findOne()' "board-api: leer charges (de billing)"
 expect_denied BILLING 'c.boards.findOne()' "billing-api: leer boards (de board)"
