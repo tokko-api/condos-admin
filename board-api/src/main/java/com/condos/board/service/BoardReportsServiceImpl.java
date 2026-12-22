@@ -226,8 +226,14 @@ public class BoardReportsServiceImpl implements BoardReportsService {
         return sb.toString();
     }
 
-    private static String esc(String s) {
+    /**
+     * Celda de TEXTO para CSV (los números se escriben aparte, sin pasar por aquí).
+     * S9-REV-01 (inyección CSV): si empieza con {@code = + - @}, tab o CR se antepone {@code '} para que Excel/Sheets
+     * no la ejecuten como fórmula; después, escape RFC 4180.
+     */
+    static String esc(String s) {
         if (s == null) return "";
+        if (!s.isEmpty() && "=+-@\t\r".indexOf(s.charAt(0)) >= 0) s = "'" + s;
         if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
             return "\"" + s.replace("\"", "\"\"") + "\"";
         }

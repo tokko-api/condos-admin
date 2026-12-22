@@ -168,4 +168,14 @@ class BoardReportsIT {
                 "Total,2,1,1,2");
         assertThat(csv).doesNotContain(torres).doesNotContain(arboledas).doesNotContain("orgId");
     }
+
+    /** S9-REV-01: un nombre de condominio que empieza con "=" sale como texto ('=…); los conteos siguen siendo números. */
+    @Test
+    void csvNeutralizesFormulaInBoardName() {
+        String evil = board("=Torres", BoardStatus.ACTIVE).id;
+        task(evil, TaskStatus.OPEN, due(12, 10), Instant.parse("2026-11-20T12:00:00Z"), null, Instant.parse("2026-11-20T12:00:00Z"));
+        String csv = reports.buildCsv("A", FROM, TO, null);
+        assertThat(csv.lines().toList()).contains("'=Torres,1,0,1,0", "Total,3,1,2,2");
+        assertThat(csv.lines()).noneMatch(l -> l.startsWith("=") || l.startsWith("\"="));
+    }
 }

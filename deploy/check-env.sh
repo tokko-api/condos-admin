@@ -156,7 +156,7 @@ if [[ -n "$dups" ]]; then
 fi
 
 if (( ERRORS > 0 )); then
-  printf 'check-env: %s error(es) en %s. Corrige el .env (GO-LIVE §2) y vuelve a correr.\n' "$ERRORS" "$ENV_PATH" >&2
+  printf 'check-env: %s error(es) en %s. Corrige el .env (GO-LIVE ★1 / §4) y vuelve a correr.\n' "$ERRORS" "$ENV_PATH" >&2
   exit 1
 fi
 printf 'check-env: OK (%s)\n' "$ENV_PATH" >&2

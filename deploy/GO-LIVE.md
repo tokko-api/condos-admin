@@ -42,6 +42,7 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
 | `ACME_EMAIL`, `APP_CORS_ALLOWED_ORIGINS` | correo real; `https://condosadmin.site` (solo https, sin localhost) | traefik / las APIs | S2 |
 | `BOOTSTRAP_SUPERADMIN_EMAIL` / `_PASSWORD` | correo real / `openssl rand -base64 24` — **se borran tras el primer login** | user-api | S2 |
 | Solo si `OBJECT_STORAGE=minio`: `MINIO_ROOT_USER` / `_PASSWORD`, `MINIO_IMAGE`, `MINIO_MC_IMAGE` | `openssl rand -hex 12` / `-hex 32`; imágenes por digest | minio | S2 |
+| No secretas (ya vienen en `deploy/env.prod.example`; `check-env.sh` también las exige): `IMAGE_PREFIX`, `WEB_IMAGE`, `MAIL_FROM`, `OBJECT_STORAGE` | revisar que apunten al registro, la imagen web, el remitente y el almacenamiento (`spaces`) reales | deploy / billing-api / board-api | S9 |
 
 - [ ] `.env` armado desde `deploy/env.prod.example` (§4.2), `root:root 600`, keyfile `400`. R: DO.
 - [ ] **`S# /opt/condos/deploy/check-env.sh /opt/condos/.env` → `check-env: OK`** (obligatorias, sin valores de ejemplo/dev,
