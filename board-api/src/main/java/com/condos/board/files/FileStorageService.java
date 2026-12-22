@@ -56,6 +56,12 @@ import java.util.regex.Pattern;
  * Keys sin board (anteriores a S8-02): el board se resuelve por el documento dueño ({@link FileOwnerResolver});
  * si no hay dueño único, solo ADMINISTRADOR de la org (y SUPERADMIN).
  * SUPERADMIN (plataforma) puede leer y subir en cualquier org, igual que en el resto de board-api.
+ * <p>
+ * S9-01 (ARQ-56): al LEER, "staff del board" para un OPERATIVO significa tener al menos una tarea asignada (no
+ * archivada) en ese condominio ({@link JwtAuth#hasFileAccessOnBoard}); lo mismo para comprobantes de pago (board de
+ * la unidad). Sus propias subidas siguen funcionando: subir no cambia y puede leer un objeto cuyo metadato
+ * {@code uploaded-by} (escrito por el servidor) es su {@code sub}.
+ * S9-01 (ARQ-55): una evidencia retirada (S8-01) devuelve 404 a todos salvo ADMINISTRADOR de la org y SUPERADMIN.
  */
 @Slf4j
 @Service
@@ -174,17 +180,26 @@ public class FileStorageService {
 
     // ===================== Lectura =====================
 
-    /** Valida formato y permisos de una key; lanza 400 o el 403 uniforme. */
-    public void authorizeRead(Authentication auth, String rawKey) {
+    /** Resultado de autorizar una lectura antes de tocar el almacenamiento. */
+    enum ReadAccess { ALLOWED, IF_OWN_UPLOAD, DENIED }
+
+    /**
+     * Valida formato y permisos de una key; lanza 400 o el 403 uniforme. {@code IF_OWN_UPLOAD}: solo si el objeto
+     * lo subió quien pregunta (S9-01, OPERATIVO fuera de sus condominios con tareas); lo resuelve {@link #download}.
+     */
+    ReadAccess authorizeRead(Authentication auth, String rawKey) {
         if (rawKey == null || rawKey.isEmpty() || rawKey.length() > FileKey.MAX_LENGTH) throw bad("Key inválida");
         if (!rawKey.startsWith(FileKey.PREFIX)) {
             // key legada: solo SUPERADMIN (en prod no hay legados, D3)
             if (!LEGACY.matcher(rawKey).matches() || rawKey.contains("..")) throw bad("Key inválida");
             if (!jwtAuth.isSuperadmin(auth)) throw new FileAccessDeniedException();
-            return;
+            return ReadAccess.ALLOWED;
         }
         FileKey key = FileKey.parse(rawKey).orElseThrow(() -> bad("Key inválida"));
-        if (!canRead(auth, key)) throw new FileAccessDeniedException();
+        if (canRead(auth, key)) return ReadAccess.ALLOWED;
+        // S9-01: un OPERATIVO de la org de la key aún puede leer lo que él mismo subió.
+        if (jwtAuth.hasRoleInOrg(auth, key.orgId(), java.util.List.of("OPERATIVO"))) return ReadAccess.IF_OWN_UPLOAD;
+        throw new FileAccessDeniedException();
     }
 
     boolean canRead(Authentication auth, FileKey key) {
@@ -195,7 +210,7 @@ public class FileStorageService {
         if (!isMemberOfOrg(auth, org)) return false;
         if (key.purpose() == FilePurpose.PAYMENT_RECEIPT) {
             return unitBelongsToOrg(key.unitId(), org)
-                    && (jwtAuth.hasAccessToUnit(auth, key.unitId(), STAFF) || jwtAuth.isResidentOfUnit(auth, key.unitId())); // S7-01
+                    && (staffOfUnitBoard(auth, key.unitId(), org) || jwtAuth.isResidentOfUnit(auth, key.unitId())); // S7-01 + S9-01
         }
         // S8-02: board de la key o, si es legada, del documento dueño.
         String rawKey = key.value();
@@ -215,7 +230,8 @@ public class FileStorageService {
             // Sin condominio resoluble: solo quien administra toda la org.
             return jwtAuth.hasRoleInOrg(auth, org, java.util.List.of("ADMINISTRADOR"));
         }
-        if (jwtAuth.hasRoleOnBoard(auth, board, STAFF)) return true; // S7-01: SUPERVISOR solo en sus condominios
+        // S7-01: SUPERVISOR solo en sus condominios; S9-01: OPERATIVO solo donde tiene tareas asignadas.
+        if (jwtAuth.hasFileAccessOnBoard(auth, board)) return true;
         return switch (key.purpose()) {
             case ANNOUNCEMENT, CHARGE_ACT -> jwtAuth.isResidentOfBoard(auth, board.id);
             case TASK_ATTACHMENT -> taskId != null
@@ -224,9 +240,23 @@ public class FileStorageService {
         };
     }
 
+    /**
+     * S9-01: staff con acceso a archivos del board de la unidad (comprobantes de pago). Unidad sin board resoluble:
+     * solo ADMINISTRADOR de la org (fail-closed).
+     */
+    private boolean staffOfUnitBoard(Authentication auth, String unitId, String org) {
+        if (!jwtAuth.hasAccessToUnit(auth, unitId, STAFF)) return false;
+        var unit = units.findById(unitId).orElse(null);
+        var board = unit == null || unit.getBoardId() == null ? null : boards.findById(unit.getBoardId()).orElse(null);
+        if (board == null || !org.equals(board.orgId)) {
+            return jwtAuth.hasRoleInOrg(auth, org, java.util.List.of("ADMINISTRADOR"));
+        }
+        return jwtAuth.hasFileAccessOnBoard(auth, board);
+    }
+
     /** Descarga con cabeceras seguras. Objeto inexistente → el mismo 403 que una org ajena. */
     public void download(Authentication auth, String rawKey, HttpServletResponse resp) {
-        authorizeRead(auth, rawKey);
+        ReadAccess access = authorizeRead(auth, rawKey);
         StatObjectResponse stat;
         try {
             stat = storage.statObject(StatObjectArgs.builder().bucket(bucket).object(rawKey).build());
@@ -247,6 +277,17 @@ public class FileStorageService {
         if (rawKey.startsWith(FileKey.PREFIX) && meta.containsKey(META_ORG)
                 && !rawKey.startsWith(FileKey.PREFIX + meta.get(META_ORG) + "/")) {
             throw new FileAccessDeniedException();
+        }
+        // S9-01 (ARQ-56): fuera de sus condominios con tareas, el OPERATIVO solo lee lo que él subió.
+        if (access == ReadAccess.IF_OWN_UPLOAD
+                && (auth == null || auth.getName() == null || !auth.getName().equals(meta.get(META_UPLOADED_BY)))) {
+            throw new FileAccessDeniedException();
+        }
+        // S9-01 (ARQ-55): evidencia retirada → 404 salvo auditoría (ADMINISTRADOR de la org o SUPERADMIN).
+        if (rawKey.startsWith(FileKey.PREFIX) && FileKey.parse(rawKey).map(FileKey::purpose)
+                .filter(p -> p == FilePurpose.TASK_ATTACHMENT).isPresent()
+                && owners.isRetiredEvidence(rawKey) && !canAudit(auth, rawKey)) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "El archivo ya no está disponible");
         }
         String contentType = detectedTypeOf(meta, rawKey);
         String fileName = meta.containsKey(META_ORIGINAL_NAME)
@@ -308,6 +349,14 @@ public class FileStorageService {
     }
 
     // ===================== utilidades =====================
+
+    /** ARQ-55: quien puede seguir viendo una evidencia retirada (auditoría). */
+    private boolean canAudit(Authentication auth, String rawKey) {
+        if (jwtAuth.isSuperadmin(auth)) return true;
+        return FileKey.parse(rawKey)
+                .map(k -> jwtAuth.hasRoleInOrg(auth, k.orgId(), java.util.List.of("ADMINISTRADOR")))
+                .orElse(false);
+    }
 
     private boolean isMemberOfOrg(Authentication auth, String orgId) {
         return jwtAuth.hasRoleInOrg(auth, orgId, MEMBERS);
