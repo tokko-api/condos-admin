@@ -167,13 +167,15 @@ public class FileStorageService {
         if (!isMemberOfOrg(auth, orgId)) return false;
         if (purpose == FilePurpose.PAYMENT_RECEIPT) {
             return unitBelongsToOrg(unitId, orgId)
-                    && (jwtAuth.hasAccessToUnit(auth, unitId, STAFF) || jwtAuth.isResidentOfUnit(auth, unitId)); // S7-01: alcance SUPERVISOR
+                    && (staffOfUnitBoard(auth, unitId, orgId) || jwtAuth.isResidentOfUnit(auth, unitId)); // S7-01 + S9-06
         }
         if (board == null) return false; // S8-02: los demás propósitos siempre son de un condominio
         return switch (purpose) {
-            case EXPENSE_RECEIPT, ANNOUNCEMENT -> jwtAuth.hasRoleOnBoard(auth, board, STAFF);
+            // S9-06 (decisión de Jorge, 2026-12-22): el OPERATIVO solo SUBE a condominios donde tiene tareas
+            // asignadas, igual que al leer (hasFileAccessOnBoard); ADMINISTRADOR/SUPERVISOR sin cambios.
+            case EXPENSE_RECEIPT, ANNOUNCEMENT -> jwtAuth.hasFileAccessOnBoard(auth, board);
             case CHARGE_ACT -> jwtAuth.hasRoleOnBoard(auth, board, MANAGERS);
-            case TASK_ATTACHMENT -> jwtAuth.hasRoleOnBoard(auth, board, STAFF) || jwtAuth.isResidentOfBoard(auth, board.id);
+            case TASK_ATTACHMENT -> jwtAuth.hasFileAccessOnBoard(auth, board) || jwtAuth.isResidentOfBoard(auth, board.id);
             case PAYMENT_RECEIPT -> false;
         };
     }

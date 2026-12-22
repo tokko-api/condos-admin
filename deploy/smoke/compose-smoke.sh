@@ -535,11 +535,15 @@ if [[ -z "${TS:-}" || -z "${BOARD_S:-}" || -z "${BOARD_A:-}" ]]; then bad "sin s
     [[ -n "${KEY_A:-}" ]] && expect 403 GET "/condos/api/files/$KEY_A" "${HO[@]}"
     [[ -n "${T_A:-}" ]] && expect 403 GET "/condos/api/board/$BOARD_A/tasks/$T_A/attachments" "${HO[@]}"
     expect 200 GET "/condos/api/board/$BOARD_S/tasks/$T_O/attachments" "${HO[@]}"
-    read -r c KEY_OWN <<<"$(up "$TO" expense-receipt "$BOARD_A")"
+    # S9-06 (decisión de Jorge): tampoco SUBE a un condominio sin tareas suyas; en el suyo sí.
+    read -r c _ <<<"$(up "$TO" expense-receipt "$BOARD_A")"
+    if [[ "$c" == 403 ]]; then ok "el operativo no sube a un condominio sin tareas suyas -> 403"
+    else bad "el operativo sube a un condominio sin tareas -> $c (esperado 403)"; fi
+    read -r c KEY_OWN <<<"$(up "$TO" expense-receipt "$BOARD_S")"
     if [[ "$c" == 201 ]]; then
-      ok "el operativo sigue subiendo a un condominio sin tareas suyas -> 201"
+      ok "el operativo sube a su condominio con tareas -> 201"
       expect 200 GET "/condos/api/files/$KEY_OWN" "${HO[@]}"
-    else bad "el operativo sube a un condominio sin tareas -> $c (esperado 201)"; fi
+    else bad "el operativo no pudo subir a su condominio con tareas -> $c (esperado 201)"; fi
     if [[ -n "${KEY_S:-}" && -n "${ATT:-}" ]]; then
       expect 404 GET "/condos/api/files/$KEY_S" "${HO[@]}"
       expect 404 GET "/condos/api/files/$KEY_S" "${HS[@]}"

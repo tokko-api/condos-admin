@@ -465,13 +465,12 @@ class FileStorageServiceTest {
     }
 
     @Test
-    void operativoKeepsUploadingAndReadsItsOwnUploads() {
+    void operativoCannotUploadWhereHeHasNoTasks() { // S9-06 (decisión de Jorge, 2026-12-22)
         var opNone = user("op-none", A, "OPERATIVO");
-        String mine = uploadTo(opNone, A, "expense-receipt", null, BOARD_A2);   // subir no cambia
-        assertThat(get(opNone, mine).getStatus()).isEqualTo(200);                // lo subió él
-        assertThatThrownBy(() -> get(user("op-other", A, "OPERATIVO"), mine)).isInstanceOf(FileAccessDeniedException.class);
-        assertThatThrownBy(() -> get(user("op-none", B, "OPERATIVO"), mine))     // mismo sub, otra org
-                .isInstanceOf(FileAccessDeniedException.class);
+        for (String purpose : java.util.List.of("expense-receipt", "announcement", "task-attachment")) {
+            assertThatThrownBy(() -> uploadTo(opNone, A, purpose, null, BOARD_A2)).as(purpose)
+                    .isInstanceOf(FileAccessDeniedException.class);
+        }
     }
 
     @Test

@@ -212,10 +212,17 @@ class BoardFilesScopeIT {
                     .isInstanceOf(FileAccessDeniedException.class);
             assertThat(read(auth("op-done", org, "OPERATIVO"), inOther)).as("terminada: %s", purpose).isEqualTo(200);
         }
-        // sus propias subidas en un board sin tareas siguen funcionando (subir y leer lo suyo)
-        String own = upload(op, "expense-receipt", other);
+        // S9-06 (decisión de Jorge): en un board sin tareas asignadas el OPERATIVO tampoco SUBE
+        for (String purpose : List.of("expense-receipt", "announcement", "task-attachment")) {
+            assertThatThrownBy(() -> upload(op, purpose, other)).as("subir en B: %s", purpose)
+                    .isInstanceOf(FileAccessDeniedException.class);
+            assertThat(upload(op, purpose, mine)).as("subir en A: %s", purpose).isNotBlank();
+        }
+        assertThatThrownBy(() -> upload(auth("op-arch", org, "OPERATIVO"), "task-attachment", other))
+                .isInstanceOf(FileAccessDeniedException.class);
+        // lo que subió en su board con tareas lo sigue leyendo
+        String own = upload(op, "expense-receipt", mine);
         assertThat(read(op, own)).isEqualTo(200);
-        assertThatThrownBy(() -> read(auth("op-arch", org, "OPERATIVO"), own)).isInstanceOf(FileAccessDeniedException.class);
         // la evidencia de una tarea de "other" asignada a otro: 403 para "op"; el asignado sí
         String evidence = upload(auth("op-1", org, "OPERATIVO"), "task-attachment", other);
         mongo.save(AttachmentDoc.builder().taskId(taskOther).key(evidence).contentType("application/pdf")
