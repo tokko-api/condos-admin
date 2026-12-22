@@ -1,5 +1,7 @@
 package com.condos.board.api;
 
+import com.condos.board.evidence.CodedException;
+import com.condos.board.report.ReportConcurrency;
 import com.condos.board.report.ReportImages;
 import com.condos.board.report.WorkReport;
 import com.condos.board.report.WorkReportPdf;
@@ -7,6 +9,7 @@ import com.condos.board.report.WorkReportService;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -31,11 +34,13 @@ public class WorkReportController {
 
     private final WorkReportService reports;
     private final ReportImages images;
+    private final ReportConcurrency concurrency;
     private final WorkReportPdf pdf = new WorkReportPdf();
 
-    public WorkReportController(WorkReportService reports, ReportImages images) {
+    public WorkReportController(WorkReportService reports, ReportImages images, ReportConcurrency concurrency) {
         this.reports = reports;
         this.images = images;
+        this.concurrency = concurrency;
     }
 
     @GetMapping
@@ -52,8 +57,20 @@ public class WorkReportController {
     public ResponseEntity<byte[]> pdf(@PathVariable String boardId, @RequestParam String from, @RequestParam String to,
                                       Authentication authentication) {
         var p = reports.period(from, to);
-        WorkReport r = reports.build(boardId, p[0], p[1], authentication.getName());
-        byte[] body = pdf.render(r, images::load);
+        // S9-02 (ARQ-54): máximo 2 PDFs simultáneos por org; el org sale del board (servidor), no del cliente.
+        String orgId = reports.orgOf(boardId);
+        if (!concurrency.tryAcquire(orgId)) {
+            throw new CodedException(HttpStatus.TOO_MANY_REQUESTS, "REPORT_BUSY",
+                    "Ya se están generando otros reportes de tu empresa. Inténtalo de nuevo en un minuto.");
+        }
+        byte[] body;
+        WorkReport r;
+        try {
+            r = reports.build(boardId, p[0], p[1], authentication.getName());
+            body = pdf.render(r, images::load);
+        } finally {
+            concurrency.release(orgId);
+        }
         String name = WorkReportService.fileName(r.board().name(), r.from(), r.to());
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_PDF)

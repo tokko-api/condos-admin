@@ -44,6 +44,7 @@ class FileStorageServiceTest {
     BoardRepository boards;
     FileStorageService service;
     FileOwnerResolver owners;
+    TaskRepository tasks;
     Map<String, Map<String, String>> objects;   // key -> metadata (simula el bucket)
 
     @BeforeEach
@@ -51,7 +52,8 @@ class FileStorageServiceTest {
         storage = mock(MinioClient.class);
         units = mock(UnitRepository.class);
         boards = mock(BoardRepository.class);
-        var jwt = new JwtAuth(boards, mock(TaskRepository.class), units, mock(AmenityRepository.class),
+        tasks = mock(TaskRepository.class);
+        var jwt = new JwtAuth(boards, tasks, units, mock(AmenityRepository.class),
                 mock(ReservationRepository.class), mock(AnnouncementRepository.class));
         owners = mock(FileOwnerResolver.class);
         service = new FileStorageService(storage, jwt, units, boards, owners, "bucket");
@@ -64,6 +66,9 @@ class FileStorageServiceTest {
         when(boards.findById(BOARD_A2)).thenReturn(Optional.of(board(BOARD_A2, A, "sup2")));
         when(boards.findById(BOARD_B)).thenReturn(Optional.of(board(BOARD_B, B, "supB")));
         when(units.findByResidentUserId("res1")).thenReturn(List.of(unit(U1, A, "res1")));
+        // S9-01 (ARQ-56): el operativo "op" tiene una tarea asignada en BOARD_A (y en ningún otro board)
+        when(tasks.existsByBoardIdAndAssigneeIdAndStatusNot(BOARD_A, "op", com.condos.board.model.TaskStatus.ARCHIVED))
+                .thenReturn(true);
 
         when(storage.putObject(any())).thenAnswer(i -> {
             PutObjectArgs a = i.getArgument(0);
@@ -377,7 +382,7 @@ class FileStorageServiceTest {
                     .isInstanceOf(FileAccessDeniedException.class);
             assertThatThrownBy(() -> uploadTo(sup2, A, purpose, null, BOARD_A)).as("sup2 sube %s al board ajeno", purpose)
                     .satisfies(e -> assertThat(status(e)).isEqualTo(403));
-            // ADMINISTRADOR y OPERATIVO de la org conservan su alcance (S7-01)
+            // ADMINISTRADOR de la org conserva su alcance (S7-01); el OPERATIVO, en boards con tareas (S9-01)
             assertThat(get(user("adm", A, "ADMINISTRADOR"), key).getStatus()).isEqualTo(200);
             assertThat(get(user("op", A, "OPERATIVO"), key).getStatus()).isEqualTo(200);
         }
@@ -434,5 +439,50 @@ class FileStorageServiceTest {
         assertThat(get(user("sup2", A, "SUPERVISOR"), legacy).getStatus()).isEqualTo(200);
         assertThatThrownBy(() -> get(user("sup1", A, "SUPERVISOR"), legacy)).isInstanceOf(FileAccessDeniedException.class);
         assertThatThrownBy(() -> get(user("res1", A, "CONDOMINO"), legacy)).isInstanceOf(FileAccessDeniedException.class);
+    }
+
+    // ---------- S9-01 (ARQ-56 / ARQ-55) ----------
+
+    @Test
+    void operativoOnlyReadsFilesOfBoardsWithAssignedTasks() {
+        var adm = user("adm", A, "ADMINISTRADOR");
+        var op = user("op", A, "OPERATIVO");          // tarea asignada en BOARD_A
+        var opNone = user("op-none", A, "OPERATIVO"); // sin tareas
+        for (String purpose : List.of("expense-receipt", "announcement", "charge-act", "task-attachment")) {
+            String inA = uploadTo(adm, A, purpose, null, BOARD_A);
+            String inA2 = uploadTo(adm, A, purpose, null, BOARD_A2);
+            assertThat(get(op, inA).getStatus()).as("op → %s de su board", purpose).isEqualTo(200);
+            assertThatThrownBy(() -> get(op, inA2)).as("op → %s sin tareas", purpose)
+                    .isInstanceOf(FileAccessDeniedException.class);
+            assertThatThrownBy(() -> get(opNone, inA)).as("op-none → %s", purpose)
+                    .isInstanceOf(FileAccessDeniedException.class);
+            assertThat(get(adm, inA2).getStatus()).isEqualTo(200);
+        }
+        // comprobante de pago: board de la unidad (U1 está en BOARD_A)
+        String receipt = uploadAs(adm, A, "payment-receipt", U1);
+        assertThat(get(op, receipt).getStatus()).isEqualTo(200);
+        assertThatThrownBy(() -> get(opNone, receipt)).isInstanceOf(FileAccessDeniedException.class);
+    }
+
+    @Test
+    void operativoCannotUploadWhereHeHasNoTasks() { // S9-06 (decisión de Jorge, 2026-12-22)
+        var opNone = user("op-none", A, "OPERATIVO");
+        for (String purpose : java.util.List.of("expense-receipt", "announcement", "task-attachment")) {
+            assertThatThrownBy(() -> uploadTo(opNone, A, purpose, null, BOARD_A2)).as(purpose)
+                    .isInstanceOf(FileAccessDeniedException.class);
+        }
+    }
+
+    @Test
+    void retiredEvidenceIs404ExceptForAudit() {
+        String key = uploadTo(user("sup1", A, "SUPERVISOR"), A, "task-attachment", null, BOARD_A);
+        when(owners.isRetiredEvidence(key)).thenReturn(true);
+        assertThatThrownBy(() -> get(user("op", A, "OPERATIVO"), key)).satisfies(e -> assertThat(status(e)).isEqualTo(404));
+        assertThatThrownBy(() -> get(user("sup1", A, "SUPERVISOR"), key)).satisfies(e -> assertThat(status(e)).isEqualTo(404));
+        assertThatThrownBy(() -> get(user("sup1", A, "SUPERVISOR"), key)).isNotInstanceOf(FileAccessDeniedException.class);
+        assertThat(get(user("adm", A, "ADMINISTRADOR"), key).getStatus()).isEqualTo(200);
+        // sin acceso sigue siendo 403 (no se revela que existe)
+        assertThatThrownBy(() -> get(user("admB", B, "ADMINISTRADOR"), key)).satisfies(e -> assertThat(status(e)).isEqualTo(403));
+        assertThatThrownBy(() -> get(user("sup2", A, "SUPERVISOR"), key)).satisfies(e -> assertThat(status(e)).isEqualTo(403));
     }
 }

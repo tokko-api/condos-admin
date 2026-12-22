@@ -268,6 +268,32 @@ public class JwtAuth {
         return board != null && Objects.equals(board.orgId, task.getOrgId());
     }
 
+    // ===================== S9-01 (ARQ-56): alcance del OPERATIVO en archivos =====================
+    //
+    // ADMINISTRADOR y SUPERVISOR conservan el alcance de S7-01. Si lo que le da acceso al board es solo el rol
+    // OPERATIVO, debe tener al menos una tarea asignada (cualquier estado salvo ARCHIVED) en ESE board. Resuelto
+    // aquí con el sub del JWT; nunca con datos del request.
+
+    /** Staff del board para archivos y adjuntos (S8-02 + S9-01). Board inexistente → false. */
+    public boolean hasFileAccessToBoard(Authentication auth, String boardId) {
+        if (boardId == null) return false;
+        return hasFileAccessOnBoard(auth, boards.findById(boardId).orElse(null));
+    }
+
+    /** Igual, con el board ya cargado. */
+    public boolean hasFileAccessOnBoard(Authentication auth, com.condos.board.model.Board board) {
+        if (board == null || auth == null || !auth.isAuthenticated()) return false;
+        if (hasRoleOnBoard(auth, board, List.of("ADMINISTRADOR", "SUPERVISOR"))) return true;
+        return hasRoleInOrg(auth, board.orgId, List.of("OPERATIVO")) && hasAssignedTaskOnBoard(auth, board.id);
+    }
+
+    /** ¿Tiene al menos una tarea asignada no archivada en este board? */
+    public boolean hasAssignedTaskOnBoard(Authentication auth, String boardId) {
+        if (boardId == null || auth == null || auth.getName() == null) return false;
+        return tasks.existsByBoardIdAndAssigneeIdAndStatusNot(boardId, auth.getName(),
+                com.condos.board.model.TaskStatus.ARCHIVED);
+    }
+
     /** BE-5: ¿SUPERADMIN o ADMINISTRADOR/SUPERVISOR (con alcance) de la tarea? Puede cualquier transición. */
     public boolean canManageTask(Authentication auth, String taskId) {
         return isSuperadmin(auth) || hasAccessToTask(auth, taskId, List.of("ADMINISTRADOR", "SUPERVISOR"));

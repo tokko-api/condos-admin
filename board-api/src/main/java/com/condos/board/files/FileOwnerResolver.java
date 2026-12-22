@@ -59,6 +59,17 @@ public class FileOwnerResolver {
         return Optional.of(new Owner(task.getString("orgId"), task.getString("boardId"), taskIds.get(0)));
     }
 
+    /**
+     * S9-01 (ARQ-55): la key es de una evidencia retirada (S8-01) si TODOS los adjuntos con esa key tienen
+     * {@code removedAt} (al menos uno). Una key sin documento dueño no se considera retirada.
+     */
+    public boolean isRetiredEvidence(String key) {
+        Query q = Query.query(Criteria.where("key").is(key));
+        q.fields().include("removedAt");
+        List<Document> atts = mongo.find(q, Document.class, "attachments");
+        return !atts.isEmpty() && atts.stream().allMatch(d -> d.get("removedAt") != null);
+    }
+
     private Optional<Owner> single(String collection, String field, String key) {
         Query q = Query.query(Criteria.where(field).is(key));
         q.fields().include("boardId").include("orgId");

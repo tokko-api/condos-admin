@@ -247,6 +247,8 @@ expect_denied BOARD 'c.payment_info_audit.updateMany({}, {$set: {smoke: false}})
 expect_denied BOARD 'c.payment_info_audit.drop()' "board-api: drop de payment_info_audit"
 expect_allowed BOARD 'c.task_events.countDocuments({})' "board-api: find en task_events (S8-01)"
 expect_denied BOARD 'c.task_events.deleteMany({})' "board-api: deleteMany en task_events (bitácora solo inserción)"
+expect_denied BOARD 'c.task_events.updateMany({}, {$set: {smoke: true}})' "board-api: updateMany en task_events (S9-02, ARQ-58)"
+expect_denied BOARD 'c.task_events.drop()' "board-api: drop de task_events (S9-02, ARQ-58)"
 expect_denied AUTH 'c.account_audit.deleteMany({})' "auth-api: deleteMany en account_audit"
 expect_denied BOARD 'c.charges.findOne()' "board-api: leer charges (de billing)"
 expect_denied BILLING 'c.boards.findOne()' "billing-api: leer boards (de board)"
@@ -520,6 +522,34 @@ if [[ -z "${TS:-}" || -z "${BOARD_S:-}" || -z "${BOARD_A:-}" ]]; then bad "sin s
   expect 403 GET "/condos/api/board/tasks/org?orgId=$ORG_A&boardId=$BOARD_A" "${HS[@]}"
   expect 403 GET "/condos/api/board/tasks/org?orgId=$ORG_A" "${HC[@]}"
   expect 403 GET "/condos/api/board/tasks/org?orgId=$ORG_A" "${HB[@]}"
+
+  echo "== S9-01 (ARQ-56/ARQ-55): el OPERATIVO solo lee archivos de condominios con tareas suyas; evidencia retirada -> 404"
+  PWD_O="Ci-$(r 12)"; OP_A="op-a-$(r 3)@ci.condosadmin.site"
+  OP_ID="$(api POST /condos/api/user/users "$SU" "{\"email\":\"$OP_A\",\"fullName\":\"Smoke OPERATIVO\",\"orgId\":\"$ORG_A\",\"role\":\"OPERATIVO\",\"provisionAccount\":true,\"tempPassword\":\"$PWD_O\"}" | jid)"
+  T_O="$( [[ -n "$OP_ID" ]] && api POST "/condos/api/board/boards/$BOARD_S/tasks" "$TA" "{\"title\":\"Smoke tarea del operativo\",\"assigneeId\":\"$OP_ID\"}" | jid)"
+  TO="$(login_tok "$OP_A" "$PWD_O")"
+  if [[ -z "$OP_ID" || -z "$T_O" || -z "$TO" ]]; then bad "no se sembró el operativo (id:${OP_ID:+ok} tarea:${T_O:+ok} login:${TO:+ok})"; else
+    HO=(-H "Authorization: Bearer $TO")
+    read -r c KEY_OS <<<"$(up "$TA" expense-receipt "$BOARD_S")"
+    [[ "$c" == 201 ]] && expect 200 GET "/condos/api/files/$KEY_OS" "${HO[@]}" || bad "el admin A no subió al board del operativo ($c)"
+    [[ -n "${KEY_A:-}" ]] && expect 403 GET "/condos/api/files/$KEY_A" "${HO[@]}"
+    [[ -n "${T_A:-}" ]] && expect 403 GET "/condos/api/board/$BOARD_A/tasks/$T_A/attachments" "${HO[@]}"
+    expect 200 GET "/condos/api/board/$BOARD_S/tasks/$T_O/attachments" "${HO[@]}"
+    # S9-06 (decisión de Jorge): tampoco SUBE a un condominio sin tareas suyas; en el suyo sí.
+    read -r c _ <<<"$(up "$TO" expense-receipt "$BOARD_A")"
+    if [[ "$c" == 403 ]]; then ok "el operativo no sube a un condominio sin tareas suyas -> 403"
+    else bad "el operativo sube a un condominio sin tareas -> $c (esperado 403)"; fi
+    read -r c KEY_OWN <<<"$(up "$TO" expense-receipt "$BOARD_S")"
+    if [[ "$c" == 201 ]]; then
+      ok "el operativo sube a su condominio con tareas -> 201"
+      expect 200 GET "/condos/api/files/$KEY_OWN" "${HO[@]}"
+    else bad "el operativo no pudo subir a su condominio con tareas -> $c (esperado 201)"; fi
+    if [[ -n "${KEY_S:-}" && -n "${ATT:-}" ]]; then
+      expect 404 GET "/condos/api/files/$KEY_S" "${HO[@]}"
+      expect 404 GET "/condos/api/files/$KEY_S" "${HS[@]}"
+      expect 200 GET "/condos/api/files/$KEY_S" "${HA[@]}"
+    else bad "sin la evidencia retirada de S8-01 para probar ARQ-55"; fi
+  fi
 fi
 
 echo "== S6-04 (ARQ-32): el límite de PATCH /auth/me/password sobrevive a un reinicio de auth-api"
@@ -557,8 +587,8 @@ if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el l�
 fi
 
 # Margen para que el cubo del límite de login (1 cada 6 s) se reponga antes de su propia verificación
-# (+18 s por los 3 logins de S6-03 y +6 s por el del supervisor de S7-01).
-sleep 36
+# (+18 s por los 3 logins de S6-03, +6 s por el del supervisor de S7-01 y +6 s por el del operativo de S9-01).
+sleep 42
 
 echo "== S3-12 / SEC-12: límite de intentos de login en Traefik (QA-S3-12d)"
 # 10/min por IP de la conexión con ráfaga de 10: el 11.º seguido da 429. Las 2 de "Cuentas" ya se

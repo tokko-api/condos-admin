@@ -25,11 +25,12 @@ public class TaskCommentController {
         @jwtAuth.isAssignedToTask(authentication, #taskId))
     """;
 
-    /** S8-01: solo staff de la tarea puede intentar retirar/mover; la regla fina la aplica EvidenceService. */
+    /** S8-01: solo staff de la tarea puede intentar retirar/mover; la regla fina la aplica EvidenceService.
+     *  S9-01 (ARQ-56): en adjuntos, el OPERATIVO solo en boards donde tiene una tarea asignada (o si es el asignado). */
     private static final String STAFF_TASK = """
       @jwtAuth.isTaskOfBoard(#taskId, #boardId) and (
         @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.hasFileAccessToBoard(authentication, #boardId) or
         @jwtAuth.isAssignedToTask(authentication, #taskId))
     """;
 
@@ -41,7 +42,7 @@ public class TaskCommentController {
     @PreAuthorize("""
       @jwtAuth.isTaskOfBoard(#taskId, #boardId) and (
         @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.hasFileAccessToBoard(authentication, #boardId) or
         @jwtAuth.isReporterOfTask(authentication, #taskId) or
         @jwtAuth.isAssignedToTask(authentication, #taskId))
     """)
@@ -57,7 +58,7 @@ public class TaskCommentController {
     @PreAuthorize("""
       @jwtAuth.isTaskOfBoard(#taskId, #boardId) and (
         @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+        @jwtAuth.hasFileAccessToBoard(authentication, #boardId) or
         @jwtAuth.isReporterOfTask(authentication, #taskId) or
         @jwtAuth.isAssignedToTask(authentication, #taskId))
     """)

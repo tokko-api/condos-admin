@@ -71,6 +71,7 @@ class BoardControllersSecurityTest {
         @Bean com.condos.board.service.AmenityService amenityService() { return mock(com.condos.board.service.AmenityService.class); }
         @Bean com.condos.board.service.AnnouncementService announcementService() { return mock(com.condos.board.service.AnnouncementService.class); }
         @Bean com.condos.board.service.AttachService attachService() { return mock(com.condos.board.service.AttachService.class); }
+        @Bean com.condos.board.report.ReportConcurrency reportConcurrency() { return new com.condos.board.report.ReportConcurrency(); } // S9-02
         @Bean io.minio.MinioClient minioClient() { return mock(io.minio.MinioClient.class); }
         @Bean com.condos.board.files.FileStorageService fileStorageService() { return mock(com.condos.board.files.FileStorageService.class); }
         @Bean com.condos.board.evidence.EvidenceService evidenceService() { return mock(com.condos.board.evidence.EvidenceService.class); }
@@ -432,5 +433,29 @@ class BoardControllersSecurityTest {
         var root = login(auth("root", ROOT, "SUPERADMIN"));
         org.assertj.core.api.Assertions.assertThat(listOrgFilter("A", null, root).boardScope()).isNull();
         assertForbidden(() -> tasks.listOrg("A", "B1", null, null, false, false, null, 0, 50, "createdAt", null, root));
+    }
+
+    // ===================== S9-01 (ARQ-56): adjuntos del OPERATIVO =====================
+
+    @Test
+    void operativoSeesAttachmentsOnlyOnBoardsWithAssignedTasks() {
+        when(taskRepo.existsByBoardIdAndAssigneeIdAndStatusNot("A1", "op-a1", com.condos.board.model.TaskStatus.ARCHIVED))
+                .thenReturn(true);
+        var opA1 = login(auth("op-a1", "A", "OPERATIVO"));     // tarea asignada en A1, no en A2
+        assertAllowed(() -> taskComments.listAttachments("A1", "t1", 0, 20, opA1));
+        assertDenied(() -> taskComments.listAttachments("A2", "t2", 0, 20, opA1));
+        assertDenied(() -> taskComments.complete("A2", "t2", null, opA1));
+        assertDenied(() -> taskComments.removeAttachment("A2", "t2", "x", null, opA1));
+        var opNone = login(auth("op-none", "A", "OPERATIVO"));  // sin tareas
+        assertDenied(() -> taskComments.listAttachments("A1", "t1", 0, 20, opNone));
+        // el asignado de la tarea sigue entrando (t2 es de "op")
+        var op = login(auth("op", "A", "OPERATIVO"));
+        assertAllowed(() -> taskComments.listAttachments("A2", "t2", 0, 20, op));
+        // ADMINISTRADOR y SUPERVISOR de su board sin cambios
+        var adm = login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> taskComments.listAttachments("A2", "t2", 0, 20, adm));
+        var sup = login(auth("sup", "A", "SUPERVISOR"));
+        assertAllowed(() -> taskComments.listAttachments("A1", "t1", 0, 20, sup));
+        assertDenied(() -> taskComments.listAttachments("A2", "t2", 0, 20, sup));
     }
 }

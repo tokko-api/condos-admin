@@ -3,6 +3,13 @@ package com.condos.board.service;
 import com.condos.board.api.dto.BoardReportRes;
 import com.condos.board.api.dto.BoardReportRes.PerBoard;
 import com.condos.board.api.dto.BoardReportRes.PerDay;
+import com.condos.board.api.dto.BoardReportRes.BoardWork;
+import com.condos.board.api.dto.BoardReportRes.DayDone;
+import com.condos.board.model.Board;
+import com.condos.board.model.Task;
+import com.condos.board.model.TaskStatus;
+import com.condos.board.report.SpanishDates;
+import com.condos.board.stats.TaskStatsService;
 import org.bson.Document;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -11,21 +18,37 @@ import org.springframework.data.mongodb.core.query.Criteria;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
-import java.time.ZoneOffset;
 import java.util.*;
 import java.util.stream.Collectors;
 
+import static com.condos.board.stats.TaskStatsService.ACTIVE;
+import static com.condos.board.stats.TaskStatsService.CDMX;
 import static org.springframework.data.mongodb.core.aggregation.Aggregation.*;
 
+/**
+ * GET /board/reports y sus exportaciones. S9-05 (BE-9.5-2): días en hora de CDMX, vencidas = activas con fecha límite
+ * anterior a hoy (CDMX, como DueBadge; las CANCELED nunca cuentan) y terminadas por {@code completedAt} (respaldo
+ * {@code updatedAt}). S9-05 (BE-9.5-1): campos nuevos por condominio activo del alcance (S7-01).
+ */
 @Service
+@SuppressWarnings("deprecation") // XLSX/PDF (deuda S10) y la respuesta siguen llenando los campos @Deprecated
 public class BoardReportsServiceImpl implements BoardReportsService {
 
     private final MongoTemplate mongo;
+    private final Clock clock;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public BoardReportsServiceImpl(MongoTemplate mongo) {
+        this(mongo, Clock.systemUTC());
+    }
+
+    public BoardReportsServiceImpl(MongoTemplate mongo, Clock clock) {
         this.mongo = mongo;
+        this.clock = clock;
     }
 
     /* ========================== OVERVIEW ========================== */
@@ -37,11 +60,11 @@ public class BoardReportsServiceImpl implements BoardReportsService {
 
     @Override
     public BoardReportRes buildReport(String orgId, LocalDate from, LocalDate to, java.util.Set<String> scope) {
-        Instant start = from.atStartOfDay().toInstant(ZoneOffset.UTC);
-        Instant endExclusive = to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC);
+        Instant start = from.atStartOfDay(CDMX).toInstant();
+        Instant endExclusive = to.plusDays(1).atStartOfDay(CDMX).toInstant();
 
-        Instant now = Instant.now();
-        Instant last30d = Instant.now().minusSeconds(30L * 24 * 3600);
+        Instant now = clock.instant();
+        Instant last30d = now.minusSeconds(30L * 24 * 3600);
 
         long activeBoards  = countActiveBoards(orgId, scope);
         long openTasks     = countOpenTasks(orgId, scope);
@@ -51,27 +74,28 @@ public class BoardReportsServiceImpl implements BoardReportsService {
         List<PerDay>   perDay   = tasksPerDay(orgId, start, endExclusive, from, to, scope);
         List<PerBoard> perBoard = tasksPerBoard(orgId, start, endExclusive, scope);
 
-        // ---- statusPie (dona)
+        // ---- statusPie (dona) — @Deprecated
         var statusPie = List.of(
                 new BoardReportRes.LabelValue("Abiertas", openTasks),
                 new BoardReportRes.LabelValue("Vencidas", overdueTasks),
                 new BoardReportRes.LabelValue("Completadas", completed30)
         );
 
-        // ---- overdueByColony (porcentaje por board usando N del periodo)
+        // ---- overdueByColony (porcentaje por board usando N del periodo) — @Deprecated: NO son vencidas
         long total = perBoard.stream().mapToLong(PerBoard::count).sum();
         List<BoardReportRes.LabelValue> overdueByColony = perBoard.stream()
                 .map(b -> new BoardReportRes.LabelValue(
-                        b.boardName(),                  // 👈 nombre descriptivo
+                        b.boardName(),
                         total > 0 ? Math.round(b.count() * 100.0 / total) : 0
                 ))
                 .toList();
 
-        // ---- topOverdueColonies (top 5 descendente)
         List<BoardReportRes.LabelValue> topOverdueColonies = overdueByColony.stream()
                 .sorted((a, b) -> Long.compare(b.value(), a.value()))
                 .limit(5)
                 .toList();
+
+        Work w = work(orgId, from, to, start, endExclusive, now, scope);
 
         return new BoardReportRes(
                 orgId,
@@ -85,8 +109,94 @@ public class BoardReportsServiceImpl implements BoardReportsService {
                 perBoard,
                 statusPie,
                 overdueByColony,
-                topOverdueColonies
+                topOverdueColonies,
+                w.open, w.inProgress, w.overdue, w.doneInPeriod, w.avgCloseDays, w.perDayDone, w.byBoard
         );
+    }
+
+    /* ========================== S9-05 (BE-9.5-1): trabajo por condominio ========================== */
+
+    private record Work(long open, long inProgress, long overdue, long doneInPeriod, Double avgCloseDays,
+                        List<DayDone> perDayDone, List<BoardWork> byBoard) {}
+
+    /**
+     * Una consulta de condominios activos del alcance y una de tareas (activas + terminadas en el periodo) con solo
+     * los campos necesarios; el conteo se hace aquí. Los totales son la suma de los condominios activos, para que
+     * cuadren con la tabla de la pantalla.
+     */
+    private Work work(String orgId, LocalDate from, LocalDate to, Instant start, Instant endExclusive, Instant now,
+                      java.util.Set<String> scope) {
+        var bc = Criteria.where("orgId").is(orgId).and("status").is("ACTIVE");
+        if (scope != null) bc = bc.and("_id").in(objectIds(scope));
+        var bq = new org.springframework.data.mongodb.core.query.Query(bc);
+        bq.fields().include("_id").include("name");
+        Map<String, String> nameById = new LinkedHashMap<>();
+        mongo.find(bq, Board.class).stream()
+                .filter(b -> b.id != null)
+                .sorted(Comparator.comparing((Board b) -> b.name == null ? "" : b.name.toLowerCase(Locale.ROOT)))
+                .forEach(b -> nameById.put(b.id, b.name == null || b.name.isBlank() ? "Condominio sin nombre" : b.name));
+
+        List<DayDone> perDayDone = new ArrayList<>();
+        Map<LocalDate, long[]> doneByDay = new LinkedHashMap<>();
+        for (LocalDate d = from; !d.isAfter(to); d = d.plusDays(1)) doneByDay.put(d, new long[1]);
+
+        Map<String, long[]> acc = new LinkedHashMap<>(); // [open, inProgress, overdue, done]
+        nameById.keySet().forEach(id -> acc.put(id, new long[4]));
+        double closeSum = 0;
+        int closeN = 0;
+
+        if (!nameById.isEmpty()) {
+            var tc = new Criteria().andOperator(
+                    Criteria.where("orgId").is(orgId).and("boardId").in(nameById.keySet()),
+                    new Criteria().orOperator(
+                            Criteria.where("status").in(ACTIVE),
+                            new Criteria().andOperator(Criteria.where("status").is("DONE"),
+                                    TaskStatsService.doneSince(Date.from(start), Date.from(endExclusive)))));
+            var tq = new org.springframework.data.mongodb.core.query.Query(tc);
+            tq.fields().include("boardId").include("status").include("dueDate").include("createdAt")
+                    .include("completedAt").include("updatedAt");
+            Instant startOfToday = TaskStatsService.startOfTodayCdmx(now);
+
+            for (Task t : mongo.find(tq, Task.class)) {
+                long[] a = acc.get(t.getBoardId());
+                if (a == null || t.getStatus() == null) continue;
+                switch (t.getStatus()) {
+                    case OPEN, IN_PROGRESS -> {
+                        a[0]++;
+                        if (t.getStatus() == TaskStatus.IN_PROGRESS) a[1]++;
+                        if (t.getDueDate() != null && t.getDueDate().isBefore(startOfToday)) a[2]++;
+                    }
+                    case DONE -> {
+                        Instant doneAt = t.getCompletedAt() != null ? t.getCompletedAt() : t.getUpdatedAt();
+                        if (doneAt == null || doneAt.isBefore(start) || !doneAt.isBefore(endExclusive)) continue;
+                        a[3]++;
+                        long[] day = doneByDay.get(LocalDate.ofInstant(doneAt, CDMX));
+                        if (day != null) day[0]++;
+                        if (t.getCreatedAt() != null && !doneAt.isBefore(t.getCreatedAt())) {
+                            closeSum += Duration.between(t.getCreatedAt(), doneAt).toMinutes() / 1440.0;
+                            closeN++;
+                        }
+                    }
+                    default -> { /* CANCELED / ARCHIVED: no cuentan */ }
+                }
+            }
+        }
+
+        long open = 0, inProgress = 0, overdue = 0, done = 0;
+        List<BoardWork> byBoard = new ArrayList<>();
+        for (var e : acc.entrySet()) {
+            long[] a = e.getValue();
+            open += a[0]; inProgress += a[1]; overdue += a[2]; done += a[3];
+            byBoard.add(new BoardWork(e.getKey(), nameById.get(e.getKey()), a[0], a[1], a[2], a[3]));
+        }
+        doneByDay.forEach((d, n) -> perDayDone.add(new DayDone(d.toString(), n[0])));
+        Double avg = closeN == 0 ? null : Math.round(closeSum / closeN * 10.0) / 10.0;
+        return new Work(open, inProgress, overdue, done, avg, perDayDone, byBoard);
+    }
+
+    private static List<org.bson.types.ObjectId> objectIds(java.util.Set<String> ids) {
+        return ids.stream().filter(x -> x != null && x.matches("^[0-9a-fA-F]{24}$"))
+                .map(org.bson.types.ObjectId::new).toList();
     }
 
     /* ========================== CSV ========================== */
@@ -96,42 +206,35 @@ public class BoardReportsServiceImpl implements BoardReportsService {
         return buildCsv(orgId, from, to, null);
     }
 
+    /**
+     * S9-05 (BE-9.5-3): CSV en español y sin ids. BOM UTF-8 para que Excel respete los acentos; primera línea con el
+     * periodo en palabras, una fila por condominio activo del alcance y la fila "Total".
+     */
     @Override
     public String buildCsv(String orgId, LocalDate from, LocalDate to, java.util.Set<String> scope) {
         BoardReportRes r = buildReport(orgId, from, to, scope);
 
-        StringBuilder sb = new StringBuilder();
-        // KPIs
-        sb.append("orgId,from,to,activeBoards,openTasks,overdueTasks,completedLast30d\n");
-        sb.append(String.join(",",
-                esc(r.orgId()),
-                esc(r.from()),
-                esc(r.to()),
-                String.valueOf(r.activeBoards()),
-                String.valueOf(r.openTasks()),
-                String.valueOf(r.overdueTasks()),
-                String.valueOf(r.completedLast30d())
-        )).append("\n\n");
-
-        // Serie por día
-        sb.append("TasksPerDay\n");
-        sb.append("date,count\n");
-        r.tasksPerDay().forEach(d -> sb.append(esc(d.date())).append(",").append(d.count()).append("\n"));
-
-        // Por board
-        sb.append("\nTasksPerBoard\n");
-        sb.append("boardId,boardName,count\n");
-        r.tasksPerBoard().forEach(b -> sb
-                .append(esc(b.boardId())).append(",")
-                .append(esc(b.boardName())).append(",")
-                .append(b.count()).append("\n"));
-
+        StringBuilder sb = new StringBuilder("\uFEFF");
+        sb.append("Periodo,").append(esc(SpanishDates.period(from, to))).append("\n");
+        sb.append("Condominio,Abiertas,En curso,Vencidas,Terminadas en el periodo\n");
+        for (BoardWork b : r.byBoard()) {
+            sb.append(esc(b.boardName())).append(',').append(b.open()).append(',').append(b.inProgress()).append(',')
+                    .append(b.overdue()).append(',').append(b.doneInPeriod()).append("\n");
+        }
+        sb.append("Total,").append(r.open()).append(',').append(r.inProgress()).append(',')
+                .append(r.overdue()).append(',').append(r.doneInPeriod()).append("\n");
         return sb.toString();
     }
 
-    private static String esc(String s) {
+    /**
+     * Celda de TEXTO para CSV (los números se escriben aparte, sin pasar por aquí).
+     * S9-REV-01 (inyección CSV): si empieza con {@code = + - @}, tab o CR se antepone {@code '} para que Excel/Sheets
+     * no la ejecuten como fórmula; después, escape RFC 4180.
+     */
+    static String esc(String s) {
         if (s == null) return "";
-        if (s.contains(",") || s.contains("\"") || s.contains("\n")) {
+        if (!s.isEmpty() && "=+-@\t\r".indexOf(s.charAt(0)) >= 0) s = "'" + s;
+        if (s.contains(",") || s.contains("\"") || s.contains("\n") || s.contains("\r")) {
             return "\"" + s.replace("\"", "\"\"") + "\"";
         }
         return s;
@@ -301,16 +404,16 @@ public class BoardReportsServiceImpl implements BoardReportsService {
     }
 
     private long countOverdueTasks(String orgId, Instant now, java.util.Set<String> scope) {
-        var c = com.condos.board.stats.TaskStatsService.base(orgId, scope)
-                .and("dueDate").lt(Date.from(now))
-                .and("status").nin(List.of("DONE","CANCELLED","ARCHIVED"));
+        // S9-05 (BE-9.5-2): el enum es CANCELED (no "CANCELLED"); vencida = activa con fecha límite antes de hoy (CDMX).
+        var c = TaskStatsService.base(orgId, scope)
+                .and("dueDate").lt(Date.from(TaskStatsService.startOfTodayCdmx(now)))
+                .and("status").in(ACTIVE);
         return mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "tasks");
     }
 
     private long countCompletedLast30d(String orgId, Instant since, java.util.Set<String> scope) {
-        var c = com.condos.board.stats.TaskStatsService.base(orgId, scope)
-                .and("status").is("DONE")
-                .and("updatedAt").gte(Date.from(since));
+        var c = TaskStatsService.base(orgId, scope).and("status").is("DONE")
+                .andOperator(TaskStatsService.doneSince(Date.from(since), null));
         return mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "tasks");
     }
 
@@ -343,7 +446,8 @@ public class BoardReportsServiceImpl implements BoardReportsService {
 
         AddFieldsOperation dayField = AddFieldsOperation.addField("day")
                 .withValue(new Document("$dateToString",
-                        new Document("format", "%Y-%m-%d").append("date", activityDateExpr())))
+                        new Document("format", "%Y-%m-%d").append("date", activityDateExpr())
+                                .append("timezone", CDMX.getId())))
                 .build();
 
         GroupOperation group = group("day").count().as("count");

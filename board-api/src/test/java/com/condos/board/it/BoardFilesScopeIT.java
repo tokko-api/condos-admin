@@ -15,6 +15,10 @@ import io.minio.PutObjectArgs;
 import org.bson.Document;
 import org.junit.jupiter.api.*;
 import org.springframework.data.mongodb.core.MongoTemplate;
+import org.springframework.data.mongodb.core.query.Criteria;
+import org.springframework.data.mongodb.core.query.Query;
+import org.springframework.data.mongodb.core.query.Update;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.data.mongodb.repository.support.MongoRepositoryFactory;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.mock.web.MockMultipartFile;
@@ -53,6 +57,7 @@ class BoardFilesScopeIT {
     MongoTemplate mongo;
     FileStorageService files;
     String org, mine, other, taskOther;
+    TaskRepository tasks;
 
     @BeforeAll
     static void start() throws Exception {
@@ -93,7 +98,7 @@ class BoardFilesScopeIT {
         mongo.getDb().drop();
         var f = new MongoRepositoryFactory(mongo);
         BoardRepository boards = f.getRepository(BoardRepository.class);
-        TaskRepository tasks = f.getRepository(TaskRepository.class);
+        tasks = f.getRepository(TaskRepository.class);
         UnitRepository units = f.getRepository(UnitRepository.class);
         var jwt = new JwtAuth(boards, tasks, units, f.getRepository(AmenityRepository.class),
                 f.getRepository(ReservationRepository.class), f.getRepository(AnnouncementRepository.class));
@@ -106,6 +111,8 @@ class BoardFilesScopeIT {
         units.save(u);
         Task t = Task.newTask(org, other, "Reparar bomba", null, "op-1", null, "res-other");
         taskOther = tasks.save(t).getId();
+        // S9-01: el operativo "op" tiene una tarea asignada en "mine"; ninguna en "other"
+        tasks.save(Task.newTask(org, mine, "Pintar barda", null, "op", null, "adm"));
     }
 
     String board(String name, String supervisor) {
@@ -179,5 +186,74 @@ class BoardFilesScopeIT {
         String orphan = legacy("expense-receipt");       // sin documento dueño: solo ADMINISTRADOR
         assertThat(read(auth("adm", org, "ADMINISTRADOR"), orphan)).isEqualTo(200);
         assertThatThrownBy(() -> read(supMine, orphan)).isInstanceOf(FileAccessDeniedException.class);
+    }
+
+    // ===================== S9-01 (ARQ-56 / ARQ-55) =====================
+
+    @Test
+    void operativoReadsOnlyBoardsWhereHeHasAssignedTasks() {
+        var adm = auth("adm", org, "ADMINISTRADOR");
+        var op = auth("op", org, "OPERATIVO");
+        // "op-arch" solo tiene una tarea ARCHIVADA en "other": no cuenta
+        Task archived = Task.newTask(org, other, "Vieja", null, "op-arch", null, "adm");
+        archived.setStatus(TaskStatus.ARCHIVED);
+        tasks.save(archived);
+        // "op-done" tiene una tarea TERMINADA en "other": sí cuenta (cualquier estado salvo ARCHIVED)
+        Task done = Task.newTask(org, other, "Hecha", null, "op-done", null, "adm");
+        done.setStatus(TaskStatus.DONE);
+        tasks.save(done);
+
+        for (String purpose : List.of("expense-receipt", "announcement", "charge-act", "task-attachment")) {
+            String inMine = upload(adm, purpose, mine);
+            String inOther = upload(adm, purpose, other);
+            assertThat(read(op, inMine)).as("A: %s", purpose).isEqualTo(200);
+            assertThatThrownBy(() -> read(op, inOther)).as("B: %s", purpose).isInstanceOf(FileAccessDeniedException.class);
+            assertThatThrownBy(() -> read(auth("op-arch", org, "OPERATIVO"), inOther)).as("archivada: %s", purpose)
+                    .isInstanceOf(FileAccessDeniedException.class);
+            assertThat(read(auth("op-done", org, "OPERATIVO"), inOther)).as("terminada: %s", purpose).isEqualTo(200);
+        }
+        // S9-06 (decisión de Jorge): en un board sin tareas asignadas el OPERATIVO tampoco SUBE
+        for (String purpose : List.of("expense-receipt", "announcement", "task-attachment")) {
+            assertThatThrownBy(() -> upload(op, purpose, other)).as("subir en B: %s", purpose)
+                    .isInstanceOf(FileAccessDeniedException.class);
+            assertThat(upload(op, purpose, mine)).as("subir en A: %s", purpose).isNotBlank();
+        }
+        assertThatThrownBy(() -> upload(auth("op-arch", org, "OPERATIVO"), "task-attachment", other))
+                .isInstanceOf(FileAccessDeniedException.class);
+        // lo que subió en su board con tareas lo sigue leyendo
+        String own = upload(op, "expense-receipt", mine);
+        assertThat(read(op, own)).isEqualTo(200);
+        // la evidencia de una tarea de "other" asignada a otro: 403 para "op"; el asignado sí
+        String evidence = upload(auth("op-1", org, "OPERATIVO"), "task-attachment", other);
+        mongo.save(AttachmentDoc.builder().taskId(taskOther).key(evidence).contentType("application/pdf")
+                .createdAt(Instant.now()).createdBy("op-1").build());
+        assertThat(read(auth("op-1", org, "OPERATIVO"), evidence)).isEqualTo(200);
+        assertThatThrownBy(() -> read(op, evidence)).isInstanceOf(FileAccessDeniedException.class);
+    }
+
+    @Test
+    void retiredEvidenceIs404ForEveryoneButTheAdministrator() {
+        var op = auth("op", org, "OPERATIVO");
+        String taskMine = tasks.findAll().stream().filter(t -> mine.equals(t.getBoardId())).findFirst().orElseThrow().getId();
+        String key = upload(op, "task-attachment", mine);
+        mongo.save(AttachmentDoc.builder().taskId(taskMine).key(key).contentType("application/pdf")
+                .createdAt(Instant.now()).createdBy("op").build());
+        assertThat(read(op, key)).isEqualTo(200);
+
+        mongo.updateFirst(Query.query(Criteria.where("key").is(key)),
+                new Update().set("removedAt", Instant.now())
+                        .set("removedBy", "sup-mine").set("removalReason", "Foto de otro condominio"),
+                AttachmentDoc.class);
+
+        assertThatThrownBy(() -> read(op, key)).satisfies(e -> assertThat(
+                ((ResponseStatusException) e).getStatusCode().value()).isEqualTo(404));
+        assertThatThrownBy(() -> read(auth("sup-mine", org, "SUPERVISOR"), key)).satisfies(e -> assertThat(
+                ((ResponseStatusException) e).getStatusCode().value()).isEqualTo(404));
+        assertThat(read(auth("adm", org, "ADMINISTRADOR"), key)).isEqualTo(200);
+        var superadmin = new UsernamePasswordAuthenticationToken("root", null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+        superadmin.setDetails(Map.of("roles", List.of("SUPERADMIN")));
+        assertThat(read(superadmin, key)).isEqualTo(200);
+        // quien no tiene acceso sigue recibiendo 403 (no se revela nada)
+        assertThatThrownBy(() -> read(auth("sup-other", org, "SUPERVISOR"), key)).isInstanceOf(FileAccessDeniedException.class);
     }
 }

@@ -112,4 +112,49 @@ class WorkReportPdfTest {
         assertThat(SpanishDates.period(FROM, FROM)).isEqualTo("1 de diciembre de 2026");
         assertThat(SpanishDates.periodShort(FROM, TO)).isEqualTo("diciembre 2026");
     }
+
+    // ===================== S9-02 (ARQ-54 / ARQ-58) =====================
+
+    static WorkReport withBothPhotos(int done) {
+        List<WorkReport.DoneTask> d = new ArrayList<>();
+        for (int i = 0; i < done; i++) {
+            d.add(new WorkReport.DoneTask("t" + i, "Tarea número " + (i + 1) + " — jardín", null, "Luis Pérez",
+                    Instant.parse("2026-12-02T15:00:00Z"), Instant.parse("2026-12-06T15:00:00Z"), 4.0,
+                    List.of(new WorkReport.Photo("b" + i, "k-before-" + i, "image/jpeg")),
+                    List.of(new WorkReport.Photo("a" + i, "k-after-" + i, "image/jpeg")), 0));
+        }
+        return new WorkReport(new WorkReport.BoardRef("b", "Torres del Sol"), FROM, TO, GEN, "Ana Ruiz",
+                new WorkReport.Summary(done, 0, 0, 0, 4.0, done), d, List.of(), done > 60);
+    }
+
+    @Test
+    void pdfListsAtMost200DoneTasksAndCountsTheRest() throws Exception {
+        var r = read(new WorkReportPdf().render(withBothPhotos(230), k -> null));
+        StringBuilder all = new StringBuilder();
+        for (int i = 1; i <= r.getNumberOfPages(); i++) all.append(text(r, i)).append('\n');
+        assertThat(all.toString()).contains("Tarea número 200 ", "y 30 tareas terminadas más; consúltalas en Condomina.")
+                .doesNotContain("Tarea número 201 ");
+        // 60 con foto (2 + 3 por página = 21 págs.) + 140 filas: el PDF queda acotado
+        assertThat(r.getNumberOfPages()).isLessThan(30);
+    }
+
+    @Test
+    void pdfReadsAtMost120Photos() {
+        var keys = new java.util.HashSet<String>();
+        new WorkReportPdf().render(withBothPhotos(200), k -> { keys.add(k); return null; });
+        assertThat(keys).hasSizeLessThanOrEqualTo(WorkReportService.MAX_PDF_PHOTOS);
+    }
+
+    @Test
+    void pendingKpiFooterCountsOnlyTheOpenOnes() throws Exception {
+        // report(n, 3): la 0 está EN CURSO y vencida; la 1 y la 2 están sin iniciar y a tiempo
+        var t = text(read(new WorkReportPdf().render(report(0, 3), k -> null)), 1);
+        assertThat(t).contains("Ninguna vencida").doesNotContain("1 vencida");
+        var p = new ArrayList<>(report(0, 3).pending());
+        p.set(1, new WorkReport.PendingTask("t1", "Reparar bomba 1", "OPEN", null, LocalDate.parse("2026-12-10"), true, 8));
+        var base = report(0, 3);
+        var rep = new WorkReport(base.board(), FROM, TO, GEN, "Ana Ruiz", base.summary(), base.done(), p, false);
+        assertThat(text(read(new WorkReportPdf().render(rep, k -> null)), 1)).contains("1 vencida");
+        assertThat(WorkReportPdf.overdueNote(2)).isEqualTo("2 vencidas");
+    }
 }

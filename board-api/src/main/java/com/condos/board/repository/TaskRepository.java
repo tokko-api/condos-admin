@@ -24,4 +24,7 @@ public interface TaskRepository extends MongoRepository<Task, String> {
     Page<Task> findByOrgIdAndReportedBy(String orgId, String reportedBy, Pageable pageable);
     Page<Task> findByOrgIdAndReportedByAndStatus(String orgId, String reportedBy,
                                                  TaskStatus status, Pageable pageable);
+
+    /** S9-01 (ARQ-56): ¿el usuario tiene al menos una tarea asignada (no archivada) en este condominio? */
+    boolean existsByBoardIdAndAssigneeIdAndStatusNot(String boardId, String assigneeId, TaskStatus status);
 }
