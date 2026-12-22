@@ -14,6 +14,7 @@
 | `docker-compose.minio.yml` | Overlay opcional (CI y `OBJECT_STORAGE=minio`): MinIO de Chainguard fijado por digest + `minio-init` |
 | `traefik/dynamic.yml` | Routers de prod: excluye `/internal`, Swagger; headers HSTS/CSP/nosniff/frame |
 | `deploy.sh` | `--api vX --web vY`: valida tags, `config`, `pull`, `up --wait`, registra en `/opt/condos/RELEASES` con digests, conserva 3 releases; **rollback automático** si fallan los healthchecks |
+| `check-env.sh` | (S9-04) Valida el `.env` de prod sin imprimir valores: obligatorias, sin valores de ejemplo/dev, longitudes mínimas, sin secretos repetidos. `deploy.sh` lo corre antes de levantar; pruebas en `deploy/tests/check-env-test.sh` |
 | `rollback.sh` | Vuelve a la release buena anterior (verifica digests; se salta las `failed`) |
 | `dispatch.sh` | Comando forzado de SSH del usuario `deploy` (`deploy <api> <web>` / `rollback` / `status`) |
 | `backup.sh` / `restore.sh` | Backup cifrado (age) a Spaces y restauración verificada (S2-08) |

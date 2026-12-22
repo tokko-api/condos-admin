@@ -5,7 +5,7 @@
 #   deploy.sh --api v0.2.0 --web v0.2.0     despliega esa release
 #   deploy.sh --status                      release activa, RELEASES y estado de contenedores
 #
-# Pasos: valida tags -> valida .env -> compose config -> pull -> up --wait (healthchecks)
+# Pasos: valida tags -> valida .env (lib.sh + check-env.sh) -> compose config -> pull -> up --wait (healthchecks)
 #        -> registra en RELEASES (con digests) -> poda imágenes (conserva 3 releases).
 # Si los healthchecks no quedan en verde dentro de WAIT_TIMEOUT, hace ROLLBACK AUTOMÁTICO
 # a la release activa anterior y sale con código 2 (3 si el rollback también falla).
@@ -48,6 +48,8 @@ validate_tag "$WEB" "tag de web"
 [[ "$(id -u)" == "0" ]] || die "debe correr como root (sudo)"
 acquire_lock
 check_env_file
+# S9-04: variables obligatorias, sin valores de ejemplo/dev, longitudes mínimas y sin secretos repetidos.
+"$(dirname "$(readlink -f "$0")")/check-env.sh" "$ENV_FILE" || die "el .env no pasó check-env.sh (ver GO-LIVE §2)"
 
 start=$(date +%s)
 log "deploy api=$API web=$WEB"

@@ -10,6 +10,83 @@ Convenciones: `M$` = en el Mac de Jorge · `S$` = en el droplet como el admin (`
 
 ---
 
+## ★ Lista única de GO-LIVE (S9-04) — en este orden, una casilla a la vez
+> Resume en un solo lugar lo acumulado de los Sprints 2–9. El detalle (comandos de evidencia, decisiones) sigue en
+> las secciones §0–§12; aquí está el **orden** y **qué** debe quedar listo. Release objetivo: la que integre `sprint-9`.
+
+### ★1. Secretos obligatorios (todos nuevos, generados EN el servidor; §4)
+Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del droplet anterior (§4.1).
+`deploy/check-env.sh` lo verifica (sin imprimir valores) y `deploy.sh` lo corre antes de levantar.
+
+| Variable | Comando para generarla | Va a | Desde |
+|---|---|---|---|
+| `MONGO_KEYFILE` (ruta) → archivo | `openssl rand -base64 756 > secrets/mongo-keyfile && chmod 400 …` | mongo | S2 |
+| `MONGO_INITDB_ROOT_USERNAME` / `_PASSWORD` | `root` + `openssl rand -hex 4` / `openssl rand -hex 32` | mongo (solo initdb y operación) | S2 |
+| `MONGO_BACKUP_USER` / `_PASSWORD` | `backup` + `openssl rand -hex 4` / `openssl rand -hex 32` | `backup.sh` | S2 |
+| `MONGO_AUTH_API_USER` / `_PASSWORD` | `auth` + `openssl rand -hex 4` / `openssl rand -hex 32` | auth-api | S5 |
+| `MONGO_USER_API_USER` / `_PASSWORD` | `user` + `openssl rand -hex 4` / `openssl rand -hex 32` | user-api | S5 |
+| `MONGO_TENANT_API_USER` / `_PASSWORD` | `tenant` + `openssl rand -hex 4` / `openssl rand -hex 32` | tenant-api | S5 |
+| `MONGO_BOARD_API_USER` / `_PASSWORD` | `board` + `openssl rand -hex 4` / `openssl rand -hex 32` | board-api | S5 |
+| `MONGO_BILLING_API_USER` / `_PASSWORD` | `billing` + `openssl rand -hex 4` / `openssl rand -hex 32` | billing-api | S5 |
+| `JWT_SECRET` | `openssl rand -base64 48` | las 5 APIs (firma/valida el JWT) | S2 |
+| `INTERNAL_AUTH_USER_SECRET` | `openssl rand -hex 32` | auth-api ↔ user-api | S2 |
+| `INTERNAL_BOARD_SECRET` | `openssl rand -hex 32` | billing-api → board-api | S2 |
+| `INTERNAL_AUTH_TENANT_SECRET` | `openssl rand -hex 32` | tenant-api → auth-api (revocar sesiones) | S4 |
+| `INTERNAL_AUTH_BOARD_SECRET` | `openssl rand -hex 32` | board-api → auth-api | S4 |
+| `INTERNAL_AUTH_BILLING_SECRET` | `openssl rand -hex 32` | billing-api → auth-api | S4 |
+| `INTERNAL_USER_BOARD_SECRET` | `openssl rand -hex 32` | board-api → user-api (nombres del reporte y la bitácora) | S8 |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY` | panel de DO: llave **Limited access** solo al bucket de adjuntos (§6) | board-api | S2 |
+| `S3_ENDPOINT` / `S3_REGION` / `S3_BUCKET` | región de Spaces y bucket **privado** con versionado | board-api | S2 |
+| `MAILGUN_API_KEY` / `MAILGUN_DOMAIN` | API key **nueva** de solo envío, restringida al dominio (revocar la anterior) | billing-api | S2 |
+| `MC_IMAGE` | digest de `cgr.dev/chainguard/minio-client` (`@sha256:…`) | `backup.sh` / `restore.sh` | S2 |
+| `ACME_EMAIL`, `APP_CORS_ALLOWED_ORIGINS` | correo real; `https://condosadmin.site` (solo https, sin localhost) | traefik / las APIs | S2 |
+| `BOOTSTRAP_SUPERADMIN_EMAIL` / `_PASSWORD` | correo real / `openssl rand -base64 24` — **se borran tras el primer login** | user-api | S2 |
+| Solo si `OBJECT_STORAGE=minio`: `MINIO_ROOT_USER` / `_PASSWORD`, `MINIO_IMAGE`, `MINIO_MC_IMAGE` | `openssl rand -hex 12` / `-hex 32`; imágenes por digest | minio | S2 |
+
+- [ ] `.env` armado desde `deploy/env.prod.example` (§4.2), `root:root 600`, keyfile `400`. R: DO.
+- [ ] **`S# /opt/condos/deploy/check-env.sh /opt/condos/.env` → `check-env: OK`** (obligatorias, sin valores de ejemplo/dev,
+  longitudes mínimas, sin secretos repetidos; solo imprime nombres). Pegar la salida como evidencia. R: DO/SEC.
+
+### ★2. Base de datos y usuarios por servicio (§5, §5.1)
+- [ ] Volumen nuevo (D3: base vacía). initdb crea el replica set `rs0`, los 5 usuarios de servicio y sus roles. R: DO.
+- [ ] `deploy/mongo/migrate-users.sh`: lo corre `deploy.sh` (y `rollback.sh`/`restore.sh`) **después** de levantar `mongo` y
+  **antes** de las APIs; es idempotente. A mano: `sudo /opt/condos/deploy/mongo/migrate-users.sh`. Debe terminar sin
+  "usuarios de condos que no son de servicio" (si aparece el usuario compartido anterior, bórralo: §5.1). R: DO.
+- [ ] Prueba negativa del rol de board-api: `deleteMany` en `payment_info_audit` y en `task_events` → código `13`. R: DO/SEC.
+
+### ★3. Orden de arranque (lo hace `deploy.sh`; §9)
+1. `check_env_file` (dueño/permisos, digests) + **`check-env.sh`** → si falla, no se levanta nada.
+2. `docker compose pull` de las imágenes del tag (inmutables) → `mongo` (`--wait`, healthy).
+3. `migrate-users.sh` (usuarios/roles por servicio).
+4. APIs con `depends_on: service_healthy`: **auth-api** → **user-api**, **tenant-api**, **board-api** → **billing-api**
+   (necesita auth, board y user) → **frontend** y **traefik**. Todo con `--wait` (`WAIT_TIMEOUT`, 240 s).
+5. Si algo no queda healthy: **rollback automático** a la release anterior (exit 2). Primer deploy fallido: exit 3, sin rollback.
+- [ ] `ssh deploy@<IP> "deploy vX.Y.Z vX.Y.Z"` → exit 0; `status` muestra las 5 APIs `healthy`. R: DO.
+- [ ] Bootstrap del superadmin → cambiar su contraseña → borrar `BOOTSTRAP_*` del `.env` → redeploy del mismo tag (§9). R: J.
+
+### ★4. Verificación por rol en prod-candidato (con `/etc/hosts` al droplet nuevo; §10)
+Crear con el superadmin una org de prueba con: 1 administrador, 1 supervisor con **un** condominio asignado (y otro
+condominio sin él), 1 operativo con **una** tarea asignada en un solo condominio, 1 condómino con unidad.
+
+| Rol | Debe poder (2xx / se ve) | No debe poder (403 / no se ve) |
+|---|---|---|
+| **Administrador** | Panel general con cobranza del mes (S5); "Cuotas y pagos" con pestañas, conciliar y **rechazar con motivo** (S5); tablero de tareas de cada condominio (S7); **Tareas de toda la empresa** (TAREAS-ORG); reporte de trabajo en pantalla y **PDF** (S8); ver una evidencia **retirada** (auditoría, S9) | Datos de otra org (403) |
+| **Supervisor** | Solo **su** condominio en listas, cobranza, tareas, Tareas de la empresa y reporte PDF (S6/S7/S8); quitar evidencia con motivo (S8) | El condominio ajeno: tareas, unidades, cobranza, archivos con la key (S8-02), reporte → 403; crear condominios o cambiar su supervisor → 403 (S7-05); abrir una evidencia retirada → 404 (S9) |
+| **Operativo** | "Mis tareas": avanzar OPEN→EN CURSO→TERMINADA, subir fotos del antes/después, quitar su propia foto con la tarea abierta (S7/S8); ver archivos del condominio donde tiene la tarea; subir comprobantes y ver **lo que él subió** (S9) | Cancelar/archivar/reabrir (BE-5); archivos y adjuntos de un condominio **sin tareas suyas** → 403 (S9); evidencia retirada → 404 (S9) |
+| **Condómino** | Estado de cuenta, subir comprobante de pago, ver el **motivo de rechazo** sin datos del staff (S6); avisos y actas de su condominio | Comprobantes de otra unidad, egresos, tareas de la org (403); evidencia retirada de su reporte → 404 (S9) |
+
+- [ ] Tabla anterior OK/falla con capturas en `team/runbooks/go-live-2027-01.md`. R: J/QA.
+- [ ] Bordes (§8): HSTS/CSP/CORS, límite de login 429, `/internal/**` no enrutado. R: DO/SEC.
+
+### ★5. Rollback
+- [ ] Automático: lo hace `deploy.sh` si los healthchecks no quedan en verde (marca la release como `failed`). R: DO.
+- [ ] Manual: `ssh deploy@<IP> rollback` → vuelve a la release buena anterior registrada en `RELEASES` (verifica digests y se
+  salta las `failed`); objetivo ≤ 300 s (QA-S2-07b, §9). Base de datos: **no** se revierte con el rollback; si hiciera falta,
+  `restore.sh` del último backup (§7). R: DO.
+- [ ] Ensayo de rollback hecho en el droplet temporal y tiempo anotado (§9). R: DO/QA.
+
+---
+
 ## 0. Precondiciones (bloquean el go-live)
 - [ ] **Smoke por rol del Sprint 1 (QA-S1-01c)** hecho por Jorge con Podman y registrado en `sprint-1.md` (fecha y resultado). R: J. Evidencia: enlace a la sección.
 - [ ] Sprint 2 integrado: S2-01…S2-04, S2-07 aprobadas por Arquitectura; S2-05/S2-06 o su corte documentado; índice anti-duplicado presente aunque S2-06 se corte. R: ARQ.
@@ -95,14 +172,13 @@ obligatorios; **S8: `INTERNAL_USER_BOARD_SECRET` (board-api → user-api) es nue
 **S5-04 (ARQ-26):** un usuario de Mongo **por servicio** (`MONGO_{AUTH,USER,TENANT,BOARD,BILLING}_API_USER` / `_PASSWORD`):
 usuarios distintos, solo alfanuméricos (`<servicio>` + `openssl rand -hex 4`) y contraseñas `openssl rand -hex 32`. El compose
 arma la URI de cada servicio (`replicaSet=rs0&authSource=condos`); `APP_MONGO_*` y `SPRING_DATA_MONGODB_URI` ya no se usan
-(bórralos del `.env`). `deploy.sh` rechaza valores no alfanuméricos o repetidos. Mailgun: **API key nueva** de envío restringida al dominio y **revocar** la anterior.
+(bórralos del `.env`). `deploy.sh` rechaza valores no alfanuméricos o repetidos y corre `check-env.sh` (S9-04). Mailgun: **API key nueva** de envío restringida al dominio y **revocar** la anterior.
 - [ ] Evidencia (sin mostrar valores). R: DO.
 ```bash
 S# chown root:root .env && chmod 600 .env                               # S2-SEC-07: deploy.sh rechaza otro dueño
 S# stat -c '%a %U %n' .env secrets/mongo-keyfile                       # 600 root / 400 root
-S# grep -cE '<|changeme|change-me|minioadmin|dsfgsdfg|ASDFJ|SDFGM' .env  # 0
-S# awk -F= '/^(JWT_SECRET|INTERNAL_.*_SECRET)=/{print $1, length($2)}' .env   # JWT >= 44, internos 64
-S# awk -F= '/^MONGO_.*_API_PASSWORD=/{print $1, length($2)}' .env               # S5-04: 5 líneas, 64 cada una
+S# /opt/condos/deploy/check-env.sh /opt/condos/.env                 # S9-04: "check-env: OK" (no imprime valores)
+S# grep -cE 'dsfgsdfg|ASDFJ|SDFGM' .env                                # 0 (comprometidos de §4.1)
 S# API_TAG=v0.2.0 WEB_TAG=v0.2.0 docker compose -p condos --env-file .env -f deploy/docker-compose.prod.yml config -q && echo OK
 ```
 
