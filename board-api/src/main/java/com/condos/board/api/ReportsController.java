@@ -57,7 +57,8 @@ public class ReportsController {
     ) {
         var scope = jwtAuth.supervisorBoardScope(authentication, orgId); // S7-01
         byte[] bytes = svc.buildCsv(orgId, from, to, scope).getBytes(StandardCharsets.UTF_8);
-        return attachment(bytes, "text/csv", fileName(orgId, from, to, "csv"));
+        // S9-05 (BE-9.5-3): nombre en español y sin ids.
+        return attachment(bytes, "text/csv; charset=UTF-8", "trabajo-" + java.time.YearMonth.from(from) + ".csv");
     }
 
     @PreAuthorize(STAFF_REPORTS)

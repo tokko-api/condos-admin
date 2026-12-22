@@ -13,6 +13,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -22,10 +23,22 @@ import static org.springframework.data.mongodb.core.aggregation.Aggregation.*;
 @Service
 public class TaskStatsService {
 
-    private final MongoTemplate mongo;
+    /** S9-05 (BE-9.5-2): los días de negocio son de CDMX, no UTC. */
+    public static final ZoneId CDMX = ZoneId.of("America/Mexico_City");
+    /** Estados activos: los únicos que pueden estar vencidos (CANCELED, DONE y ARCHIVED nunca). */
+    public static final List<String> ACTIVE = List.of("OPEN", "IN_PROGRESS");
 
+    private final MongoTemplate mongo;
+    private final java.time.Clock clock;
+
+    @org.springframework.beans.factory.annotation.Autowired
     public TaskStatsService(MongoTemplate mongo) {
+        this(mongo, java.time.Clock.systemUTC());
+    }
+
+    public TaskStatsService(MongoTemplate mongo, java.time.Clock clock) {
         this.mongo = mongo;
+        this.clock = clock;
     }
 
     // === contadores simples ===
@@ -46,10 +59,11 @@ public class TaskStatsService {
     }
 
     public CountRes overdueCount(String orgId, Set<String> scope) {
-        var now = new Date();
+        // S9-05 (BE-9.5-2): vencida = activa con fecha límite anterior a hoy (CDMX), igual que DueBadge. Antes se
+        // excluía "CANCELLED" (el enum es CANCELED) y las canceladas con fecha pasada contaban como vencidas.
         var c = base(orgId, scope)
-                .and("dueDate").lt(now)
-                .and("status").nin(List.of("DONE","CANCELLED","ARCHIVED"));
+                .and("dueDate").lt(Date.from(startOfTodayCdmx(clock.instant())))
+                .and("status").in(ACTIVE);
         long n = mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "tasks");
         return new CountRes(n);
     }
@@ -59,43 +73,42 @@ public class TaskStatsService {
     }
 
     public CountRes doneLast30d(String orgId, Set<String> scope) {
-        var since = Date.from(Instant.now().minusSeconds(30L*24*3600));
-        var c = base(orgId, scope)
-                .and("status").is("DONE")
-                .and("updatedAt").gte(since);
+        var since = Date.from(clock.instant().minusSeconds(30L*24*3600));
+        var c = base(orgId, scope).and("status").is("DONE").andOperator(doneSince(since, null));
         long n = mongo.count(new org.springframework.data.mongodb.core.query.Query(c), "tasks");
         return new CountRes(n);
     }
 
     // === series por día (en rango [from, to]) ===
     // open = creadas ese día con status OPEN/IN_PROGRESS
-    // overdue = con dueDate ese día y no DONE/CANCELLED/ARCHIVED
-    // done = cambiadas a DONE ese día (updatedAt)
+    // overdue = con dueDate ese día y aún activas (OPEN/IN_PROGRESS)
+    // done = terminadas ese día (completedAt; respaldo updatedAt). Días de CDMX (S9-05).
     public List<DayRes> byDay(String orgId, LocalDate from, LocalDate to) {
         return byDay(orgId, from, to, null);
     }
 
     public List<DayRes> byDay(String orgId, LocalDate from, LocalDate to, Set<String> scope) {
-        var start = Date.from(from.atStartOfDay().toInstant(ZoneOffset.UTC));
-        var end   = Date.from(to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC));
+        var start = Date.from(from.atStartOfDay(CDMX).toInstant());
+        var end   = Date.from(to.plusDays(1).atStartOfDay(CDMX).toInstant());
+        // dueDate se guarda como la fecha (yyyy-MM-dd) a las 00:00 UTC: su rango y su día van en UTC.
+        var dueStart = Date.from(from.atStartOfDay().toInstant(ZoneOffset.UTC));
+        var dueEnd   = Date.from(to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC));
 
         // 1) abiertas por día (createdAt)
-        var openDocs = groupByDay("createdAt",
+        var openDocs = groupByDay("$createdAt", CDMX.getId(),
                 base(orgId, scope)
                         .and("createdAt").gte(start).lt(end)
-                        .and("status").in(List.of("OPEN","IN_PROGRESS")));
+                        .and("status").in(ACTIVE));
 
         // 2) vencidas por día (dueDate)
-        var overdueDocs = groupByDay("dueDate",
+        var overdueDocs = groupByDay("$dueDate", "UTC",
                 base(orgId, scope)
-                        .and("dueDate").gte(start).lt(end)
-                        .and("status").nin(List.of("DONE","CANCELLED","ARCHIVED")));
+                        .and("dueDate").gte(dueStart).lt(dueEnd)
+                        .and("status").in(ACTIVE));
 
-        // 3) done por día (updatedAt)
-        var doneDocs = groupByDay("updatedAt",
-                base(orgId, scope)
-                        .and("updatedAt").gte(start).lt(end)
-                        .and("status").is("DONE"));
+        // 3) terminadas por día (completedAt; respaldo updatedAt)
+        var doneDocs = groupByDay(new Document("$ifNull", List.of("$completedAt", "$updatedAt")), CDMX.getId(),
+                base(orgId, scope).and("status").is("DONE").andOperator(doneSince(start, end)));
 
         Map<String, long[]> map = new TreeMap<>();
         for (var d : openDocs)   map.computeIfAbsent(d.getString("_id"), k -> new long[3])[0] = d.get("count", Number.class).longValue();
@@ -113,8 +126,8 @@ public class TaskStatsService {
     }
 
     public List<BoardRes> byBoard(String orgId, LocalDate from, LocalDate to, Set<String> scope) {
-        var start = Date.from(from.atStartOfDay().toInstant(ZoneOffset.UTC));
-        var end   = Date.from(to.plusDays(1).atStartOfDay().toInstant(ZoneOffset.UTC));
+        var start = Date.from(from.atStartOfDay(CDMX).toInstant());
+        var end   = Date.from(to.plusDays(1).atStartOfDay(CDMX).toInstant());
 
         // agrupar por boardId y status para tareas creadas en el rango
         MatchOperation match = match(new Criteria().andOperator(
@@ -156,11 +169,31 @@ public class TaskStatsService {
         return scope == null ? c : c.and("boardId").in(scope);
     }
 
-    private List<Document> groupByDay(String dateField, Criteria base) {
+    /** Inicio de "hoy" en CDMX expresado como la fecha a las 00:00 UTC, que es como se guarda {@code dueDate}. */
+    public static Instant startOfTodayCdmx(Instant now) {
+        return LocalDate.ofInstant(now, CDMX).atStartOfDay(ZoneOffset.UTC).toInstant();
+    }
+
+    /**
+     * Terminada en [since, until): por {@code completedAt} y, si no existe (tareas anteriores a BE-4), por
+     * {@code updatedAt}. {@code until} null = sin tope.
+     */
+    public static Criteria doneSince(Date since, Date until) {
+        var byCompleted = Criteria.where("completedAt").gte(since);
+        var byUpdated = Criteria.where("updatedAt").gte(since);
+        if (until != null) {
+            byCompleted = byCompleted.lt(until);
+            byUpdated = byUpdated.lt(until);
+        }
+        return new Criteria().orOperator(byCompleted,
+                new Criteria().andOperator(Criteria.where("completedAt").is(null), byUpdated));
+    }
+
+    private List<Document> groupByDay(Object dateExpr, String timezone, Criteria base) {
         MatchOperation match = match(base);
         AddFieldsOperation dayField = AddFieldsOperation.addField("day")
                 .withValue(new Document("$dateToString",
-                        new Document("format", "%Y-%m-%d").append("date", "$" + dateField)))
+                        new Document("format", "%Y-%m-%d").append("date", dateExpr).append("timezone", timezone)))
                 .build();
         GroupOperation group = group("day").count().as("count");
         SortOperation sort = sort(Sort.Direction.ASC, "_id");
