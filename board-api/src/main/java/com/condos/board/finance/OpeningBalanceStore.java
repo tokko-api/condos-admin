@@ -83,7 +83,10 @@ public class OpeningBalanceStore {
             mongo.insert(new Document("boardId", boardId).append("orgId", orgId).append("by", by).append("at", Date.from(now))
                     .append("oldAmount", current == null ? null : current.amount().toPlainString())
                     .append("oldAsOf", current == null ? null : current.asOf().toString())
-                    .append("newAmount", amount.toPlainString()).append("newAsOf", asOf.toString()), AUDIT);
+                    .append("newAmount", amount.toPlainString()).append("newAsOf", asOf.toString())
+                    // S12-06 (S12-REV-03): la versión escrita ordena el historial; `at` (ms) y el ObjectId no siguen el
+                    // orden en que el compare-and-set aplicó dos correcciones simultáneas.
+                    .append("version", version), AUDIT);
         } catch (RuntimeException ex) {
             // Sin auditoría no hay cambio: se regresa al valor anterior (CAS sobre la versión recién escrita).
             log.error("Unhandled exception", ex);
@@ -111,10 +114,14 @@ public class OpeningBalanceStore {
         }
     }
 
-    /** Últimos cambios del board (más reciente primero). */
+    /**
+     * Últimos cambios del board (más reciente primero). S12-06 (S12-REV-03): primero por la versión aplicada (la del
+     * compare-and-set, única por board); `at` y `_id` solo desempatan entradas anteriores a este campo.
+     */
     public List<AuditEntry> history(String boardId, String orgId, int limit) {
         var q = Query.query(Criteria.where("boardId").is(boardId).and("orgId").is(orgId))
-                .with(Sort.by(Sort.Direction.DESC, "at").and(Sort.by(Sort.Direction.DESC, "_id"))).limit(limit);
+                .with(Sort.by(Sort.Direction.DESC, "version").and(Sort.by(Sort.Direction.DESC, "at"))
+                        .and(Sort.by(Sort.Direction.DESC, "_id"))).limit(limit);
         List<AuditEntry> out = new ArrayList<>();
         for (Document d : mongo.find(q, Document.class, AUDIT)) {
             out.add(new AuditEntry(d.getString("boardId"), d.getString("orgId"), d.getString("by"), d.getDate("at").toInstant(),
