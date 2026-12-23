@@ -164,6 +164,15 @@ public class JwtAuth {
                 .contains(task.getReportedBy());
     }
 
+    /** S10-04 (ARQ-49): ¿es OPERATIVO en la org de la tarea (sin ADMINISTRADOR/SUPERVISOR)? */
+    public boolean isOperativoOfTask(Authentication auth, String taskId) {
+        if (taskId == null || auth == null) return false;
+        var task = tasks.findById(taskId).orElse(null);
+        if (task == null) return false;
+        return hasRoleInOrg(auth, task.getOrgId(), java.util.List.of("OPERATIVO"))
+                && !hasRoleInOrg(auth, task.getOrgId(), java.util.List.of("ADMINISTRADOR", "SUPERVISOR"));
+    }
+
     /**
      * S10-03 (ARQ-68): boardId → personas que comparten alguna unidad de ese board con el usuario (sin él), en
      * {@code orgId}. Vacío si no tiene unidades.

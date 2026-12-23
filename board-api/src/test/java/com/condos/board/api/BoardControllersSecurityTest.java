@@ -232,6 +232,51 @@ class BoardControllersSecurityTest {
         assertDenied(() -> boards.get("A1"));
     }
 
+    /** S10-04 (ARQ-49): PUT /tasks/{id} solo ADMINISTRADOR/SUPERVISOR del board; el OPERATIVO no, aunque la haya reportado. */
+    @Test
+    void taskUpdate_onlyManagersOfTheBoard() {
+        var req = new com.condos.board.api.dto.UpdateTaskRequest("Fuga", null, null, null);
+        when(taskService.update(any(), any(), any(), any(), any())).thenReturn(
+                com.condos.board.model.Task.builder().id("t1").boardId("A1").orgId("A").build());
+        login(auth("adm", "A", "ADMINISTRADOR"));
+        assertAllowed(() -> tasks.update("t1", req, SecurityContextHolder.getContext().getAuthentication()));
+        login(auth("sup", "A", "SUPERVISOR"));
+        assertAllowed(() -> tasks.update("t1", req, SecurityContextHolder.getContext().getAuthentication()));
+        login(auth("sup2", "A", "SUPERVISOR"));
+        assertDenied(() -> tasks.update("t1", req, SecurityContextHolder.getContext().getAuthentication()));
+        // el operativo asignado (y además quien la reportó) → 403
+        var mine = com.condos.board.model.Task.builder().id("t1").boardId("A1").orgId("A").assigneeId("op").reportedBy("op")
+                .status(com.condos.board.model.TaskStatus.OPEN).build();
+        when(taskRepo.findById("t1")).thenReturn(Optional.of(mine));
+        login(auth("op", "A", "OPERATIVO"));
+        assertDenied(() -> tasks.update("t1", req, SecurityContextHolder.getContext().getAuthentication()));
+        // el condómino que la reportó sí corrige el título (sin tocar responsable ni fecha)
+        var reported = com.condos.board.model.Task.builder().id("t1").boardId("A1").orgId("A").reportedBy("res").build();
+        when(taskRepo.findById("t1")).thenReturn(Optional.of(reported));
+        login(auth("res", "A", "CONDOMINO"));
+        clearInvocations(taskService);
+        var withAssignee = new com.condos.board.api.dto.UpdateTaskRequest("Fuga", null, "op", null);
+        tasks.update("t1", withAssignee, SecurityContextHolder.getContext().getAuthentication());
+        verify(taskService).update("t1", "Fuga", null, null, null);
+    }
+
+    /** S10-04 (ARQ-48): el assigneeId que manda un condómino se ignora (queda el supervisor del board). */
+    @Test
+    void residentCannotChooseAssignee() {
+        var a1 = new Board(); a1.id = "A1"; a1.orgId = "A"; a1.supervisorUserId = "sup";
+        when(boardService.get("A1")).thenReturn(Optional.of(a1));
+        when(taskService.create(any(), any(), any(), any(), any(), any(), any())).thenReturn(
+                com.condos.board.model.Task.builder().id("tn").boardId("A1").orgId("A").build());
+        login(auth("res", "A", "CONDOMINO"));
+        tasks.create("A1", new com.condos.board.api.dto.CreateTaskRequest("Fuga", null, "op", null),
+                SecurityContextHolder.getContext().getAuthentication());
+        verify(taskService).create("A", "A1", "Fuga", null, "sup", null, "res");
+        login(auth("adm", "A", "ADMINISTRADOR"));
+        tasks.create("A1", new com.condos.board.api.dto.CreateTaskRequest("Poda", null, "op", null),
+                SecurityContextHolder.getContext().getAuthentication());
+        verify(taskService).create("A", "A1", "Poda", null, "op", null, "adm");
+    }
+
     /** S10-03 (ARQ-68): dar/quitar acceso a la unidad: ADMINISTRADOR y SUPERVISOR de ese board; nunca OPERATIVO/CONDOMINO. */
     @Test
     void unitResidents_onlyAdminAndOwnSupervisor() {

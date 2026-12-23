@@ -200,6 +200,28 @@ class SupervisorScopeIT {
                 .getContent()).hasSize(1);
     }
 
+    /** S10-04 (ARQ-48): al cambiar el supervisor, sus tareas abiertas del board quedan sin asignar y queda en la actividad. */
+    @Test
+    void changingSupervisorClearsItsOpenTasks() {
+        String open = tasks.save(Task.newTask("A", mine, "Pintura", null, "sup-1", null, "adm")).getId();
+        var doneTask = Task.newTask("A", mine, "Jardín", null, "sup-1", null, "adm");
+        doneTask.setStatus(TaskStatus.DONE);
+        String done = tasks.save(doneTask).getId();
+        String opTask = tasks.save(Task.newTask("A", mine, "Bomba", null, "op-1", null, "adm")).getId();
+        var boardService = new BoardServiceImpl(boards, mongo);
+        boardService.update(mine, null, null, "sup-3", "Nuevo");
+        assertThat(tasks.findById(open).orElseThrow().getAssigneeId()).isNull();
+        assertThat(tasks.findById(done).orElseThrow().getAssigneeId()).isEqualTo("sup-1");
+        assertThat(tasks.findById(opTask).orElseThrow().getAssigneeId()).isEqualTo("op-1");
+        assertThat(tasks.findById(taskOther).orElseThrow().getAssigneeId()).isEqualTo("sup-1"); // otro board: sin cambios
+        var events = mongo.findAll(TaskEvent.class);
+        assertThat(events).extracting(TaskEvent::getTaskId).containsExactly(open);
+        assertThat(events.get(0).getType()).isEqualTo(TaskEvent.Type.ASSIGNEE_CLEARED);
+        // reenviar el mismo supervisor no toca nada
+        boardService.update(mine, null, null, "sup-3", "Nuevo");
+        assertThat(mongo.findAll(TaskEvent.class)).hasSize(1);
+    }
+
     @Test
     void completedAtFollowsDone() {
         var taskService = new TaskService(tasks);

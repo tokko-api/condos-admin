@@ -2,8 +2,12 @@ package com.condos.board.service;
 
 import com.condos.board.model.Board;
 import com.condos.board.model.BoardStatus;
+import com.condos.board.model.Task;
+import com.condos.board.model.TaskEvent;
+import com.condos.board.model.TaskStatus;
 import com.condos.board.repository.BoardRepository;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.*;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -17,6 +21,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 
+@Slf4j
 @Service
 @RequiredArgsConstructor
 public class BoardServiceImpl implements BoardService {
@@ -51,11 +56,39 @@ public class BoardServiceImpl implements BoardService {
         if (name != null) u.set("name", name);
         if (description != null) u.set("description", description);
         // supervisorUserId viaja siempre desde el frontend en el update ("" = quitar supervisor)
+        String previous = null;
+        String next = null;
         if (supervisorUserId != null) {
-            u.set("supervisorUserId", StringUtils.hasText(supervisorUserId) ? supervisorUserId : null);
-            u.set("supervisorName", StringUtils.hasText(supervisorUserId) ? supervisorName : null);
+            next = StringUtils.hasText(supervisorUserId) ? supervisorUserId : null;
+            previous = repo.findById(id).map(b -> b.supervisorUserId).orElse(null);
+            u.set("supervisorUserId", next);
+            u.set("supervisorName", next != null ? supervisorName : null);
         }
-        return setFields(id, u);
+        Board saved = setFields(id, u);
+        if (previous != null && !previous.equals(next)) clearTasksOfPreviousSupervisor(saved, previous);
+        return saved;
+    }
+
+    /**
+     * S10-04 (ARQ-48): al cambiar (o quitar) el supervisor, sus tareas ABIERTAS de ese board (OPEN / IN_PROGRESS)
+     * quedan sin asignar y cada una registra {@code ASSIGNEE_CLEARED} en su actividad. Las terminadas no se tocan.
+     */
+    void clearTasksOfPreviousSupervisor(Board board, String previous) {
+        var open = Query.query(Criteria.where("boardId").is(board.id).and("assigneeId").is(previous)
+                .and("status").in(TaskStatus.OPEN, TaskStatus.IN_PROGRESS));
+        List<Task> affected = mongo.find(open, Task.class);
+        if (affected.isEmpty()) return;
+        mongo.updateMulti(Query.query(Criteria.where("_id").in(affected.stream().map(Task::getId).toList())
+                        .and("assigneeId").is(previous)),
+                new Update().set("assigneeId", null).set("updatedAt", Instant.now()), Task.class);
+        var auth = org.springframework.security.core.context.SecurityContextHolder.getContext().getAuthentication();
+        String actor = auth != null ? auth.getName() : null;
+        Instant now = Instant.now();
+        for (Task t : affected) {
+            mongo.insert(TaskEvent.builder().taskId(t.getId()).boardId(board.id).orgId(board.orgId)
+                    .type(TaskEvent.Type.ASSIGNEE_CLEARED).at(now).actorId(actor).build());
+        }
+        log.info("S10-04: {} tarea(s) abiertas del supervisor anterior quedaron sin asignar (board {})", affected.size(), board.id);
     }
 
     @Override

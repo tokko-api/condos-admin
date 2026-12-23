@@ -574,6 +574,9 @@ if [[ -z "${TS:-}" || -z "${BOARD_S:-}" || -z "${BOARD_A:-}" ]]; then bad "sin s
     [[ -n "${KEY_A:-}" ]] && expect 403 GET "/condos/api/files/$KEY_A" "${HO[@]}"
     [[ -n "${T_A:-}" ]] && expect 403 GET "/condos/api/board/$BOARD_A/tasks/$T_A/attachments" "${HO[@]}"
     expect 200 GET "/condos/api/board/$BOARD_S/tasks/$T_O/attachments" "${HO[@]}"
+    # S10-04 (ARQ-49): el operativo asignado no edita campos de la tarea (solo cambia estado); el supervisor sí
+    expect 403 PUT "/condos/api/board/tasks/$T_O" "${HO[@]}" -H 'Content-Type: application/json' --data '{"title":"Cambio del operativo"}'
+    expect 200 PUT "/condos/api/board/tasks/$T_O" "${HS[@]}" -H 'Content-Type: application/json' --data "{\"title\":\"Smoke tarea del operativo\",\"assigneeId\":\"$OP_ID\"}"
     # S9-06 (decisión de Jorge): tampoco SUBE a un condominio sin tareas suyas; en el suyo sí.
     read -r c _ <<<"$(up "$TO" expense-receipt "$BOARD_A")"
     if [[ "$c" == 403 ]]; then ok "el operativo no sube a un condominio sin tareas suyas -> 403"
