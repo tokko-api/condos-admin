@@ -61,7 +61,8 @@ public class AuthMailer {
         } else {
             template = "invite-staff";
             String by = orDefault(ctx.invitedBy(), "Tu administración");
-            v = base(by + " te invitó a " + admin + " en condomina",
+            boolean hasOrg = ctx.orgName() != null && !ctx.orgName().isBlank();
+            v = base(hasOrg ? by + " te invitó a " + admin + " en condomina" : by + " te invitó a condomina",
                     "Define tu contraseña para empezar a trabajar en condomina.",
                     "Te invitaron a condomina", "Definir mi contraseña", link,
                     "¿No esperabas esta invitación? Ignora este correo; sin definir una contraseña nadie puede entrar con tu correo. Si el enlace venció, pide a "
@@ -70,7 +71,9 @@ public class AuthMailer {
             put(v, "rol", roleLabel(ctx.role()));
             put(v, "rolAyuda", roleHelp(ctx.role()));
         }
-        put(v, "administradora", admin);
+        // Personal sin nombre de la administradora: el correo dice "te invitó a unirte a su equipo" (sin inventarlo).
+        if (ctx.resident() || (ctx.orgName() != null && !ctx.orgName().isBlank())) put(v, "administradora", admin);
+        else put(v, "sinAdministradora", "1");
         put(v, "nombre", ctx.fullName());
         send(to, template, v);
     }

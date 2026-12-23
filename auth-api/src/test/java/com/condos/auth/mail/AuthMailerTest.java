@@ -58,6 +58,16 @@ class AuthMailerTest {
     }
 
     @Test
+    void staffWithoutOrgNameDoesNotInventIt() {
+        new AuthMailer(client, "https://app.example.invalid", new MockEnvironment()).sendInvite("a@x.invalid",
+                new InviteContext("STAFF", "Luis", null, null, null, "Marta", "OPERATIVO"), token);
+        MailMessage m = sent();
+        assertThat(m.subject()).isEqualTo("Marta te invitó a condomina");
+        assertThat(m.text()).contains("te invitó a unirte a su equipo en condomina como Operativo.");
+        assertThat(m.html()).contains("a su equipo").doesNotContain("Tu administración");
+    }
+
+    @Test
     void residentWithoutOptionalDataOmitsThem() {
         new AuthMailer(client, "https://app.example.invalid", new MockEnvironment()).sendInvite("a@x.invalid",
                 new InviteContext("RESIDENT", null, null, null, null, null, null), token);

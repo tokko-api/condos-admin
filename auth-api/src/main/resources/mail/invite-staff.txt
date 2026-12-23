@@ -2,7 +2,7 @@ Te invitaron a condomina
 
 {{#nombre}}Hola, {{nombre}}:
 
-{{/nombre}}{{invitadoPor}} te invitó a unirte a {{administradora}} en condomina como {{rol}}.{{#rolAyuda}} {{rolAyuda}}{{/rolAyuda}}
+{{/nombre}}{{invitadoPor}} te invitó a unirte {{#administradora}}a {{administradora}}{{/administradora}}{{#sinAdministradora}}a su equipo{{/sinAdministradora}} en condomina como {{rol}}.{{#rolAyuda}} {{rolAyuda}}{{/rolAyuda}}
 
 Para entrar, define tu contraseña con este enlace (vence en 72 horas y solo funciona una vez):
 
