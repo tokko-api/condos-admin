@@ -54,6 +54,8 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
   **antes** de las APIs; es idempotente. A mano: `sudo /opt/condos/deploy/mongo/migrate-users.sh`. Debe terminar sin
   "usuarios de condos que no son de servicio" (si aparece el usuario compartido anterior, bórralo: §5.1). R: DO.
 - [ ] Prueba negativa del rol de board-api: `deleteMany` en `payment_info_audit` y en `task_events` → código `13`. R: DO/SEC.
+- [ ] **S11-01 (ARQ-09)** — `sudo /opt/condos/deploy/mongo/arq09-audit.sh` → `hallazgos=0 corregibles=0` (con D3). Si la base
+  trae datos (migración o restauración): reporte → `backup.sh` → `--apply` → reporte otra vez (§5). R: DO/SEC.
 - [ ] **S10-03 (ARQ-68) — personas con acceso por unidad.** No hay script que correr: al arrancar, board-api
   (`UnitResidentsMigration`) copia `units.residentUserId` (una persona) a la lista `units.residentUserIds` (máx. 4) cuando
   falta; es idempotente (la 2.ª corrida modifica 0) y no toca unidades sin residente. Log esperado la primera vez:
@@ -196,9 +198,19 @@ S# API_TAG=v0.2.0 WEB_TAG=v0.2.0 docker compose -p condos --env-file .env -f dep
 ```
 
 ## 5. Base de datos (D3: vacía) y replica set
-> **Auditoría ARQ-09 (`scripts/audit/arq09-audit`): FUERA de alcance por D3** (decisión del PO, 2026-12-15). La base de
-> prod es **vacía** y no se migran datos, así que no hay `orgId` ni membresías legados que auditar. Si algún día se migra una
-> org (D3 opción c), el script vuelve al backlog como requisito previo de esa migración.
+> **Auditoría ARQ-09 (S11-01): `deploy/mongo/arq09-audit.sh`.** Con D3 (base vacía) no hay nada legado y el reporte debe
+> salir en ceros; es **obligatoria** antes de redesplegar sobre una base con datos (migrar una org, D3 opción c, o restaurar
+> un respaldo anterior a S1-04). Revisa billing (`charges`, `payments`, `expenses`, `fee_schedules`, `unit_credits`) cuyo
+> `orgId` ≠ el del board y membresías inyectadas (SUPERADMIN fuera de la org técnica `000…0`; asignaciones a orgs que no
+> existen en `tenants`). Sin contraseñas en argv (el `.js` llega por stdin y usa `process.env` del contenedor mongo).
+> Idempotente: la segunda corrida da `corregibles=0`.
+- [ ] Auditoría ARQ-09 en modo reporte (sale con `3` si hay algo corregible). Si hay hallazgos: `backup.sh`, luego
+  `--apply` (corrige `orgId` y quita el SUPERADMIN inyectado; sube `accountVersion` de esos perfiles = cierra sus sesiones)
+  y otra vez en modo reporte. Lo de "solo reporte" (documentos sin board, orgs inexistentes) se decide a mano. R: DO/SEC.
+```bash
+S# /opt/condos/deploy/mongo/arq09-audit.sh            # "ARQ-09 RESUMEN hallazgos=0 corregibles=0" con D3
+S# /opt/condos/deploy/mongo/arq09-audit.sh --apply    # solo si el reporte tuvo corregibles > 0 (después de backup.sh)
+```
 - [ ] Volúmenes **nuevos** (droplet nuevo: `docker volume ls` sin `condos_mongo_data` antes del primer deploy). R: DO.
 - [ ] Tras el primer deploy (§9): replica set con keyfile y auth, un usuario por servicio con su rol limitado, sin puerto publicado. R: DO.
 ```bash
@@ -378,11 +390,10 @@ CONTAINER_ENGINE=podman deploy/restore.sh --verify ~/CondominaBackups/files/<arc
 
 ## 8. Borde: Traefik, TLS, headers, CORS y superficie
 - [ ] DNS de prueba: en el Mac, `/etc/hosts` con `<IP> api.condosadmin.site condosadmin.site` para validar antes del corte (§10). R: DO.
-- [ ] **Traefik en la última 3.x fijada por digest** (S2-SEC-05, S3-09/ARQ-18): `traefik:v3.8.2@sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968`
-  (índice multi-arquitectura; la imagen oficial `v3.8.2` se **reconstruyó** el 2026-12-16 sobre alpine 3.25, por eso cambia
-  el digest frente al del 2026-12-15 `2726…`). Verificada el 2026-12-16 con `docker buildx imagetools inspect traefik:v3.8.2`
-  (v3.8.2 sigue siendo el último parche 3.x) y probada con `compose-smoke` (404 de `/internal` y Swagger, 400 de `%2F`/`%3B`/`%5C`,
-  headers, `sniStrict`, límite de login 429).
+- [ ] **Traefik en la última 3.x fijada por digest** (S2-SEC-05, S3-09/ARQ-18, S11-01): `traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09`
+  (índice multi-arquitectura). Verificada el 2026-12-23: `docker buildx imagetools inspect traefik:v3` da el mismo digest
+  y la etiqueta `org.opencontainers.image.version=v3.8.3` (no existen `v3.8.4` ni `v3.9`); probada con `compose-smoke`
+  (404 de `/internal` y Swagger, 400 de `%2F`/`%3B`/`%5C`, headers, `sniStrict`, límite de login 429).
   Antes del go-live, revisar si hay un parche 3.8.x más nuevo; si lo hay, actualizar **tag y digest juntos**
   (`docker buildx imagetools inspect traefik:v3.8.x`), correr `compose-smoke` y anotar la versión. R: DO. Versión en prod: ________
 - [ ] Traefik rechaza rutas con caracteres codificados (`encodedCharacters.*=false`) y borra cabeceras alias (`aliasHeadersStrategy=delete`). R: SEC.

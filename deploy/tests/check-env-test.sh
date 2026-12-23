@@ -116,5 +116,23 @@ run "bootstrap con un secreto repetido" 1 "$E" "secreto repetido"
 
 run "la plantilla env.prod.example no pasa" 1 "$HERE/../env.prod.example" "valor de ejemplo"
 
+# S11-01 (ARQ-10): ningún compose da un valor por defecto a un secreto (solo `${VAR:?}`; `${VAR:-}` vacío = opcional
+# y apagado), y check-env.sh exige TODAS las variables obligatorias de los compose de producción (sin deriva).
+REPO="$HERE/../.."
+COMPOSES="$REPO/docker-compose.yml $REPO/deploy/docker-compose.prod.yml $REPO/deploy/docker-compose.minio.yml"
+for f in "$REPO"/deploy/local/docker-compose.*.yml; do COMPOSES="$COMPOSES $f"; done
+# shellcheck disable=SC2086
+leaks="$(grep -HnoE '\$\{[A-Z0-9_]*(PASSWORD|SECRET|_KEY|TOKEN|KEYFILE)[A-Z0-9_]*:?-[^}]+\}' $COMPOSES || true)"
+if [[ -z "$leaks" ]]; then ok "ningún compose trae un secreto con valor por defecto"
+else bad "secretos con valor por defecto en compose:"; printf '        %s\n' "$leaks"; fi
+missing=""
+for v in $(grep -ohE '\$\{[A-Z0-9_]+:\?' "$REPO/deploy/docker-compose.prod.yml" "$REPO/deploy/docker-compose.minio.yml" \
+           | sed -E 's/^\$\{//; s/:\?$//' | sort -u); do
+  case "$v" in API_TAG|WEB_TAG|VAR) continue ;; esac   # los pone deploy.sh / ejemplo en un comentario
+  grep -qE "(^|[[:space:]\"])$v(:[0-9]+)?([[:space:]\"]|$)" "$CHECK" || missing="$missing $v"
+done
+if [[ -z "$missing" ]]; then ok "check-env.sh exige todas las variables obligatorias de los compose"
+else bad "check-env.sh no exige:$missing"; fi
+
 if (( FAILS > 0 )); then echo "check-env-test: $FAILS falla(s)"; exit 1; fi
 echo "check-env-test: todo OK"

@@ -175,7 +175,7 @@ jobs:
           persist-credentials: false
       - name: shellcheck (solo Linux; viene en la imagen del runner)
         if: runner.os == 'Linux'
-        run: shellcheck -x -S warning deploy/*.sh deploy/tests/*.sh deploy/offsite/*.sh deploy/offsite/tests/*.sh deploy/smoke/*.sh deploy/local/*.sh
+        run: shellcheck -x -S warning deploy/*.sh deploy/tests/*.sh deploy/offsite/*.sh deploy/offsite/tests/*.sh deploy/smoke/*.sh deploy/local/*.sh deploy/mongo/*.sh
       # S9-04: validación del .env de prod (obligatorias, ejemplo/dev, longitudes, secretos repetidos).
       - name: check-env.sh
         run: /bin/bash deploy/tests/check-env-test.sh
