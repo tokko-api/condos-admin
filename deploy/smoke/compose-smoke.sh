@@ -766,7 +766,7 @@ c="$(pj token/check "{\"token\":\"$TOK\",\"purpose\":\"RESET\"}")"
 [[ "$c" == 410 ]] && ok "token/check de un token usado -> 410" || bad "token/check usado -> $c (esperado 410)"
 # La contraseña nueva sirve: 403 (sin organización) en vez de 401 (contraseña incorrecta).
 expect_login 403 "$REM" "$NEWPWD" "con la contraseña restablecida (sin org)"
-v="$(mongo_eval "print(db.getSiblingDB('condos').auth_account.findOne({_id:'$RID'}).accountVersion)" | tail -n1 | tr -d '\r')"
+v="$(mongo_eval "print(Number(db.getSiblingDB('condos').auth_account.findOne({_id:'$RID'}).accountVersion))" | tail -n1 | tr -d '\r')"
 [[ "$v" == 2 ]] && ok "reset sube accountVersion (1 -> 2: cierra sesiones)" || bad "accountVersion tras reset = $v (esperado 2)"
 leaks="$(dc logs --no-color 2>&1 | grep -cF -e "$TOK" -e "$TH" || true)"
 [[ "$leaks" == 0 ]] && ok "ni el token ni su hash aparecen en los logs" || bad "el token o su hash aparece $leaks veces en logs"
