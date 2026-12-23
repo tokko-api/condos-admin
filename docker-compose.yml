@@ -166,6 +166,8 @@ services:
       # S2-02 / A5: secreto del par auth-api <-> user-api (>= 24 bytes, sin default).
       INTERNAL_AUTH_USER_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET is required}
       USER_API_INTERNAL_URL: http://user-api:8080
+      # S10-01 (ARQ-63): alcance del supervisor en cambios de cuenta (con el token del actor, fail-closed)
+      BOARD_API_URL: http://board-api:8080/condos/api/board
       # S4-02 (SEC-12): un secreto por par servicio -> auth-api (versión de cuenta)
       INTERNAL_AUTH_TENANT_SECRET: ${INTERNAL_AUTH_TENANT_SECRET:?INTERNAL_AUTH_TENANT_SECRET is required}
       INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET is required}

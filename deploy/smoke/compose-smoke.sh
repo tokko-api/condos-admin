@@ -458,6 +458,14 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
       [[ "$c" == 200 ]] && ok "control: GET del condómino de su condominio -> 200" || bad "GET del condómino de su condominio -> $c (esperado 200)"
       ua="$(api GET "/condos/api/user/users?orgId=$ORG_A" "$TA")"
       has "$ua" "$C_MINE" && has "$ua" "$C_OTHER" && ok "control: el admin A ve a ambos condóminos" || bad "el admin A no ve a ambos condóminos"
+
+      echo "== S10-01 (ARQ-63): el SUPERVISOR no cambia correo/contraseña de condóminos de otro condominio"
+      NEWPWD="{\"newPassword\":\"Ci-$(r 12)\"}"
+      expect 403 PATCH "/condos/api/auth/users/$C_OTHER/password" "${HS[@]}" -H 'Content-Type: application/json' --data "$NEWPWD"
+      expect 403 PATCH "/condos/api/auth/users/$C_OTHER/email" "${HS[@]}" -H 'Content-Type: application/json' --data "{\"newEmail\":\"c-x-$(r 3)@ci.condosadmin.site\"}"
+      expect 204 PATCH "/condos/api/auth/users/$C_MINE/password" "${HS[@]}" -H 'Content-Type: application/json' --data "$NEWPWD"
+      expect 204 PATCH "/condos/api/auth/users/$C_MINE/email" "${HS[@]}" -H 'Content-Type: application/json' --data "{\"newEmail\":\"c-mine2-$(r 3)@ci.condosadmin.site\"}"
+      expect 204 PATCH "/condos/api/auth/users/$C_OTHER/password" -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' --data "$NEWPWD"
     fi
   fi
 fi
