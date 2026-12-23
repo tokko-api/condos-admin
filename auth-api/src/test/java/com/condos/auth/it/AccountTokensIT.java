@@ -156,4 +156,24 @@ class AccountTokensIT {
         String k = RateLimiter.hashed("forgot-email", "ana@example.invalid");
         assertThat(k).doesNotContain("ana").startsWith("forgot-email:");
     }
+
+    /** S12-06 (S12-REV-04): emisiones simultáneas de la misma cuenta y propósito dejan UN solo enlace vigente. */
+    @RepeatedTest(5)
+    void concurrentIssueLeavesExactlyOneValidToken() throws Exception {
+        var svc = boot(AccountTokenService.class);
+        int n = 12;
+        var pool = Executors.newFixedThreadPool(n);
+        var start = new CountDownLatch(1);
+        List<Future<String>> fs = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            fs.add(pool.submit(() -> { start.await(); return svc.issue("acc-par", Purpose.RESET, Duration.ofMinutes(60)); }));
+        }
+        start.countDown();
+        List<String> tokens = new ArrayList<>();
+        for (var f : fs) tokens.add(f.get(30, TimeUnit.SECONDS));
+        pool.shutdown();
+        long valid = tokens.stream().filter(t -> svc.peek(t, Purpose.RESET).isPresent()).count();
+        assertThat(valid).isEqualTo(1);
+        assertThat(mongo.getDb().getCollection("auth_tokens").countDocuments(new Document("usedAt", null))).isEqualTo(1);
+    }
 }

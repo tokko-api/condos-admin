@@ -63,20 +63,38 @@ public class AccountTokenService {
         idx.ensureIndex(new Index().on("accountId", Sort.Direction.ASC).on("purpose", Sort.Direction.ASC).named("account_purpose"));
     }
 
-    /** Emite un token nuevo (invalida los vigentes de esa cuenta y propósito) y devuelve el valor en claro. */
+    /**
+     * Emite un token nuevo (invalida los vigentes de esa cuenta y propósito) y devuelve el valor en claro.
+     * <p>S12-06 (S12-REV-04): sin ventana entre invalidar e insertar. Primero se inserta; luego se invalidan los
+     * vigentes "anteriores" (orden total por {@code createdAt} y, en empate, por {@code _id}), y si ya existe uno
+     * vigente "posterior" se invalida el propio. Con emisiones simultáneas queda vigente exactamente uno (el mayor):
+     * nadie lo invalida, y cualquier otro lo invalida el mayor (si ya estaba insertado) o él mismo al ver al mayor.
+     */
     public String issue(String accountId, Purpose purpose, Duration ttl) {
         Date now = Date.from(clock.instant());
-        invalidate(accountId, purpose, now);
         byte[] raw = new byte[32];
         RANDOM.nextBytes(raw);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
-        mongo.insert(new Document("_id", hash(token))
+        String id = hash(token);
+        mongo.insert(new Document("_id", id)
                 .append("accountId", accountId)
                 .append("purpose", purpose.name())
                 .append("createdAt", now)
                 .append("expiresAt", Date.from(clock.instant().plus(ttl)))
                 .append("usedAt", null), COLLECTION);
+        Criteria older = new Criteria().orOperator(Criteria.where("createdAt").lt(now),
+                new Criteria().andOperator(Criteria.where("createdAt").is(now), Criteria.where("_id").lt(id)));
+        mongo.updateMulti(Query.query(pending(accountId, purpose).andOperator(older)), Update.update("usedAt", now), COLLECTION);
+        Criteria newer = new Criteria().orOperator(Criteria.where("createdAt").gt(now),
+                new Criteria().andOperator(Criteria.where("createdAt").is(now), Criteria.where("_id").gt(id)));
+        if (mongo.exists(Query.query(pending(accountId, purpose).andOperator(newer)), COLLECTION)) {
+            mongo.updateFirst(Query.query(Criteria.where("_id").is(id).and("usedAt").is(null)), Update.update("usedAt", now), COLLECTION);
+        }
         return token;
+    }
+
+    private static Criteria pending(String accountId, Purpose purpose) {
+        return Criteria.where("accountId").is(accountId).and("purpose").is(purpose.name()).and("usedAt").is(null);
     }
 
     /** Token vigente (sin consumirlo), o vacío si no existe, es de otro propósito, ya se usó o venció. */
@@ -98,11 +116,6 @@ public class AccountTokenService {
     public void invalidateAll(String accountId) {
         mongo.updateMulti(Query.query(Criteria.where("accountId").is(accountId).and("usedAt").is(null)),
                 Update.update("usedAt", Date.from(clock.instant())), COLLECTION);
-    }
-
-    private void invalidate(String accountId, Purpose purpose, Date now) {
-        mongo.updateMulti(Query.query(Criteria.where("accountId").is(accountId).and("purpose").is(purpose.name())
-                .and("usedAt").is(null)), Update.update("usedAt", now), COLLECTION);
     }
 
     private Query valid(String token, Purpose purpose) {
