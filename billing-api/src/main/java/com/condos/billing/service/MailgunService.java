@@ -19,6 +19,7 @@ public class MailgunService {
 
     private final MailClient client;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public MailgunService(@Value("${mail.delivery:mailgun}") String delivery,
                           @Value("${mailgun.api-key:}") String apiKey,
                           @Value("${mailgun.domain:}") String domain,
