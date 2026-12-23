@@ -548,6 +548,11 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
         # S11-03 (ARQ-70): no se reporta desde una unidad ajena
         expect 403 POST "/condos/api/board/boards/$BOARD_S/tasks" -H "Authorization: Bearer $TT" -H 'Content-Type: application/json' --data "{\"title\":\"Smoke ajena\",\"unitId\":\"$U2\"}"
         [[ -n "$RV" && -n "$INC" ]] && ok "la 2.ª persona reserva y reporta en su unidad" || bad "no se sembró la reserva/incidencia de la 2.ª persona (amenidad:${AM:+ok} reserva:${RV:+ok} incidencia:${INC:+ok})"
+        # S11-07 (ARQ-72): el rango del administrador es inclusivo: from = to = día de la reservación la trae
+        if [[ -n "$RV" ]]; then
+          n="$(api GET "/condos/api/board/boards/$BOARD_S/reservations?from=$D1&to=$D1" "$TA" | jq -r --arg id "$RV" '[(if type == "array" then . else .content end)[] | select(.id == $id)] | length' 2>/dev/null)"
+          [[ "$n" == 1 ]] && ok "ARQ-72: reservas del condominio con from = to = el día de la reservación la incluyen" || bad "ARQ-72: from = to = día de la reservación -> $n (esperado 1)"
+        fi
         # S11-02 (ARQ-66, CO-REV-04): la unidad de la reserva y de availability debe ser del condominio del área
         if [[ -n "$AM" ]]; then
           expect 200 GET "/condos/api/board/amenities/$AM/availability?date=$D1&unitId=$U1" -H "Authorization: Bearer $TT"
