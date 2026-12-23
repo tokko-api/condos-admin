@@ -29,6 +29,8 @@ class AuthMeTest {
     JwtService jwt = new JwtService();
     UserApiClient userApi = mock(UserApiClient.class);
     AuthController ctl;
+    AuthAccountRepository accounts = mock(AuthAccountRepository.class);
+    com.condos.auth.service.PrivacyAcceptanceService privacy = mock(com.condos.auth.service.PrivacyAcceptanceService.class);
 
     @BeforeEach
     void setUp() {
@@ -36,8 +38,8 @@ class AuthMeTest {
         ReflectionTestUtils.setField(jwt, "issuer", "test");
         ReflectionTestUtils.setField(jwt, "expMin", 10L);
         when(userApi.getAssignmentsByEmail(anyString())).thenReturn(Mono.just(List.of()));
-        ctl = new AuthController(mock(AuthAccountRepository.class), mock(PasswordEncoder.class), jwt, userApi,
-                mock(AccountManagementService.class));
+        ctl = new AuthController(accounts, mock(PasswordEncoder.class), jwt, userApi,
+                mock(AccountManagementService.class), privacy);
     }
 
     static void unauthorized(Runnable r) {
@@ -98,5 +100,30 @@ class AuthMeTest {
         acc.accountVersion = 3L;
         assertThat(ctl.me("Bearer " + token("u1", true)).get("id")).isEqualTo("u1");
         unauthorized(() -> ctl.me("Bearer " + token("ghost", true))); // cuenta inexistente
+    }
+
+    /** S12-04: /me trae la aceptación del aviso de privacidad; aceptar valida la versión y usa el sub del token. */
+    @Test
+    void privacyInMeAndAcceptance() {
+        var acc = new com.condos.auth.accounts.AuthAccount();
+        acc.id = "u1";
+        acc.privacyAcceptedVersion = "2027-01-borrador";
+        when(accounts.findById("u1")).thenReturn(java.util.Optional.of(acc));
+        @SuppressWarnings("unchecked")
+        var p = (java.util.Map<String, Object>) ctl.me("Bearer " + token("u1", true)).get("privacy");
+        assertThat(p).containsEntry("acceptedVersion", "2027-01-borrador");
+        when(accounts.findById("u2")).thenReturn(java.util.Optional.empty());
+        @SuppressWarnings("unchecked")
+        var none = (java.util.Map<String, Object>) ctl.me("Bearer " + token("u2", true)).get("privacy");
+        assertThat(none.get("acceptedVersion")).isNull();
+
+        ctl.acceptPrivacy("Bearer " + token("u1", true), new AuthController.PrivacyAcceptanceReq("2027-01-borrador"));
+        org.mockito.Mockito.verify(privacy).accept("u1", "2027-01-borrador");
+        unauthorized(() -> ctl.acceptPrivacy(null, new AuthController.PrivacyAcceptanceReq("v1")));
+        for (String bad : new String[]{null, "", "<script>", "x".repeat(65)}) {
+            assertThatThrownBy(() -> ctl.acceptPrivacy("Bearer " + token("u1", true), new AuthController.PrivacyAcceptanceReq(bad)))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        }
     }
 }

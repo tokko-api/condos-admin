@@ -77,6 +77,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/condos/api/auth/password/forgot",
                                 "/condos/api/auth/password/token/check", "/condos/api/auth/password/reset",
                                 "/condos/api/auth/password/invite/accept").permitAll()
+                        // S12-04: el controller valida el JWT (como /me).
+                        .requestMatchers(HttpMethod.POST, "/condos/api/auth/me/privacy-acceptance").permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(internalFilter, UsernamePasswordAuthenticationFilter.class);

@@ -28,12 +28,15 @@ public class AuthController {
     private final JwtService jwt;
     private final UserApiClient userApi;
     private final AccountManagementService management;
+    private final com.condos.auth.service.PrivacyAcceptanceService privacy;
 
     public AuthController(AuthAccountRepository accounts,
                           PasswordEncoder passwordEncoder,
                           JwtService jwt,
                           UserApiClient userApi,
-                          AccountManagementService management) {
+                          AccountManagementService management,
+                          com.condos.auth.service.PrivacyAcceptanceService privacy) {
+        this.privacy = privacy;
         this.accounts = accounts;
         this.passwordEncoder = passwordEncoder;
         this.jwt = jwt;
@@ -149,7 +152,30 @@ public class AuthController {
         out.put("email", email);
         out.put("orgs", orgs);
         out.put("ver", ver);
+        // S12-04: aceptación del aviso de privacidad (null si nunca lo aceptó). El FE bloquea con PrivacyGate.
+        var acc = accounts.findById(userId).orElse(null);
+        Map<String, Object> privacy = new LinkedHashMap<>();
+        privacy.put("acceptedVersion", acc == null ? null : acc.privacyAcceptedVersion);
+        privacy.put("acceptedAt", acc == null ? null : acc.privacyAcceptedAt);
+        out.put("privacy", privacy);
         return out;
+    }
+
+    public record PrivacyAcceptanceReq(String version) {}
+
+    /** S12-04: el usuario de la sesión acepta la versión {@code version} del aviso de privacidad (se guarda con la fecha). */
+    @PostMapping("/me/privacy-acceptance")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void acceptPrivacy(@RequestHeader(value = "Authorization", required = false) String authorization,
+                              @RequestBody(required = false) PrivacyAcceptanceReq req) {
+        var claims = claims(authorization);
+        String userId = claims.getSubject();
+        if (userId == null || userId.isBlank()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        String v = req == null ? null : req.version();
+        if (v == null || v.isBlank() || v.length() > 64 || !v.matches("[A-Za-z0-9._-]+")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid version");
+        }
+        privacy.accept(userId, v);
     }
 
     // ===== Helpers =====

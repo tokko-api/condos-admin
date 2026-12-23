@@ -736,10 +736,53 @@ if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el l�
   [[ "$n" == "$n401" ]] && ok "intentos registrados en Mongo = $n (uno por fallo)" || bad "intentos en Mongo = $n (esperado $n401)"
 fi
 
+echo "== S12-02/04: recuperar contraseña (respuesta neutral, enlace de un solo uso) y aviso de privacidad"
+body() {  # body <método> <ruta> [args curl...] -> cuerpo de la respuesta vía Traefik
+  local m="$1" p="$2"; shift 2
+  curl -sk --path-as-is --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -X "$m" "$@" "https://$API_HOST:$HTTPS_PORT$p"
+}
+pj() { code POST "/condos/api/auth/password/$1" -H 'Content-Type: application/json' --data "$2"; }
+c1="$(pj forgot "{\"email\":\"$BOOT_EMAIL\"}")"; c2="$(pj forgot "{\"email\":\"nadie-$(r 4)@ci.condosadmin.site\"}")"
+[[ "$c1" == 202 && "$c2" == 202 ]] && ok "forgot: correo existente e inexistente -> 202 (neutral)" || bad "forgot existente $c1 / inexistente $c2 (esperado 202 / 202)"
+sent=0; for _ in $(seq 1 15); do
+  sent="$(dc logs --no-color auth-api 2>&1 | grep -c 'Correo NO enviado (MAIL_DELIVERY=log): plantilla=password-reset' || true)"
+  (( sent >= 1 )) && break; sleep 1
+done
+(( sent == 1 )) && ok "forgot: un solo correo (solo para la cuenta existente), en modo log" || bad "forgot: $sent correos registrados (esperado 1)"
+RID="smoke-reset-$(r 4)"; REM="reset-$(r 4)@ci.condosadmin.site"
+TOK="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+TH="$(printf '%s' "$TOK" | sha256sum | cut -d' ' -f1)"
+mongo_eval "const d = db.getSiblingDB('condos'); d.auth_account.insertOne({_id:'$RID', email:'$REM', accountVersion:NumberLong(1)}); d.auth_tokens.insertOne({_id:'$TH', accountId:'$RID', purpose:'RESET', createdAt:new Date(), expiresAt:new Date(Date.now()+3600000), usedAt:null})" >/dev/null
+chk="$(body POST /condos/api/auth/password/token/check -H 'Content-Type: application/json' --data "{\"token\":\"$TOK\",\"purpose\":\"RESET\"}")"
+[[ "$chk" == *'"emailMasked":"r***@ci.condosadmin.site"'* && "$chk" != *"$REM"* ]] && ok "token/check -> correo enmascarado (sin el correo completo)" || bad "token/check inesperado: $chk"
+c="$(pj reset "{\"token\":\"$TOK\",\"newPassword\":\"123\"}")"
+[[ "$c" == 400 ]] && ok "reset con contraseña débil -> 400 (no consume el enlace)" || bad "reset débil -> $c (esperado 400)"
+NEWPWD="Sm0ke-$(r 10)"
+c="$(pj reset "{\"token\":\"$TOK\",\"newPassword\":\"$NEWPWD\"}")"
+[[ "$c" == 204 ]] && ok "reset con token válido -> 204" || bad "reset con token válido -> $c (esperado 204)"
+c="$(pj reset "{\"token\":\"$TOK\",\"newPassword\":\"Otra-$(r 10)\"}")"
+[[ "$c" == 410 ]] && ok "token reusado -> 410" || bad "token reusado -> $c (esperado 410)"
+c="$(pj token/check "{\"token\":\"$TOK\",\"purpose\":\"RESET\"}")"
+[[ "$c" == 410 ]] && ok "token/check de un token usado -> 410" || bad "token/check usado -> $c (esperado 410)"
+# La contraseña nueva sirve: 403 (sin organización) en vez de 401 (contraseña incorrecta).
+expect_login 403 "$REM" "$NEWPWD" "con la contraseña restablecida (sin org)"
+v="$(mongo_eval "print(db.getSiblingDB('condos').auth_account.findOne({_id:'$RID'}).accountVersion)" | tail -n1 | tr -d '\r')"
+[[ "$v" == 2 ]] && ok "reset sube accountVersion (1 -> 2: cierra sesiones)" || bad "accountVersion tras reset = $v (esperado 2)"
+leaks="$(dc logs --no-color 2>&1 | grep -cF -e "$TOK" -e "$TH" || true)"
+[[ "$leaks" == 0 ]] && ok "ni el token ni su hash aparecen en los logs" || bad "el token o su hash aparece $leaks veces en logs"
+if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el aviso de privacidad"; else
+  me="$(body GET /condos/api/auth/me -H "Authorization: Bearer $TA")"
+  [[ "$me" == *'"privacy":{"acceptedVersion":null'* ]] && ok "/me: aviso de privacidad sin aceptar (acceptedVersion null)" || bad "/me sin privacy null: ${me:0:200}"
+  expect 401 POST /condos/api/auth/me/privacy-acceptance -H 'Content-Type: application/json' --data '{"version":"smoke-1"}'
+  expect 204 POST /condos/api/auth/me/privacy-acceptance -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' --data '{"version":"smoke-1"}'
+  me="$(body GET /condos/api/auth/me -H "Authorization: Bearer $TA")"
+  [[ "$me" == *'"acceptedVersion":"smoke-1"'* ]] && ok "/me: aceptación guardada (versión y fecha)" || bad "/me tras aceptar: ${me:0:200}"
+fi
+
 # Margen para que el cubo del límite de login (1 cada 6 s) se reponga antes de su propia verificación
-# (+18 s por los 3 logins de S6-03, +6 s por el del supervisor de S7-01, +6 s por el del operativo de S9-01 y
-# +12 s por los 2 de las personas de la unidad de S10-03).
-sleep 54
+# (+18 s por los 3 logins de S6-03, +6 s por el del supervisor de S7-01, +6 s por el del operativo de S9-01,
+# +12 s por los 2 de las personas de la unidad de S10-03 y +6 s por el de la contraseña restablecida de S12-02).
+sleep 60
 
 echo "== S3-12 / SEC-12: límite de intentos de login en Traefik (QA-S3-12d)"
 # 10/min por IP de la conexión con ráfaga de 10: el 11.º seguido da 429. Las 2 de "Cuentas" ya se
