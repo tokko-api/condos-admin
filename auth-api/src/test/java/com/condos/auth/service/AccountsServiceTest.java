@@ -34,6 +34,17 @@ class AccountsServiceTest {
                 .isEqualTo("maria.perez@example.com");
     }
 
+    /** S12-03: sin contraseña = cuenta invitada (passwordHash null; el login responde 401 hasta definirla). */
+    @Test
+    void createWithoutPasswordIsInvitedAccount() {
+        var saved = org.mockito.ArgumentCaptor.forClass(com.condos.auth.accounts.AuthAccount.class);
+        svc.create(new CreateReq("nueva@example.com", null));
+        verify(repo).save(saved.capture());
+        assertThat(saved.getValue().passwordHash).isNull();
+        assertThat(saved.getValue().accountVersion).isEqualTo(1L);
+        verify(encoder, never()).encode(any());
+    }
+
     /** S4-02/S4-05: revocar sesiones sube accountVersion con $inc atómico (también desde null) y 404 si no existe. */
     @Test
     void revokeSessionsBumpsVersionAtomically() {

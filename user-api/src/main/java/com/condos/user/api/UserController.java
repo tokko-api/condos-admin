@@ -117,6 +117,20 @@ public class UserController {
         return ResponseEntity.noContent().build();
     }
 
+    /**
+     * S12-03: reenviar la invitación (enlace nuevo de 72 h; invalida el anterior). Mismos permisos que administrar a la
+     * persona (ADMINISTRADOR; SUPERVISOR solo con condóminos de sus condominios y operativos). 202 · 409 ya activó ·
+     * 429 · 502 si el correo no salió.
+     */
+    @PostMapping("/users/{id}/invite")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @PreAuthorize("@jwtAuth.isSuperadmin(authentication) or @jwtAuth.canManageUser(authentication, #id)")
+    public InviteOutcome invite(@PathVariable String id, @RequestBody(required = false) InviteRequest body,
+                                Authentication authentication) {
+        supervisorScope.checkCanView(authentication, id); // ARQ-39c-b: ni condóminos ajenos
+        return service.invite(authentication, id, body);
+    }
+
     @PatchMapping("/users/{id}/org")
     @PreAuthorize("@jwtAuth.isSuperadmin(authentication)")
     public UserSummary changeOrg(@PathVariable String id, @RequestBody ChangeOrgRequest req) {
