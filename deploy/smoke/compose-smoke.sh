@@ -398,6 +398,21 @@ if [[ -z "$ORG_A" || -z "$ORG_B" ]]; then bad "no se pudieron crear las orgs A y
       # S6-05 (S6-REV-02): control, el admin de B sí pasa la autorización (400 por el cuerpo vacío es válido).
       c="$(code PUT "/condos/api/board/boards/$BOARD_B/payment-info" "${HB[@]}" "${JS[@]}")"
       [[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "control: el admin de B -> $c en PUT payment-info de B" || bad "control: el admin de B -> $c en PUT payment-info de B (esperado no 401/403)"
+      # S11-02 (ARQ-44): IDOR "mi org en el parámetro, recurso de otra org": el orgId del query es el de A (pasa el
+      # filtro de rol) pero el recurso es de B -> 403; control con el recurso de A -> 2xx.
+      IDOR=(
+        "/condos/api/billing/account-statement?orgId=$ORG_A&unitId=@U"
+        "/condos/api/billing/charges?orgId=$ORG_A&boardId=@B"
+        "/condos/api/billing/boards/@B/expenses?orgId=$ORG_A"
+        "/condos/api/board/boards/@B/units?orgId=$ORG_A"
+      )
+      UNIT_A="$(api POST "/condos/api/board/boards/$BOARD_A/units" "$TA" '{"identifier":"A-IDOR"}' | jid)"
+      for p in "${IDOR[@]}"; do
+        q="${p//@B/$BOARD_B}"; expect 403 GET "${q//@U/$UNIT_B}" "${HA[@]}"
+        q="${p//@B/$BOARD_A}"; q="${q//@U/$UNIT_A}"
+        c="$(code GET "$q" "${HA[@]}")"
+        [[ "$c" =~ ^2 ]] && ok "control IDOR: el admin de A -> $c en $q" || bad "control IDOR: el admin de A -> $c en $q (esperado 2xx)"
+      done
       # Mismo org, rol sin permiso: el CONDOMINO de A no puede cambiar los datos de pago de su org.
       expect 403 PUT "/condos/api/board/boards/$BOARD_A/payment-info" "${HC[@]}" "${JS[@]}"
       c="$(code PUT "/condos/api/board/boards/$BOARD_A/payment-info" "${HA[@]}" "${JS[@]}")"
@@ -498,6 +513,12 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
         RV="$( [[ -n "$AM" ]] && api POST "/condos/api/board/amenities/$AM/reservations" "$TT" "{\"unitId\":\"$U1\",\"date\":\"$D1\"}" | jid)"
         INC="$(api POST "/condos/api/board/boards/$BOARD_S/tasks" "$TT" '{"title":"Smoke fuga 2.a persona"}' | jid)"
         [[ -n "$RV" && -n "$INC" ]] && ok "la 2.ª persona reserva y reporta en su unidad" || bad "no se sembró la reserva/incidencia de la 2.ª persona (amenidad:${AM:+ok} reserva:${RV:+ok} incidencia:${INC:+ok})"
+        # S11-02 (ARQ-66, CO-REV-04): la unidad de la reserva y de availability debe ser del condominio del área
+        if [[ -n "$AM" ]]; then
+          expect 200 GET "/condos/api/board/amenities/$AM/availability?date=$D1&unitId=$U1" -H "Authorization: Bearer $TT"
+          expect 403 GET "/condos/api/board/amenities/$AM/availability?date=$D1&unitId=$U2" -H "Authorization: Bearer $TT"
+          expect 403 POST "/condos/api/board/amenities/$AM/reservations" -H "Authorization: Bearer $TT" -H 'Content-Type: application/json' --data "{\"unitId\":\"$U2\",\"date\":\"$D1\"}"
+        fi
         c="$(code DELETE "$RES/$C_TWO" "${HS[@]}")"; [[ "$c" == 200 ]] && ok "el supervisor quita el acceso -> 200" || bad "DELETE residents -> $c (esperado 200)"
         expect 403 GET "/condos/api/board/units/$U1" -H "Authorization: Bearer $TT"
         expect 403 GET "/condos/api/billing/account-statement?orgId=$ORG_A&unitId=$U1" -H "Authorization: Bearer $TT"

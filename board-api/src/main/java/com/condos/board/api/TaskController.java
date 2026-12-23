@@ -206,6 +206,7 @@ public class TaskController {
             @RequestParam String orgId,
             @RequestParam(required = false) String assigneeId,
             @RequestParam(required = false) String reportedBy,
+            @RequestParam(required = false) String boardId, // S11-02 (ARQ-66, CO-REV-03): solo con reportedBy
             @RequestParam(required = false) TaskStatus status,
             @RequestParam(required = false, defaultValue = "false") boolean overdue,
             @RequestParam(required = false) String q,
@@ -223,6 +224,13 @@ public class TaskController {
                     ? jwtAuth.housematesByBoard(authentication, orgId) : java.util.Map.<String, java.util.Set<String>>of();
             // S10-05 (S10-REV-02): lo que reportó un condómino solo de los boards donde sigue teniendo unidad
             var ownBoards = jwtAuth.reporterBoardScope(authentication, orgId);
+            // S11-02 (ARQ-66, CO-REV-03): "mis incidencias" de UN condominio, filtrado en el servidor (antes el cliente
+            // traía 100 de toda la org y filtraba). Un board fuera de su alcance da lista vacía, no las de otro.
+            if (boardId != null) {
+                ownBoards = ownBoards == null || ownBoards.contains(boardId) ? java.util.Set.of(boardId) : java.util.Set.of();
+                housemates = housemates.containsKey(boardId)
+                        ? java.util.Map.of(boardId, housemates.get(boardId)) : java.util.Map.of();
+            }
             var result = tasks.listByReporterOrHousemates(orgId, authentication.getName(), ownBoards, housemates, status, page, size, sortBy, dir);
             return result.map(TaskResponse::from);
         }

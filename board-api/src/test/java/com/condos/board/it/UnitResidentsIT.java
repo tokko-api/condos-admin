@@ -147,6 +147,28 @@ class UnitResidentsIT {
         return new MongoRepositoryFactory(mongo);
     }
 
+    /** S11-02 (ARQ-66, CO-REV-04): reservar y consultar disponibilidad solo con una unidad del condominio del área. */
+    @Test
+    void reservationUnitMustBelongToTheAmenityBoard() {
+        String uA = service.create("A", board, "R-1", null, "c-two", null, false).getId();
+        String uB = service.create("A", otherBoard, "R-2", null, "c-two", null, false).getId(); // misma persona, otro condominio
+        String uOther = service.create("A", board, "R-3", null, "c-neighbor", null, false).getId();
+        var amenity = new Amenity(); amenity.setOrgId("A"); amenity.setBoardId(board); amenity.setName("Alberca");
+        String am = f().getRepository(AmenityRepository.class).save(amenity).getId();
+
+        assertThat(jwt.isUnitOfAmenityBoard(am, uA)).isTrue();
+        assertThat(jwt.isUnitOfAmenityBoard(am, uB)).isFalse();  // unidad suya, pero de otro condominio
+        assertThat(jwt.isUnitOfAmenityBoard(am, "no-existe")).isFalse();
+        assertThat(jwt.isUnitOfAmenityBoard(null, uA)).isFalse();
+
+        assertThat(jwt.mayQueryAvailabilityForUnit(auth("c-two"), am, null)).isTrue();
+        assertThat(jwt.mayQueryAvailabilityForUnit(auth("c-two"), am, uA)).isTrue();
+        assertThat(jwt.mayQueryAvailabilityForUnit(auth("c-two"), am, uB)).isFalse();
+        assertThat(jwt.mayQueryAvailabilityForUnit(auth("c-two"), am, uOther)).isFalse(); // no revela la del vecino
+        assertThat(jwt.mayQueryAvailabilityForUnit(staff("adm", "ADMINISTRADOR"), am, uOther)).isTrue();
+        assertThat(jwt.mayQueryAvailabilityForUnit(staff("adm", "ADMINISTRADOR"), am, uB)).isFalse();
+    }
+
     @Test
     void limitOfFourDuplicatesAndOnlyCondominosOfTheOrg() {
         String u = service.create("A", board, "B-1", null, null, null, false).getId();

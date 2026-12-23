@@ -70,4 +70,20 @@ class JwtServiceVersionTest {
         j.validateSecret();
         assertThat(j.parse(j.generate("u1", "u@x.mx", List.of(), 1L)).getPayload().getSubject()).isEqualTo("u1");
     }
+
+    /** S11-02 (ARQ-35): un token firmado con la llave correcta pero sin {@code ver} (formato legado) se rechaza. */
+    @Test
+    void tokenWithoutVerIsRejectedEvenWithTheCheckOff() {
+        JwtService j = jwt("off", "", "");
+        j.validateSecret();
+        var key = io.jsonwebtoken.security.Keys.hmacShaKeyFor(SECRET.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        String legacy = io.jsonwebtoken.Jwts.builder().issuer("condos-test").subject("u1")
+                .claim("orgId", "o1").claim("roles", List.of("ADMINISTRADOR"))
+                .expiration(new java.util.Date(System.currentTimeMillis() + 60_000)).signWith(key).compact();
+        String textVer = io.jsonwebtoken.Jwts.builder().issuer("condos-test").subject("u1").claim("ver", "1")
+                .expiration(new java.util.Date(System.currentTimeMillis() + 60_000)).signWith(key).compact();
+        assertThatThrownBy(() -> j.parse(legacy)).isInstanceOf(io.jsonwebtoken.MalformedJwtException.class);
+        assertThatThrownBy(() -> j.parse(textVer)).isInstanceOf(io.jsonwebtoken.JwtException.class);
+        assertThat(j.parse(j.generate("u1", "u@x.mx", List.of(), 1L)).getPayload().getSubject()).isEqualTo("u1");
+    }
 }

@@ -212,13 +212,13 @@ class BoardControllersSecurityTest {
     @Test
     void superadminCanListTasksOfAnyOrg() {
         var root = login(auth("root", ROOT, "SUPERADMIN"));
-        assertAllowed(() -> tasks.listByAssignee("A", null, null, null, false, null, 0, 100, "dueDate", null, root));
+        assertAllowed(() -> tasks.listByAssignee("A", null, null, null, null, false, null, 0, 100, "dueDate", null, root));
     }
 
     @Test
     void staffOfOtherOrgCannotListTasks() {
         var admin = login(auth("adm", "B", "ADMINISTRADOR"));
-        assertDenied(() -> tasks.listByAssignee("A", null, null, null, false, null, 0, 100, "dueDate", null, admin));
+        assertDenied(() -> tasks.listByAssignee("A", null, null, null, null, false, null, 0, 100, "dueDate", null, admin));
     }
 
     // ---------- S1-13: matriz representativa, un endpoint por controller ----------

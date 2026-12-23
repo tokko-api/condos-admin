@@ -231,6 +231,30 @@ public class JwtAuth {
         return isResidentOfBoard(auth, amenity.getBoardId());
     }
 
+    /**
+     * S11-02 (ARQ-66, CO-REV-04): la unidad existe y es del MISMO condominio (board) y org que la amenidad. Sin esto, quien
+     * tiene unidades en dos condominios podría reservar el área de A a nombre de su unidad de B. Fail-closed: null → false.
+     */
+    public boolean isUnitOfAmenityBoard(String amenityId, String unitId) {
+        if (amenityId == null || unitId == null) return false;
+        var amenity = amenities.findById(amenityId).orElse(null);
+        if (amenity == null || amenity.getBoardId() == null) return false;
+        var unit = units.findById(unitId).orElse(null);
+        return unit != null && amenity.getBoardId().equals(unit.getBoardId())
+                && java.util.Objects.equals(amenity.getOrgId(), unit.getOrgId());
+    }
+
+    /**
+     * S11-02 (ARQ-66): {@code availability?unitId=} solo con una unidad del condominio del área y, si quien llama no es
+     * personal con acceso a esa amenidad, solo con una unidad a la que tiene acceso (no revela si otra unidad ya reservó).
+     * Sin unitId → true (la disponibilidad general la decide el resto de la regla).
+     */
+    public boolean mayQueryAvailabilityForUnit(Authentication auth, String amenityId, String unitId) {
+        if (unitId == null) return true;
+        if (!isUnitOfAmenityBoard(amenityId, unitId)) return false;
+        return isSuperadmin(auth) || hasAccessToAmenity(auth, amenityId, STAFF_ROLES) || isResidentOfUnit(auth, unitId);
+    }
+
     /** ¿Tiene alguno de los roles requeridos en el org dueño de esta reservación? */
     public boolean hasAccessToReservation(Authentication auth, String reservationId, Collection<String> rolesReq) {
         if (reservationId == null) return false;

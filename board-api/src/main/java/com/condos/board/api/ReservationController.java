@@ -31,6 +31,7 @@ public class ReservationController {
     @PreAuthorize("""
         @jwtAuth.isResidentOfAmenityBoard(authentication, #amenityId)
         and @jwtAuth.isResidentOfUnit(authentication, #req.unitId())
+        and @jwtAuth.isUnitOfAmenityBoard(#amenityId, #req.unitId())
     """)
     public ReservationResponse create(@PathVariable String amenityId,
                                        @Valid @RequestBody CreateReservationRequest req,
@@ -42,10 +43,12 @@ public class ReservationController {
 
     // ======== DISPONIBILIDAD (staff o residente de la colonia) ========
     @GetMapping("/amenities/{amenityId}/availability")
+    // S11-02 (ARQ-66): con unitId, la unidad debe ser del condominio del área y (si no es personal) de quien pregunta.
     @PreAuthorize("""
-        @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasAccessToAmenity(authentication, #amenityId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
-        @jwtAuth.isResidentOfAmenityBoard(authentication, #amenityId)
+        (@jwtAuth.isSuperadmin(authentication) or
+         @jwtAuth.hasAccessToAmenity(authentication, #amenityId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
+         @jwtAuth.isResidentOfAmenityBoard(authentication, #amenityId))
+        and @jwtAuth.mayQueryAvailabilityForUnit(authentication, #amenityId, #unitId)
     """)
     public AmenityAvailabilityResponse availability(
             @PathVariable String amenityId,
