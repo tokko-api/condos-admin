@@ -265,6 +265,9 @@ services:
       SPRING_DATA_MONGODB_URI: "mongodb://${MONGO_BOARD_API_USER:?MONGO_BOARD_API_USER es obligatorio}:${MONGO_BOARD_API_PASSWORD:?MONGO_BOARD_API_PASSWORD es obligatorio}@mongo:27017/condos?replicaSet=rs0&authSource=condos"
       INTERNAL_USER_BOARD_SECRET: ${INTERNAL_USER_BOARD_SECRET:?INTERNAL_USER_BOARD_SECRET es obligatorio}
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET es obligatorio}
+      # S11-06: par board-api -> billing-api (cifras del reporte financiero; solo GET /internal/billing/boards/*/financial-month)
+      INTERNAL_BILLING_BOARD_SECRET: ${INTERNAL_BILLING_BOARD_SECRET:?INTERNAL_BILLING_BOARD_SECRET es obligatorio}
+      BILLING_API_INTERNAL_URL: http://billing-api:8080
       # S4-02: verificación del claim ver contra auth-api (secreto del par board -> auth).
       INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET es obligatorio}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
@@ -302,6 +305,8 @@ services:
       # S5-04: usuario de Mongo propio de billing-api
       SPRING_DATA_MONGODB_URI: "mongodb://${MONGO_BILLING_API_USER:?MONGO_BILLING_API_USER es obligatorio}:${MONGO_BILLING_API_PASSWORD:?MONGO_BILLING_API_PASSWORD es obligatorio}@mongo:27017/condos?replicaSet=rs0&authSource=condos"
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET es obligatorio}
+      # S11-06: par board-api -> billing-api (reporte financiero); billing lo exige para arrancar.
+      INTERNAL_BILLING_BOARD_SECRET: ${INTERNAL_BILLING_BOARD_SECRET:?INTERNAL_BILLING_BOARD_SECRET es obligatorio}
       # S4-02: verificación del claim ver contra auth-api (secreto del par billing -> auth).
       INTERNAL_AUTH_BILLING_SECRET: ${INTERNAL_AUTH_BILLING_SECRET:?INTERNAL_AUTH_BILLING_SECRET es obligatorio}
       AUTH_API_INTERNAL_URL: http://auth-api:8080

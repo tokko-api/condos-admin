@@ -35,6 +35,7 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
 | `INTERNAL_AUTH_BOARD_SECRET` | `openssl rand -hex 32` | board-api → auth-api | S4 |
 | `INTERNAL_AUTH_BILLING_SECRET` | `openssl rand -hex 32` | billing-api → auth-api | S4 |
 | `INTERNAL_USER_BOARD_SECRET` | `openssl rand -hex 32` | board-api → user-api (nombres del reporte y la bitácora) | S8 |
+| `INTERNAL_BILLING_BOARD_SECRET` | `openssl rand -hex 32` | board-api → billing-api (cifras del reporte financiero; billing no arranca sin él) | S11 |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | panel de DO: llave **Limited access** solo al bucket de adjuntos (§6) | board-api | S2 |
 | `S3_ENDPOINT` / `S3_REGION` / `S3_BUCKET` | región de Spaces y bucket **privado** con versionado | board-api | S2 |
 | `MAILGUN_API_KEY` / `MAILGUN_DOMAIN` | API key **nueva** de solo envío, restringida al dominio (revocar la anterior) | billing-api | S2 |
@@ -53,7 +54,16 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
 - [ ] `deploy/mongo/migrate-users.sh`: lo corre `deploy.sh` (y `rollback.sh`/`restore.sh`) **después** de levantar `mongo` y
   **antes** de las APIs; es idempotente. A mano: `sudo /opt/condos/deploy/mongo/migrate-users.sh`. Debe terminar sin
   "usuarios de condos que no son de servicio" (si aparece el usuario compartido anterior, bórralo: §5.1). R: DO.
-- [ ] Prueba negativa del rol de board-api: `deleteMany` en `payment_info_audit` y en `task_events` → código `13`. R: DO/SEC.
+- [ ] Prueba negativa del rol de board-api: `deleteMany` en `payment_info_audit`, `task_events`, `board_opening_balances` y
+  `board_opening_balance_audit` → código `13`. R: DO/SEC.
+- [ ] **S11-06 (CF-016) — reporte financiero y saldo inicial.** Secreto nuevo `INTERNAL_BILLING_BOARD_SECRET` (★1; sin él el
+  compose no valida y billing-api no arranca). Colecciones nuevas de board-api: `board_opening_balances` (find/insert/update,
+  **sin** remove: el saldo inicial se corrige, no se borra) y `board_opening_balance_audit` (solo inserción: quién, cuándo,
+  monto y fecha anteriores y nuevos). Las crea en el rol `migrate-users.sh`, que corre `deploy.sh`; sin esa corrida, registrar
+  el saldo inicial falla con código 13. Índices nuevos de billing (al arrancar): `ix_payment_org_board_recon_reconciledAt` y
+  `ix_expense_org_board_status_period`. El endpoint interno `GET /internal/billing/boards/{id}/financial-month` no lo enruta
+  Traefik (compose-smoke: 404 desde internet, 200 solo con el secreto del par). **Rollback:** la versión previa ignora ambas
+  colecciones; al volver, el saldo inicial sigue ahí. R: DO/SEC.
 - [ ] **S11-01 (ARQ-09)** — `sudo /opt/condos/deploy/mongo/arq09-audit.sh` → `hallazgos=0 corregibles=0` (con D3). Si la base
   trae datos (migración o restauración): reporte → `backup.sh` → `--apply` → reporte otra vez (§5). R: DO/SEC.
 - [ ] **S10-03 (ARQ-68) — personas con acceso por unidad.** No hay script que correr: al arrancar, board-api
@@ -191,8 +201,9 @@ S# cp deploy/env.prod.example .env && chmod 600 .env && nano .env
 Generar cada valor con el comando indicado en la plantilla (`openssl rand -hex 32` para contraseñas de
 Mongo/MinIO —hex evita caracteres que rompen URIs—, `openssl rand -base64 48` para `JWT_SECRET`).
 `INTERNAL_AUTH_USER_SECRET` ≠ `INTERNAL_BOARD_SECRET` ≠ `INTERNAL_AUTH_TENANT_SECRET` ≠ `INTERNAL_AUTH_BOARD_SECRET` ≠
-`INTERNAL_AUTH_BILLING_SECRET` ≠ `INTERNAL_USER_BOARD_SECRET` (S4-02: `INTERNAL_AUTH_{TENANT,BOARD,BILLING}_SECRET` son
-obligatorios; **S8: `INTERNAL_USER_BOARD_SECRET` (board-api → user-api) es nuevo y obligatorio**; sin ellos el compose no valida).
+`INTERNAL_AUTH_BILLING_SECRET` ≠ `INTERNAL_USER_BOARD_SECRET` ≠ `INTERNAL_BILLING_BOARD_SECRET` (S4-02: `INTERNAL_AUTH_{TENANT,BOARD,BILLING}_SECRET` son
+obligatorios; **S8: `INTERNAL_USER_BOARD_SECRET` (board-api → user-api) es nuevo y obligatorio**; **S11: `INTERNAL_BILLING_BOARD_SECRET`
+(board-api → billing-api) también**; sin ellos el compose no valida).
 **S5-04 (ARQ-26):** un usuario de Mongo **por servicio** (`MONGO_{AUTH,USER,TENANT,BOARD,BILLING}_API_USER` / `_PASSWORD`):
 usuarios distintos, solo alfanuméricos (`<servicio>` + `openssl rand -hex 4`) y contraseñas `openssl rand -hex 32`. El compose
 arma la URI de cada servicio (`replicaSet=rs0&authSource=condos`); `APP_MONGO_*` y `SPRING_DATA_MONGODB_URI` ya no se usan

@@ -2,6 +2,8 @@
 // de la base `condos` (mínimo privilegio). Nadie recibe dropCollection ni dropDatabase.
 //  - Las auditorías (auth: account_audit, board: payment_info_audit) son de SOLO inserción: find + insert, sin
 //    update ni remove (la auditoría de CLABE no se puede borrar desde la app).
+//  - S11-06: el saldo inicial por condominio (board: board_opening_balances) es de find + insert + update, SIN remove
+//    (se corrige, nunca se borra); su bitácora board_opening_balance_audit es de solo inserción.
 //  - Idempotente: crea o actualiza roles y usuarios (la contraseña se sincroniza con el .env, sirve para rotarla).
 //
 // Dos formas de ejecutarse:
@@ -13,6 +15,7 @@
   const DB = 'condos';
   const FULL = ['find', 'insert', 'update', 'remove', 'createIndex', 'dropIndex', 'listIndexes', 'createCollection'];
   const APPEND_ONLY = ['find', 'insert', 'listIndexes', 'createCollection'];
+  const NO_REMOVE = ['find', 'insert', 'update', 'listIndexes', 'createCollection']; // S11-06
   // Colecciones por servicio (@Document / constantes COLLECTION de cada módulo). Si un servicio agrega una
   // colección, se agrega aquí: sin privilegio la operación falla con Unauthorized (código 13).
   const SERVICES = [
@@ -21,7 +24,8 @@
     { name: 'tenant', env: 'TENANT', full: ['tenants'], appendOnly: [] },
     { name: 'board', env: 'BOARD',
       full: ['boards', 'units', 'amenities', 'announcements', 'attachments', 'reservations', 'tasks', 'task_comments'],
-      appendOnly: ['payment_info_audit', 'task_events'] }, // S8-01: bitácora de evidencia, solo inserción
+      appendOnly: ['payment_info_audit', 'task_events', 'board_opening_balance_audit'], // S8-01 / S11-06: bitácoras, solo inserción
+      noRemove: ['board_opening_balances'] }, // S11-06: saldo inicial (se corrige, no se borra)
     { name: 'billing', env: 'BILLING',
       full: ['charges', 'payments', 'unit_credits', 'fee_schedules', 'expenses', 'charge_generation_runs'],
       appendOnly: [] },
@@ -58,7 +62,8 @@
 
     const role = 'condos_' + s.name + '_api';
     const privileges = s.full.map(function (c) { return { resource: { db: DB, collection: c }, actions: FULL }; })
-      .concat(s.appendOnly.map(function (c) { return { resource: { db: DB, collection: c }, actions: APPEND_ONLY }; }));
+      .concat(s.appendOnly.map(function (c) { return { resource: { db: DB, collection: c }, actions: APPEND_ONLY }; }))
+      .concat((s.noRemove || []).map(function (c) { return { resource: { db: DB, collection: c }, actions: NO_REMOVE }; }));
     if (cdb.getRole(role)) cdb.updateRole(role, { privileges: privileges, roles: [] });
     else cdb.createRole({ role: role, privileges: privileges, roles: [] });
 
@@ -66,7 +71,8 @@
     if (cdb.getUser(user)) cdb.updateUser(user, { pwd: pwd, roles: roles });
     else cdb.createUser({ user: user, pwd: pwd, roles: roles });
     print('>> S5-04: ' + s.name + '-api -> rol ' + role + ' (' + s.full.length + ' colecciones'
-      + (s.appendOnly.length ? ', solo inserción en ' + s.appendOnly.join(', ') : '') + ')');
+      + (s.appendOnly.length ? ', solo inserción en ' + s.appendOnly.join(', ') : '')
+      + ((s.noRemove || []).length ? ', sin borrar en ' + s.noRemove.join(', ') : '') + ')');
   });
 
   // Usuarios previos de `condos` que no son de servicio (p. ej. el usuario de app compartido anterior a S5-04):

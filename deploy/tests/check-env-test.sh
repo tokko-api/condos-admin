@@ -36,6 +36,7 @@ JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')
 INTERNAL_AUTH_USER_SECRET=$(r 32)
 INTERNAL_BOARD_SECRET=$(r 32)
 INTERNAL_USER_BOARD_SECRET=$(r 32)
+INTERNAL_BILLING_BOARD_SECRET=$(r 32)
 INTERNAL_AUTH_TENANT_SECRET=$(r 32)
 INTERNAL_AUTH_BOARD_SECRET=$(r 32)
 INTERNAL_AUTH_BILLING_SECRET=$(r 32)
@@ -80,6 +81,9 @@ good_env >"$E"; run "un .env de prod completo y nuevo pasa" 0 "$E" "check-env: O
 
 good_env >"$E"; del_var "$E" INTERNAL_USER_BOARD_SECRET
 run "falta un secreto obligatorio (S8)" 1 "$E" "INTERNAL_USER_BOARD_SECRET falta"
+
+good_env >"$E"; del_var "$E" INTERNAL_BILLING_BOARD_SECRET
+run "falta el secreto board-api -> billing-api (S11-06)" 1 "$E" "INTERNAL_BILLING_BOARD_SECRET falta"
 
 good_env >"$E"; del_var "$E" MC_IMAGE
 run "falta MC_IMAGE" 1 "$E" "MC_IMAGE falta"

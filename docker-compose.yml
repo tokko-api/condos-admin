@@ -284,6 +284,9 @@ services:
       # S2-06 / A5: secreto del par billing-api -> board-api (>= 24 bytes, sin default)
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET is required}
       INTERNAL_USER_BOARD_SECRET: ${INTERNAL_USER_BOARD_SECRET:?INTERNAL_USER_BOARD_SECRET is required}
+      # S11-06: par board-api -> billing-api (reporte financiero)
+      INTERNAL_BILLING_BOARD_SECRET: ${INTERNAL_BILLING_BOARD_SECRET:?INTERNAL_BILLING_BOARD_SECRET is required}
+      BILLING_API_INTERNAL_URL: http://billing-api:8080
       INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET is required}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
     networks:
@@ -322,6 +325,7 @@ services:
       # S2-06: endpoint interno de unidades (job de generación de cargos)
       BOARD_API_INTERNAL_URL: http://board-api:8080
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET is required}
+      INTERNAL_BILLING_BOARD_SECRET: ${INTERNAL_BILLING_BOARD_SECRET:?INTERNAL_BILLING_BOARD_SECRET is required}
       INTERNAL_AUTH_BILLING_SECRET: ${INTERNAL_AUTH_BILLING_SECRET:?INTERNAL_AUTH_BILLING_SECRET is required}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
       MAILGUN_API_KEY: ${MAILGUN_API_KEY:-}
