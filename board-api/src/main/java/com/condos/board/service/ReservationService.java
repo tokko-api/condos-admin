@@ -274,11 +274,11 @@ public class ReservationService {
 
     /** Rango de fechas (from/to inclusive) para una amenidad — reporte por periodo, no solo un día. */
     public List<Reservation> listByAmenity(String amenityId, LocalDate from, LocalDate to) {
-        return repo.findByAmenityIdAndDateBetweenAndStatus(amenityId, from, to, ReservationStatus.CONFIRMED);
+        return repo.findByAmenityIdAndDateInRangeAndStatus(amenityId, from, to, ReservationStatus.CONFIRMED);
     }
 
     public List<Reservation> listByBoard(String boardId, LocalDate from, LocalDate to) {
-        return repo.findByBoardIdAndDateBetweenAndStatus(boardId, from, to, ReservationStatus.CONFIRMED);
+        return repo.findByBoardIdAndDateInRangeAndStatus(boardId, from, to, ReservationStatus.CONFIRMED);
     }
 
     public List<Reservation> listByUnit(String unitId) {
