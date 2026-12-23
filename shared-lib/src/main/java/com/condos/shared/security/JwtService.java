@@ -99,6 +99,14 @@ public class JwtService {
      *   ver  : long (accountVersion para invalidar tokens viejos)
      */
     public String generate(String userId, String email, List<OrgRole> activeOrgs, long version) {
+        return generate(userId, email, activeOrgs, version, null);
+    }
+
+    /**
+     * S12-06 (S12-REV-02): igual, con la versión del aviso de privacidad aceptada por la cuenta en el claim
+     * {@value PrivacyNotice#CLAIM} ({@code null} = nunca lo aceptó: sin claim).
+     */
+    public String generate(String userId, String email, List<OrgRole> activeOrgs, long version, String privacyVersion) {
         var now = new Date();
         var expiry = Date.from(Instant.now().plus(Duration.ofMinutes(expMin)));
 
@@ -107,6 +115,7 @@ public class JwtService {
         claims.put("orgs", activeOrgs == null ? List.of() :
                 activeOrgs.stream().map(o -> Map.of("orgId", o.orgId(), "role", o.role())).toList());
         claims.put("ver", version);
+        if (privacyVersion != null) claims.put(PrivacyNotice.CLAIM, privacyVersion);
 
         return Jwts.builder()
                 .issuer(issuer)
@@ -114,6 +123,27 @@ public class JwtService {
                 .claims(claims)
                 .issuedAt(now)
                 .expiration(expiry)
+                .signWith(key(), Jwts.SIG.HS256)
+                .compact();
+    }
+
+    /**
+     * S12-06: token renovado tras aceptar el aviso: mismos claims ({@code sub}, {@code email}, {@code orgs},
+     * {@code ver}) y el MISMO vencimiento que {@code current} (aceptar no alarga la sesión), con
+     * {@value PrivacyNotice#CLAIM} = {@code privacyVersion}. {@code current} debe venir de {@link #parse(String)}.
+     */
+    public String reissueWithPrivacy(Claims current, String privacyVersion) {
+        Map<String, Object> claims = new HashMap<>();
+        claims.put("email", current.get("email"));
+        claims.put("orgs", current.get("orgs") == null ? List.of() : current.get("orgs"));
+        claims.put("ver", current.get("ver"));
+        claims.put(PrivacyNotice.CLAIM, privacyVersion);
+        return Jwts.builder()
+                .issuer(issuer)
+                .subject(current.getSubject())
+                .claims(claims)
+                .issuedAt(new Date())
+                .expiration(current.getExpiration())
                 .signWith(key(), Jwts.SIG.HS256)
                 .compact();
     }

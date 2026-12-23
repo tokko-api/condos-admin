@@ -115,6 +115,8 @@ public class SecurityConfig {
                 fc.doFilter(req, res);
             }
         }, UsernamePasswordAuthenticationFilter.class);
+        // S12-06 (S12-REV-02): sin aceptar el aviso de privacidad vigente -> 403 PRIVACY_NOT_ACCEPTED (después del JWT).
+        http.addFilterAfter(com.condos.shared.security.PrivacyAcceptanceFilter.forBusinessApis(jwt), UsernamePasswordAuthenticationFilter.class);
 
         return http.build();
     }

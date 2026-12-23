@@ -147,6 +147,10 @@ public class PasswordRecoveryService {
                 || !privacyVersion.matches("[A-Za-z0-9._-]+")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "privacy acceptance required");
         }
+        // S12-06 (S12-REV-02): solo se acepta la versión vigente del aviso (la del servidor).
+        if (!com.condos.shared.security.PrivacyNotice.CURRENT_VERSION.equals(privacyVersion)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "privacy version outdated");
+        }
         AuthAccount acc = validFor(token, Purpose.INVITE, newPassword);
         if (acc.passwordHash != null) throw gone();
         tokens.consume(token, Purpose.INVITE).orElseThrow(PasswordRecoveryService::gone);

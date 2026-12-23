@@ -116,9 +116,13 @@ class InternalUnitsSecurityTest {
         JwtService j = wac.getBean(JwtService.class);
         var orgs = List.of(new JwtService.OrgRole(ORG, "ADMINISTRADOR"));
         // Ruta sin controller: autenticado → 404; anónimo → 401.
-        mvc.perform(get("/condos/api/board/s4-02-probe").header("Authorization", "Bearer " + j.generate("u1", "u@x.mx", orgs, 2L)))
+        mvc.perform(get("/condos/api/board/s4-02-probe").header("Authorization", "Bearer " + j.generate("u1", "u@x.mx", orgs, 2L, com.condos.shared.security.PrivacyNotice.CURRENT_VERSION)))
                 .andExpect(status().isNotFound());
         mvc.perform(get("/condos/api/board/s4-02-probe").header("Authorization", "Bearer " + j.generate("u1", "u@x.mx", orgs, 1L)))
                 .andExpect(status().isUnauthorized());
+        // S12-06 (S12-REV-02): vigente pero sin aceptar el aviso de privacidad vigente → 403 PRIVACY_NOT_ACCEPTED
+        mvc.perform(get("/condos/api/board/s4-02-probe").header("Authorization", "Bearer " + j.generate("u1", "u@x.mx", orgs, 2L)))
+                .andExpect(status().isForbidden())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("PRIVACY_NOT_ACCEPTED"));
     }
 }

@@ -93,7 +93,7 @@ class SecurityEntryPointTest {
 
     private static String token(long expMinutes) {
         return jwt(expMinutes).generate("u1", "u@x.mx",
-                List.of(new JwtService.OrgRole("aaaaaaaaaaaaaaaaaaaaaaaa", "ADMINISTRADOR")), 1L);
+                List.of(new JwtService.OrgRole("aaaaaaaaaaaaaaaaaaaaaaaa", "ADMINISTRADOR")), 1L, com.condos.shared.security.PrivacyNotice.CURRENT_VERSION);
     }
 
     @Test
@@ -169,5 +169,16 @@ class SecurityEntryPointTest {
         mvc.perform(get("/internal/users/condominos").header("X-Internal-Secret", BOARD_INTERNAL)).andExpect(status().isOk());
         mvc.perform(get("/internal/users/condominos").header("X-Internal-Secret", INTERNAL)).andExpect(status().isForbidden());
         mvc.perform(get("/internal/users/condominos")).andExpect(status().isUnauthorized());
+    }
+
+    /** S12-06 (S12-REV-02): sin la versión vigente del aviso en el token → 403 PRIVACY_NOT_ACCEPTED; SUPERADMIN exento. */
+    @Test
+    void tokenWithoutCurrentPrivacyVersionIs403() throws Exception {
+        String noPv = jwt(5L).generate("u1", "u@x.mx", List.of(new JwtService.OrgRole("aaaaaaaaaaaaaaaaaaaaaaaa", "ADMINISTRADOR")), 1L);
+        mvc.perform(get("/condos/api/probe").header("Authorization", "Bearer " + noPv))
+                .andExpect(status().isForbidden())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("PRIVACY_NOT_ACCEPTED"));
+        String root = jwt(5L).generate("root", "r@x.mx", List.of(new JwtService.OrgRole("000000000000000000000000", "SUPERADMIN")), 1L);
+        mvc.perform(get("/condos/api/probe").header("Authorization", "Bearer " + root)).andExpect(status().isOk());
     }
 }

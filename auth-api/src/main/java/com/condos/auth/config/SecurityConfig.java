@@ -34,7 +34,8 @@ public class SecurityConfig {
                             @Value("${internal.auth-tenant.secret:}") String tenantSecret,
                             @Value("${internal.auth-board.secret:}") String boardSecret,
                             @Value("${internal.auth-billing.secret:}") String billingSecret,
-                            @Value("${springdoc.api-docs.enabled:true}") boolean apiDocsEnabled) throws Exception {
+                            @Value("${springdoc.api-docs.enabled:true}") boolean apiDocsEnabled,
+                            com.condos.shared.security.JwtService jwt) throws Exception {
         // S2-02 / A5: falla al arrancar si INTERNAL_AUTH_USER_SECRET falta o tiene < 24 bytes.
         // S4-02: un secreto por par (user, tenant, board, billing → auth-api), todos obligatorios.
         var internalFilter = InternalSecretFilter.ofPeers(Map.of(
@@ -81,7 +82,11 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/condos/api/auth/me/privacy-acceptance").permitAll()
                         .anyRequest().authenticated()
                 )
-                .addFilterBefore(internalFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(internalFilter, UsernamePasswordAuthenticationFilter.class)
+                // S12-06 (S12-REV-02): en auth-api solo es "de negocio" la administración de cuentas de otros; /me,
+                // aceptar el aviso, cambiar la propia contraseña, login, recuperación e invitación quedan fuera.
+                .addFilterAfter(com.condos.shared.security.PrivacyAcceptanceFilter.forPaths(jwt, "/condos/api/auth/users/"),
+                        UsernamePasswordAuthenticationFilter.class);
         // Nota: auth-api no necesita validar JWT de terceros; /auth/me sí parsea JWT con JwtService.
         return http.build();
     }

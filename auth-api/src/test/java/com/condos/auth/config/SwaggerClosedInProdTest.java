@@ -26,13 +26,15 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "internal.auth-tenant.secret=" + InternalEndpointsSecurityTest.TENANT,
         "internal.auth-board.secret=" + InternalEndpointsSecurityTest.BOARD,
         "internal.auth-billing.secret=" + InternalEndpointsSecurityTest.BILLING,
-        "springdoc.api-docs.enabled=false"})
+        "springdoc.api-docs.enabled=false",
+        "app.security.jwt.secret=jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj", "app.security.jwt.issuer=test",
+        "app.security.jwt.expires-minutes=5", "app.security.account-version.mode=off"})
 class SwaggerClosedInProdTest {
 
     @Configuration
     @EnableWebMvc
     @EnableWebSecurity
-    @Import({SecurityConfig.class, Probe.class})
+    @Import({SecurityConfig.class, Probe.class, com.condos.shared.security.JwtService.class})
     static class Cfg {}
 
     @RestController

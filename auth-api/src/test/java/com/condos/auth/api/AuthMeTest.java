@@ -117,7 +117,7 @@ class AuthMeTest {
         var none = (java.util.Map<String, Object>) ctl.me("Bearer " + token("u2", true)).get("privacy");
         assertThat(none.get("acceptedVersion")).isNull();
 
-        ctl.acceptPrivacy("Bearer " + token("u1", true), new AuthController.PrivacyAcceptanceReq("2027-01-borrador"));
+        ctl.acceptPrivacy("Bearer " + token("u1", true), new AuthController.PrivacyAcceptanceReq(com.condos.shared.security.PrivacyNotice.CURRENT_VERSION));
         org.mockito.Mockito.verify(privacy).accept("u1", "2027-01-borrador");
         unauthorized(() -> ctl.acceptPrivacy(null, new AuthController.PrivacyAcceptanceReq("v1")));
         for (String bad : new String[]{null, "", "<script>", "x".repeat(65)}) {
@@ -125,5 +125,45 @@ class AuthMeTest {
                     .isInstanceOfSatisfying(ResponseStatusException.class,
                             e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
         }
+    }
+
+    /**
+     * S12-06 (S12-REV-02/06): /me expone la versión vigente y si debe aceptar; aceptar solo la vigente (otra → 409),
+     * devuelve un token con pv y el MISMO vencimiento; con un token revocado (ver viejo) → 401 sin guardar nada.
+     */
+    @Test
+    void serverOwnsCurrentVersionAndAcceptanceRenewsTheToken() {
+        var acc = new com.condos.auth.accounts.AuthAccount();
+        acc.id = "u1";
+        acc.accountVersion = 3L;
+        when(accounts.findById("u1")).thenReturn(java.util.Optional.of(acc));
+        @SuppressWarnings("unchecked")
+        var p = (java.util.Map<String, Object>) ctl.me("Bearer " + token("u1", true)).get("privacy");
+        assertThat(p).containsEntry("currentVersion", com.condos.shared.security.PrivacyNotice.CURRENT_VERSION)
+                .containsEntry("required", true);
+        acc.privacyAcceptedVersion = com.condos.shared.security.PrivacyNotice.CURRENT_VERSION;
+        @SuppressWarnings("unchecked")
+        var p2 = (java.util.Map<String, Object>) ctl.me("Bearer " + token("u1", true)).get("privacy");
+        assertThat(p2).containsEntry("required", false);
+
+        assertThatThrownBy(() -> ctl.acceptPrivacy("Bearer " + token("u1", true), new AuthController.PrivacyAcceptanceReq("2026-01-anterior")))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        verify(privacy, never()).accept(anyString(), anyString());
+
+        String old = token("u1", true);
+        var out = ctl.acceptPrivacy("Bearer " + old, new AuthController.PrivacyAcceptanceReq(com.condos.shared.security.PrivacyNotice.CURRENT_VERSION));
+        var renewed = jwt.parse((String) out.get("token")).getPayload();
+        var before = jwt.parse(old).getPayload();
+        assertThat(renewed.get("pv")).isEqualTo(com.condos.shared.security.PrivacyNotice.CURRENT_VERSION);
+        assertThat(renewed.getSubject()).isEqualTo("u1");
+        assertThat(renewed.getExpiration()).isEqualTo(before.getExpiration());
+        assertThat(com.condos.shared.security.PrivacyNotice.isSatisfied(renewed)).isTrue();
+
+        // S12-REV-06: token revocado (accountVersion subió) → 401 y no se registra la aceptación
+        jwt.setAccountVersionChecker(new com.condos.auth.service.LocalAccountVersionChecker(accounts));
+        acc.accountVersion = 4L;
+        org.mockito.Mockito.clearInvocations(privacy);
+        unauthorized(() -> ctl.acceptPrivacy("Bearer " + old, new AuthController.PrivacyAcceptanceReq(com.condos.shared.security.PrivacyNotice.CURRENT_VERSION)));
+        verify(privacy, never()).accept(anyString(), anyString());
     }
 }

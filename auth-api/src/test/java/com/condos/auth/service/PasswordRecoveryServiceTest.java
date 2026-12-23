@@ -164,6 +164,8 @@ class PasswordRecoveryServiceTest {
     void acceptInviteRequiresPrivacyAndStoresIt() {
         assertStatus(() -> svc.acceptInvite(token, goodPwd, null, "ip"), HttpStatus.BAD_REQUEST);
         assertStatus(() -> svc.acceptInvite(token, goodPwd, "<x>", "ip"), HttpStatus.BAD_REQUEST);
+        // S12-06 (S12-REV-02): una versión bien formada pero que no es la vigente -> 409 (sin consumir el enlace)
+        assertStatus(() -> svc.acceptInvite(token, goodPwd, "2026-01-anterior", "ip"), HttpStatus.CONFLICT);
         var a = account(null);
         when(tokens.peek(token, Purpose.INVITE)).thenReturn(Optional.of(new TokenDoc("acc1", Purpose.INVITE, new Date())));
         when(tokens.consume(token, Purpose.INVITE)).thenReturn(Optional.of(new TokenDoc("acc1", Purpose.INVITE, new Date())));

@@ -101,7 +101,7 @@ class BillingSummaryWebTest {
     }
 
     private String bearer(String org, String role) {
-        return "Bearer " + jwt.generate("u1", "u@x.mx", List.of(new JwtService.OrgRole(org, role)), 1L);
+        return "Bearer " + jwt.generate("u1", "u@x.mx", List.of(new JwtService.OrgRole(org, role)), 1L, com.condos.shared.security.PrivacyNotice.CURRENT_VERSION);
     }
 
     @Test

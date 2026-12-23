@@ -59,7 +59,7 @@ class StaleSessionTokenTest {
     }
 
     private String token(long ver) {
-        return jwt.generate("u1", "u@x.mx", List.of(new JwtService.OrgRole("aaaaaaaaaaaaaaaaaaaaaaaa", "ADMINISTRADOR")), ver);
+        return jwt.generate("u1", "u@x.mx", List.of(new JwtService.OrgRole("aaaaaaaaaaaaaaaaaaaaaaaa", "ADMINISTRADOR")), ver, com.condos.shared.security.PrivacyNotice.CURRENT_VERSION);
     }
 
     @Test
@@ -72,5 +72,16 @@ class StaleSessionTokenTest {
     void staleVersionIs401() throws Exception {
         mvc.perform(get("/condos/api/billing/s4-02-probe").header("Authorization", "Bearer " + token(1L)))
                 .andExpect(status().isUnauthorized());
+    }
+
+    /** S12-06 (S12-REV-02): con el SecurityConfig real, sin la versión vigente del aviso → 403 PRIVACY_NOT_ACCEPTED. */
+    @Test
+    void withoutCurrentPrivacyVersionIs403() throws Exception {
+        var orgs = List.of(new JwtService.OrgRole("aaaaaaaaaaaaaaaaaaaaaaaa", "ADMINISTRADOR"));
+        mvc.perform(get("/condos/api/billing/s4-02-probe").header("Authorization", "Bearer " + jwt.generate("u1", "u@x.mx", orgs, 2L, "2026-01-anterior")))
+                .andExpect(status().isForbidden())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("PRIVACY_NOT_ACCEPTED"));
+        mvc.perform(get("/condos/api/billing/s4-02-probe").header("Authorization", "Bearer " + jwt.generate("u1", "u@x.mx", orgs, 2L)))
+                .andExpect(status().isForbidden());
     }
 }

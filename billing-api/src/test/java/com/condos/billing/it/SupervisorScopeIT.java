@@ -102,7 +102,7 @@ class SupervisorScopeIT extends AbstractMongoIT {
     }
 
     private String bearer(String sub, String role) {
-        return "Bearer " + jwt.generate(sub, sub + "@x.mx", List.of(new JwtService.OrgRole("A", role)), 1L);
+        return "Bearer " + jwt.generate(sub, sub + "@x.mx", List.of(new JwtService.OrgRole("A", role)), 1L, com.condos.shared.security.PrivacyNotice.CURRENT_VERSION);
     }
 
     @Test
