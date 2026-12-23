@@ -66,6 +66,9 @@ internal:
   # S8 (BE-8.7): par board-api -> user-api (nombres para mostrar), SIN default (>= 24 bytes o no arranca).
   user-board:
     secret: ${INTERNAL_USER_BOARD_SECRET}
+  # S11-06 (BE-11.6-1): par board-api -> billing-api (cifras del reporte financiero), SIN default (>= 24 bytes).
+  billing-board:
+    secret: ${INTERNAL_BILLING_BOARD_SECRET}
 
 # Almacenamiento de objetos S3-compatible (S2-02 / S2-04): MinIO en dev/CI, DigitalOcean Spaces en prod.
 # board-api usa un USUARIO DE SERVICIO (política limitada al bucket), nunca el root; sin defaults de
@@ -86,6 +89,11 @@ public:
     base: ${PUBLIC_API_BASE:https://api.condosadmin.site}
   minio:
     base: ${PUBLIC_MINIO_BASE:https://api.condosadmin.site/minio}
+
+# S11-06: internos de billing-api en la raíz /internal/billing/** (red de Docker, nunca por Traefik)
+billing:
+  api:
+    internal-url: ${BILLING_API_INTERNAL_URL:http://billing-api:8080}
 
 # S4-02: internos de auth-api en la raíz (red de Docker, nunca por Traefik)
 auth:

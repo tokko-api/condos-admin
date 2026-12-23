@@ -15,6 +15,12 @@ public final class SpanishDates {
 
     public static String month(int m) { return MONTHS[m - 1]; }
 
+    /** S11-06: "diciembre 2026". */
+    public static String monthYear(YearMonth m) { return month(m.getMonthValue()) + " " + m.getYear(); }
+
+    /** S11-06: "sep 2026". */
+    public static String monthYearShort(YearMonth m) { return SHORT[m.getMonthValue() - 1] + " " + m.getYear(); }
+
     /** "14 dic 2026". */
     public static String shortDate(LocalDate d) {
         return d.getDayOfMonth() + " " + SHORT[d.getMonthValue() - 1] + " " + d.getYear();
