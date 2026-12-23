@@ -46,10 +46,12 @@ public class AccountManagementService {
     private final AccountAuditStore audit;
     private final PasswordAttemptStore ownAttempts; // S6-04: persistente en Mongo (antes en memoria)
     private final BoardScopeClient boards; // S10-01: alcance del supervisor
+    private final com.condos.auth.tokens.AccountTokenService tokens; // S12-06 (S12-REV-05)
 
     public AccountManagementService(AuthAccountRepository accounts, PasswordEncoder passwordEncoder,
                                     UserApiClient userApi, AccountAuditStore audit, PasswordAttemptStore ownAttempts,
-                                    BoardScopeClient boards) {
+                                    BoardScopeClient boards, com.condos.auth.tokens.AccountTokenService tokens) {
+        this.tokens = tokens;
         this.accounts = accounts;
         this.passwordEncoder = passwordEncoder;
         this.userApi = userApi;
@@ -208,6 +210,9 @@ public class AccountManagementService {
         acc.accountVersion = nextVersion(acc);
         acc.updatedAt = new Date();
         accounts.save(acc);
+        // S12-06 (S12-REV-05): una contraseña nueva (restablecida por un administrador o cambiada por el propio
+        // usuario) deja sin efecto los enlaces de recuperación/invitación pendientes.
+        tokens.invalidateAll(acc.id);
     }
 
     private static long nextVersion(AuthAccount acc) {

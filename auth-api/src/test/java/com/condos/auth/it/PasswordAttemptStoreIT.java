@@ -167,7 +167,7 @@ class PasswordAttemptStoreIT {
         });
         when(enc.encode(anyString())).thenReturn("h2");
         return new AccountManagementService(accounts, enc, mock(UserApiClient.class), mock(AccountAuditStore.class), store,
-                mock(com.condos.auth.service.BoardScopeClient.class));
+                mock(com.condos.auth.service.BoardScopeClient.class), mock(com.condos.auth.tokens.AccountTokenService.class));
     }
 
     static HttpStatusCode call(Runnable r) {
