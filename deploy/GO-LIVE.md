@@ -38,12 +38,13 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
 | `INTERNAL_BILLING_BOARD_SECRET` | `openssl rand -hex 32` | board-api → billing-api (cifras del reporte financiero; billing no arranca sin él) | S11 |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | panel de DO: llave **Limited access** solo al bucket de adjuntos (§6) | board-api | S2 |
 | `S3_ENDPOINT` / `S3_REGION` / `S3_BUCKET` | región de Spaces y bucket **privado** con versionado | board-api | S2 |
-| `MAILGUN_API_KEY` / `MAILGUN_DOMAIN` | API key **nueva** de solo envío, restringida al dominio (revocar la anterior) | billing-api | S2 |
+| `MAILGUN_API_KEY` / `MAILGUN_DOMAIN` | API key **nueva** de solo envío, restringida al dominio (revocar la anterior) | billing-api, auth-api (S12: recuperar contraseña e invitaciones) | S2/S12 |
+| `MAIL_FROM` / `APP_URL` (no secretas, **sin valor por defecto**) | remitente real verificado en Mailgun (`condomina <no-responder@…>`) / `https://` de la web, sin `/` final (base de los enlaces de los correos) | auth-api, billing-api | S12 |
 | `MC_IMAGE` | digest de `cgr.dev/chainguard/minio-client` (`@sha256:…`) | `backup.sh` / `restore.sh` | S2 |
 | `ACME_EMAIL`, `APP_CORS_ALLOWED_ORIGINS` | correo real; `https://condosadmin.site` (solo https, sin localhost) | traefik / las APIs | S2 |
 | `BOOTSTRAP_SUPERADMIN_EMAIL` / `_PASSWORD` | correo real / `openssl rand -base64 24` — **se borran tras el primer login** | user-api | S2 |
 | Solo si `OBJECT_STORAGE=minio`: `MINIO_ROOT_USER` / `_PASSWORD`, `MINIO_IMAGE`, `MINIO_MC_IMAGE` | `openssl rand -hex 12` / `-hex 32`; imágenes por digest | minio | S2 |
-| No secretas (ya vienen en `deploy/env.prod.example`; `check-env.sh` también las exige): `IMAGE_PREFIX`, `WEB_IMAGE`, `MAIL_FROM`, `OBJECT_STORAGE` | revisar que apunten al registro, la imagen web, el remitente y el almacenamiento (`spaces`) reales | deploy / billing-api / board-api | S9 |
+| No secretas (ya vienen en `deploy/env.prod.example`; `check-env.sh` también las exige): `IMAGE_PREFIX`, `WEB_IMAGE`, `OBJECT_STORAGE` | revisar que apunten al registro, la imagen web y el almacenamiento (`spaces`) reales | deploy / billing-api / board-api | S9 |
 
 - [ ] `.env` armado desde `deploy/env.prod.example` (§4.2), `root:root 600`, keyfile `400`. R: DO.
 - [ ] **`S# /opt/condos/deploy/check-env.sh /opt/condos/.env` → `check-env: OK`** (obligatorias, sin valores de ejemplo/dev,

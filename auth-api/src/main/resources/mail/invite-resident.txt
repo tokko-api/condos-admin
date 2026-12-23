@@ -1,0 +1,20 @@
+Ya tienes acceso al portal de tu condominio
+
+{{#nombre}}Hola, {{nombre}}:
+
+{{/nombre}}{{administradora}} te dio acceso a condomina{{#unidad}} para {{unidad}}{{/unidad}}{{#condominio}} en {{condominio}}{{/condominio}}. Desde ahí podrás:
+- Ver tu estado de cuenta y lo que debes
+- Registrar tus pagos y subir tus comprobantes
+- Reservar áreas comunes y reportar incidencias
+
+Para entrar, define tu contraseña con este enlace (vence en 72 horas y solo funciona una vez):
+
+{{enlace}}
+
+¿No esperabas este correo? Si no vives en ese condominio o no conoces a {{administradora}}, ignóralo: sin definir una contraseña nadie puede entrar con tu correo.
+Si el enlace venció, pide a tu administración que te reenvíe la invitación.
+
+--
+Recibiste este correo porque te están dando una cuenta en condomina.
+Aviso de privacidad: {{appUrl}}/aviso-de-privacidad
+Este es un correo automático; no respondas a este mensaje.

@@ -49,7 +49,8 @@ S3_SECRET_KEY=$(r 20)
 S3_PATH_STYLE=false
 MAILGUN_API_KEY=$(r 24)
 MAILGUN_DOMAIN=mg.condosadmin.site
-MAIL_FROM=noreply@condosadmin.site
+MAIL_FROM=condomina <no-responder@condosadmin.site>
+APP_URL=https://condosadmin.site
 EOV
 }
 set_var() {  # set_var <archivo> <KEY> <valor>: reemplaza o agrega
@@ -102,6 +103,24 @@ run "relleno de baja entropía" 1 "$E" "INTERNAL_BOARD_SECRET tiene muy poca var
 
 good_env >"$E"; set_var "$E" MAILGUN_API_KEY "changeme-$(r 12)"
 run "valor de desarrollo (changeme)" 1 "$E" "MAILGUN_API_KEY tiene un valor de ejemplo"
+
+good_env >"$E"; del_var "$E" APP_URL
+run "falta APP_URL (S12-01)" 1 "$E" "APP_URL falta"
+
+good_env >"$E"; set_var "$E" APP_URL "http://app.condomina.localhost:8443"
+run "APP_URL sin https o de desarrollo (S12-01)" 1 "$E" "APP_URL debe ser https://host exacto"
+
+good_env >"$E"; set_var "$E" APP_URL "https://app.condomina.localhost"
+run "APP_URL a un host local (S12-01)" 1 "$E" "APP_URL apunta a un host de desarrollo"
+
+good_env >"$E"; set_var "$E" MAIL_FROM "noreply@condosadmin.site"
+run "MAIL_FROM solo con correo (S12-01)" 0 "$E" "check-env: OK"
+
+good_env >"$E"; set_var "$E" MAIL_FROM "<remitente>"
+run "MAIL_FROM placeholder (S12-01)" 1 "$E" "MAIL_FROM debe ser"
+
+good_env >"$E"; del_var "$E" MAIL_FROM
+run "falta MAIL_FROM (S12-01)" 1 "$E" "MAIL_FROM falta"
 
 good_env >"$E"; set_var "$E" S3_ACCESS_KEY "<llave de Spaces acotada al bucket de adjuntos>"
 run "placeholder de env.prod.example" 1 "$E" "S3_ACCESS_KEY tiene un valor de ejemplo"

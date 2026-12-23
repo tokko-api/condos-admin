@@ -172,6 +172,12 @@ services:
       INTERNAL_AUTH_TENANT_SECRET: ${INTERNAL_AUTH_TENANT_SECRET:?INTERNAL_AUTH_TENANT_SECRET is required}
       INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET is required}
       INTERNAL_AUTH_BILLING_SECRET: ${INTERNAL_AUTH_BILLING_SECRET:?INTERNAL_AUTH_BILLING_SECRET is required}
+      # S12-01: correos de auth-api (recuperar contraseña, invitaciones). Por defecto NO envía (log).
+      MAIL_DELIVERY: ${MAIL_DELIVERY:-log}
+      MAILGUN_API_KEY: ${MAILGUN_API_KEY:-}
+      MAILGUN_DOMAIN: ${MAILGUN_DOMAIN:-}
+      MAIL_FROM: ${MAIL_FROM:-noreply@lokaly.site}
+      APP_URL: ${APP_URL:-http://localhost:8081}
     networks:
       - default
     healthcheck:

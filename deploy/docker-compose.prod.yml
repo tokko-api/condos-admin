@@ -192,6 +192,13 @@ services:
       INTERNAL_AUTH_TENANT_SECRET: ${INTERNAL_AUTH_TENANT_SECRET:?INTERNAL_AUTH_TENANT_SECRET es obligatorio}
       INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET es obligatorio}
       INTERNAL_AUTH_BILLING_SECRET: ${INTERNAL_AUTH_BILLING_SECRET:?INTERNAL_AUTH_BILLING_SECRET es obligatorio}
+      # S12-01/02/03: correos de recuperación de contraseña e invitación (Mailgun compartido con billing-api).
+      MAILGUN_API_KEY: ${MAILGUN_API_KEY:?MAILGUN_API_KEY es obligatorio}
+      MAILGUN_DOMAIN: ${MAILGUN_DOMAIN:?MAILGUN_DOMAIN es obligatorio}
+      MAIL_FROM: ${MAIL_FROM:?MAIL_FROM es obligatorio}
+      MAIL_DELIVERY: mailgun
+      # Base https de los enlaces de los correos (la web): {APP_URL}/restablecer#t=... y /definir-contrasena#t=...
+      APP_URL: ${APP_URL:?APP_URL es obligatorio}
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 15s
@@ -316,7 +323,9 @@ services:
       APP_BUSINESS_ZONE: America/Mexico_City
       MAILGUN_API_KEY: ${MAILGUN_API_KEY:?MAILGUN_API_KEY es obligatorio}
       MAILGUN_DOMAIN: ${MAILGUN_DOMAIN:?MAILGUN_DOMAIN es obligatorio}
-      MAIL_FROM: ${MAIL_FROM:-noreply@condosadmin.site}
+      # S12-01: remitente sin valor por defecto; en prod siempre se envía (el overlay local/smoke pone log).
+      MAIL_FROM: ${MAIL_FROM:?MAIL_FROM es obligatorio}
+      MAIL_DELIVERY: mailgun
     healthcheck:
       test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/actuator/health"]
       interval: 15s

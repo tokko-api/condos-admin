@@ -99,6 +99,8 @@ MINIO_ROOT_USER=root$(r 8)
 MINIO_ROOT_PASSWORD=$(r 24)
 MAILGUN_API_KEY=ci-not-a-key
 MAILGUN_DOMAIN=ci.invalid
+MAIL_FROM=condomina <no-responder@ci.condosadmin.site>
+APP_URL=https://condosadmin.site
 BOOTSTRAP_SUPERADMIN_EMAIL=$BOOT_EMAIL
 BOOTSTRAP_SUPERADMIN_PASSWORD=$BOOT_PWD
 EOF
@@ -106,12 +108,19 @@ chmod 600 "$STACK/.env"
 envv() { grep -E "^$1=" "$STACK/.env" | cut -d= -f2-; }
 
 # Overlay solo del smoke: Traefik publica en puertos altos de loopback (prod sigue en 80/443).
+# S12-01: el smoke nunca envía correos (MAIL_DELIVERY=log, como el entorno local).
 cat > "$STACK/docker-compose.smoke-ports.yml" <<EOF2
 services:
   traefik:
     ports: !override
       - "127.0.0.1:${HTTP_PORT}:80"
       - "127.0.0.1:${HTTPS_PORT}:443"
+  auth-api:
+    environment:
+      MAIL_DELIVERY: log
+  billing-api:
+    environment:
+      MAIL_DELIVERY: log
 EOF2
 dc() { docker compose --project-name condos --env-file "$STACK/.env" \
          -f "$STACK/docker-compose.prod.yml" -f "$STACK/docker-compose.minio.yml" \

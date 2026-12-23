@@ -1,53 +1,45 @@
 package com.condos.billing.service;
 
+import com.condos.shared.mail.MailClient;
+import com.condos.shared.mail.MailDeliveryException;
+import com.condos.shared.mail.MailMessage;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.*;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
-import org.springframework.util.LinkedMultiValueMap;
-import org.springframework.util.MultiValueMap;
-import org.springframework.web.client.RestTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
-/** Envío de correo vía Mailgun (recordatorios de pago, RN-PAG-06). */
+/**
+ * Envío de correo de billing-api (recordatorios de pago, RN-PAG-06).
+ * S12-01: delega en el cliente compartido de {@code shared-lib} ({@link MailClient}); el comportamiento hacia
+ * {@code PaymentReminderService} no cambia: 503 si no está configurado, 502 si el proveedor falla.
+ * Con {@code MAIL_DELIVERY=log} (local/CI) no envía: registra destinatario y asunto.
+ */
 @Service
 public class MailgunService {
 
-    private final RestTemplate rest = new RestTemplate();
+    private final MailClient client;
 
-    @Value("${mailgun.api-key:}")
-    private String apiKey;
+    public MailgunService(@Value("${mail.delivery:mailgun}") String delivery,
+                          @Value("${mailgun.api-key:}") String apiKey,
+                          @Value("${mailgun.domain:}") String domain,
+                          @Value("${mailgun.mail-from:noreply@lokaly.site}") String mailFrom,
+                          @Value("${mailgun.base-url:}") String baseUrl) {
+        this(MailClient.create(delivery, apiKey, domain, mailFrom, baseUrl));
+    }
 
-    @Value("${mailgun.domain:}")
-    private String domain;
-
-    @Value("${mailgun.mail-from:noreply@lokaly.site}")
-    private String mailFrom;
+    MailgunService(MailClient client) {
+        this.client = client;
+    }
 
     public boolean isConfigured() {
-        return apiKey != null && !apiKey.isBlank() && domain != null && !domain.isBlank();
+        return client.isConfigured();
     }
 
     public void send(String to, String subject, String text) {
-        if (!isConfigured()) {
-            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-                    "El envío de correos no está configurado (falta MAILGUN_API_KEY/MAILGUN_DOMAIN)");
-        }
-
-        String url = "https://api.mailgun.net/v3/" + domain + "/messages";
-
-        HttpHeaders headers = new HttpHeaders();
-        headers.setBasicAuth("api", apiKey);
-        headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
-
-        MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
-        form.add("from", mailFrom);
-        form.add("to", to);
-        form.add("subject", subject);
-        form.add("text", text);
-
         try {
-            rest.exchange(url, HttpMethod.POST, new HttpEntity<>(form, headers), String.class);
-        } catch (Exception e) {
+            client.send(MailMessage.plain(to, subject, text));
+        } catch (MailDeliveryException e) {
+            if (e.isNotConfigured()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, e.getMessage());
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "No se pudo enviar el correo: " + e.getMessage());
         }
     }

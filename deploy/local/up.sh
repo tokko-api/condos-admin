@@ -196,7 +196,9 @@ gen_value() {  # gen_value <CLAVE> <archivo-env> -> valor local nuevo (nunca de 
     MINIO_ROOT_USER) echo "root$(rand_hex 8)" ;;
     MAILGUN_API_KEY) echo "local-not-a-key" ;;
     MAILGUN_DOMAIN) echo "local.invalid" ;;
-    MAIL_FROM) echo "noreply@condomina.localhost" ;;
+    MAIL_FROM) echo "condomina <no-responder@condomina.localhost>" ;;
+    # S12-01: base de los enlaces de los correos (en local no se envían: MAIL_DELIVERY=log del overlay).
+    APP_URL) echo "https://$APP_HOST:$HTTPS_PORT" ;;
     # Local usa la cuenta sembrada por el perfil `local`; el bootstrap queda vacío (no hace nada).
     BOOTSTRAP_SUPERADMIN_EMAIL|BOOTSTRAP_SUPERADMIN_PASSWORD) echo "" ;;
     *) return 1 ;;
