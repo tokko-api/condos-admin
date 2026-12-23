@@ -149,12 +149,20 @@ public class BoardApiClientImpl implements BoardApiClient {
     }
 
     private static UnitRef toUnitRef(JsonNode n) {
+        // S10-03: residentUserIds (lista); si board-api es previo y no la trae, UnitRef usa residentUserId.
+        java.util.List<String> ids = null;
+        JsonNode list = n == null ? null : n.get("residentUserIds");
+        if (list != null && list.isArray()) {
+            ids = new java.util.ArrayList<>();
+            for (JsonNode id : list) if (id.isTextual() && !id.asText().isBlank()) ids.add(id.asText());
+        }
         return new UnitRef(
                 text(n, "id"),
                 text(n, "identifier"),
                 text(n, "residentUserId"),
                 text(n, "boardId"),
-                text(n, "orgId"));
+                text(n, "orgId"),
+                ids);
     }
 
     private static String text(JsonNode n, String field) {

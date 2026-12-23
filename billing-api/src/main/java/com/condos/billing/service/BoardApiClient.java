@@ -17,7 +17,26 @@ import java.util.List;
  */
 public interface BoardApiClient {
     /** S1-04: incluye boardId y orgId (board-api ya los expone en UnitResponse). */
-    record UnitRef(String id, String identifier, String residentUserId, String boardId, String orgId) {}
+    /**
+     * S1-04: incluye boardId y orgId. S10-03 (ARQ-68): {@code residentUserIds} = personas con acceso (máx. 4); el
+     * {@code residentUserId} (deprecado) es el primero. Para autorizar usar {@link #hasResident}.
+     */
+    record UnitRef(String id, String identifier, String residentUserId, String boardId, String orgId,
+                   java.util.List<String> residentUserIds) {
+        public UnitRef {
+            residentUserIds = residentUserIds != null ? java.util.List.copyOf(residentUserIds)
+                    : residentUserId != null ? java.util.List.of(residentUserId) : java.util.List.of();
+        }
+
+        public UnitRef(String id, String identifier, String residentUserId, String boardId, String orgId) {
+            this(id, identifier, residentUserId, boardId, orgId, null);
+        }
+
+        /** ¿{@code userId} está entre las personas con acceso a la unidad? */
+        public boolean hasResident(String userId) {
+            return userId != null && residentUserIds.contains(userId);
+        }
+    }
 
     /** S1-04: referencia mínima de un board para validar pertenencia a la org. */
     record BoardRef(String id, String orgId, String supervisorUserId) {

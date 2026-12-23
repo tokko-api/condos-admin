@@ -9,7 +9,7 @@ import java.util.Set;
 public interface BoardScopeClient {
 
     /**
-     * ids de usuario ({@code residentUserId}) de las unidades (activas o no) de los boards de {@code orgId} cuyo
+     * ids de usuario con acceso ({@code residentUserIds}, S10-03) a las unidades (activas o no) de los boards de {@code orgId} cuyo
      * {@code supervisorUserId} es {@code supervisorId}. Si board-api no responde → 503 (fail-closed).
      */
     Set<String> residentUserIdsOfSupervisedBoards(String orgId, String supervisorId, String bearerToken);

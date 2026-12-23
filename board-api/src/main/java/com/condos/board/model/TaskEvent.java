@@ -10,7 +10,7 @@ import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.Instant;
 
-/** S8-01 (BE-8.4): bitácora de movimientos de evidencia de una tarea (solo se agrega, nunca se edita). */
+/** S8-01 (BE-8.4): bitácora de movimientos de una tarea (evidencia; S10-04: asignación). Solo se agrega, nunca se edita. */
 @Document("task_events")
 @Data
 @Builder
@@ -18,7 +18,11 @@ import java.time.Instant;
 @AllArgsConstructor
 public class TaskEvent {
 
-    public enum Type { EVIDENCE_REMOVED, EVIDENCE_PHASE_CHANGED }
+    public enum Type {
+        EVIDENCE_REMOVED, EVIDENCE_PHASE_CHANGED,
+        /** S10-04 (ARQ-48): cambió el supervisor del board y la tarea abierta asignada al anterior quedó sin asignar. */
+        ASSIGNEE_CLEARED
+    }
 
     @Id
     String id;

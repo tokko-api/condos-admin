@@ -56,4 +56,26 @@ public class UserNamesClient {
             return Map.of();
         }
     }
+
+    /**
+     * S10-03 (ARQ-68): ¿{@code userId} es CONDOMINO de {@code orgId}? ({@code GET /internal/users/condominos}, mismo par
+     * de secreto). A diferencia de {@link #names}, si user-api no responde lanza 503 (fail-closed): no se da acceso a
+     * una unidad sin validar la cuenta.
+     */
+    public boolean isCondominoOf(String orgId, String userId) {
+        if (orgId == null || userId == null || userId.isBlank()) return false;
+        try {
+            List<String> out = http.get()
+                    .uri(u -> u.path("/internal/users/condominos").queryParam("orgId", orgId)
+                            .queryParam("ids", userId).build())
+                    .header(InternalSecretFilter.HEADER, secret)
+                    .retrieve()
+                    .body(new ParameterizedTypeReference<List<String>>() {});
+            return out != null && out.contains(userId);
+        } catch (Exception ex) {
+            log.error("Unhandled exception", ex);
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.SERVICE_UNAVAILABLE, "No pudimos validar la cuenta. Inténtalo de nuevo.");
+        }
+    }
 }

@@ -186,6 +186,8 @@ services:
       # Alias con el nombre previo a S2-02 (ventana de rollback, A5/S2-07). Mismo valor.
       INTERNAL_API_SECRET: ${INTERNAL_AUTH_USER_SECRET:?INTERNAL_AUTH_USER_SECRET es obligatorio}
       USER_API_INTERNAL_URL: http://user-api:8080
+      # S10-01 (ARQ-63): alcance del supervisor en cambios de cuenta (con el token del actor, fail-closed)
+      BOARD_API_URL: http://board-api:8080/condos/api/board
       # S4-02 (SEC-12): un secreto por par servicio -> auth-api para GET /internal/accounts/{sub}/version.
       INTERNAL_AUTH_TENANT_SECRET: ${INTERNAL_AUTH_TENANT_SECRET:?INTERNAL_AUTH_TENANT_SECRET es obligatorio}
       INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET es obligatorio}

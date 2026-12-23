@@ -108,6 +108,25 @@ class JwtAuthBoardAccessTest {
         verify(boardApi, never()).listActiveUnitIds(anyString(), anyString());
     }
 
+    /** S10-03 (ARQ-68): las personas con acceso a la unidad (lista) ven su estado de cuenta y pagos; otra persona no. */
+    @Test
+    void everyPersonWithAccessToTheUnitIsOwner() {
+        when(boardApi.getUnit("A1-2", TOKEN)).thenReturn(
+                new UnitRef("A1-2", "102", "owner", "A1", "A", List.of("owner", "tenant")));
+        when(boardApi.listMyUnits(TOKEN)).thenReturn(List.of(
+                new UnitRef("A1-2", "102", "owner", "A1", "A", List.of("owner", "tenant"))));
+        for (String who : List.of("owner", "tenant")) {
+            var a = auth(who, "A", "CONDOMINO");
+            assertThat(jwtAuth.isOwnUnit(a, "A1-2")).isTrue();
+            assertThat(jwtAuth.isOwnUnit(a, "A", "A1-2")).isTrue();
+            assertThat(jwtAuth.isResidentOfBoard(a, "A", "A1")).isTrue();
+        }
+        assertThat(jwtAuth.isOwnUnit(auth("res", "A", "CONDOMINO"), "A1-2")).isFalse();
+        assertThat(jwtAuth.isOwnUnit(auth("tenant", "A", "CONDOMINO"), "A1-1")).isFalse();
+        // board-api previo (sin lista): se usa el campo viejo
+        assertThat(new UnitRef("x", "1", "solo", "A1", "A").residentUserIds()).containsExactly("solo");
+    }
+
     @Test
     void missingTokenIsDenied() {
         var a = new org.springframework.security.authentication.UsernamePasswordAuthenticationToken("u", null, List.of());

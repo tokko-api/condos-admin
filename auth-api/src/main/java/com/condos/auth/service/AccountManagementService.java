@@ -27,6 +27,10 @@ import java.util.*;
  *   <li>El propio usuario ({@code PATCH /auth/me/password}) con su contraseña actual (401 si no coincide).</li>
  *   <li>Cada cambio sube {@code accountVersion} y queda en {@code account_audit} (sin la contraseña ni el email).</li>
  *   <li>Email: 409 si está en uso; se propaga primero a user-api y solo si acepta se confirma aquí.</li>
+ *   <li>S10-01 (ARQ-63): en cada org donde el actor es solo SUPERVISOR (sin ADMINISTRADOR/OPERATIVO) y el objetivo es
+ *       CONDOMINO, el objetivo debe tener acceso a una unidad de los condominios que el actor supervisa (resuelto en
+ *       board-api con el token del actor, como user-api {@code SupervisorUserScope}); si no → 403; si board-api no
+ *       responde → 503 (fail-closed). Sobre staff de su org la regla de rango no cambia.</li>
  * </ul>
  */
 @Service
@@ -41,14 +45,17 @@ public class AccountManagementService {
     private final UserApiClient userApi;
     private final AccountAuditStore audit;
     private final PasswordAttemptStore ownAttempts; // S6-04: persistente en Mongo (antes en memoria)
+    private final BoardScopeClient boards; // S10-01: alcance del supervisor
 
     public AccountManagementService(AuthAccountRepository accounts, PasswordEncoder passwordEncoder,
-                                    UserApiClient userApi, AccountAuditStore audit, PasswordAttemptStore ownAttempts) {
+                                    UserApiClient userApi, AccountAuditStore audit, PasswordAttemptStore ownAttempts,
+                                    BoardScopeClient boards) {
         this.accounts = accounts;
         this.passwordEncoder = passwordEncoder;
         this.userApi = userApi;
         this.audit = audit;
         this.ownAttempts = ownAttempts;
+        this.boards = boards;
     }
 
     public void changePasswordOf(Claims actor, String targetId, String newPassword, String requestId) {
@@ -132,6 +139,54 @@ public class AccountManagementService {
         if (!ManagementPolicy.canManageEverywhere(actorRoles, assignments)) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, FORBIDDEN_MSG);
         }
+        checkSupervisorScope(actor, targetId, assignments);
+    }
+
+    /**
+     * S10-01 (ARQ-63): mismo alcance que user-api (S7-05/S7-06): un SUPERVISOR (sin ADMINISTRADOR en esa org, S10-05)
+     * solo actúa sobre condóminos con acceso a unidades de SUS condominios. Se resuelve una vez por org.
+     */
+    void checkSupervisorScope(Claims actor, String targetId, List<ManagementPolicy.Assignment> target) {
+        Map<String, Set<String>> rolesByOrg = actorRoleSets(actor);
+        Set<String> checkedOrgs = new HashSet<>();
+        for (ManagementPolicy.Assignment a : target) {
+            if (!ManagementPolicy.CONDOMINO.equalsIgnoreCase(a.role())) continue;
+            String org = a.orgId().toLowerCase(Locale.ROOT);
+            if (!checkedOrgs.add(org)) continue;
+            Set<String> roles = rolesByOrg.getOrDefault(org, Set.of());
+            // S10-05 (S10-REV-03): OPERATIVO no da poder sobre condóminos, así que no exime del alcance; solo ADMINISTRADOR.
+            boolean scoped = roles.contains(ManagementPolicy.SUPERVISOR) && !roles.contains(ManagementPolicy.ADMINISTRADOR);
+            if (!scoped) continue;
+            Set<String> residents = boards.residentUserIdsOfSupervisedBoards(a.orgId(), actor.getSubject(), bearer());
+            if (residents == null || !residents.contains(targetId)) {
+                log.info("Cambio de cuenta denegado: supervisor={} sin alcance sobre el condómino {} (org {})",
+                        actor.getSubject(), targetId, a.orgId());
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, FORBIDDEN_MSG);
+            }
+        }
+    }
+
+    /** orgId (minúsculas) → todos los roles del actor en esa org (del JWT validado). */
+    static Map<String, Set<String>> actorRoleSets(Claims actor) {
+        Map<String, Set<String>> out = new HashMap<>();
+        Object orgs = actor == null ? null : actor.get("orgs");
+        if (orgs instanceof Collection<?> col) {
+            for (Object o : col) {
+                if (o instanceof Map<?, ?> m && m.get("orgId") != null && m.get("role") != null) {
+                    out.computeIfAbsent(String.valueOf(m.get("orgId")).toLowerCase(Locale.ROOT), k -> new HashSet<>())
+                            .add(String.valueOf(m.get("role")).trim().toUpperCase(Locale.ROOT));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** Token del propio actor (Authorization de la petición en curso), para llamar a board-api en su nombre. */
+    static String bearer() {
+        if (!(org.springframework.web.context.request.RequestContextHolder.getRequestAttributes()
+                instanceof org.springframework.web.context.request.ServletRequestAttributes attrs)) return null;
+        String h = attrs.getRequest().getHeader(org.springframework.http.HttpHeaders.AUTHORIZATION);
+        return h != null && h.startsWith("Bearer ") ? h.substring(7) : null;
     }
 
     @SuppressWarnings("unchecked")

@@ -62,3 +62,8 @@ user:
   api:
     # Internos de user-api en la raíz /internal/users/** (red de Docker, nunca por Traefik)
     internal-url: ${USER_API_INTERNAL_URL:http://user-api:8080}
+
+# S10-01 (ARQ-63): board-api para resolver los condóminos de los condominios de un SUPERVISOR (con su token).
+board:
+  api:
+    base-url: ${BOARD_API_URL:http://board-api:8080/condos/api/board}

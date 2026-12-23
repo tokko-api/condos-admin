@@ -7,14 +7,16 @@ import com.condos.board.model.Reservation;
 import com.condos.board.model.ReservationStatus;
 import com.condos.board.repository.AmenityRepository;
 import com.condos.board.repository.ReservationRepository;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.NoSuchElementException;
 import java.util.Optional;
@@ -27,11 +29,37 @@ import java.util.Optional;
  * las vea antes de intentar reservar.
  */
 @Service
-@RequiredArgsConstructor
 public class ReservationService {
+
+    /** S10-02 (ARQ-65): "hoy" y "ya pasó" se calculan en hora del centro de México, no en la del servidor (UTC). */
+    public static final ZoneId CDMX = ZoneId.of("America/Mexico_City");
 
     private final ReservationRepository repo;
     private final AmenityRepository amenities;
+    private final Clock clock;
+
+    @Autowired
+    public ReservationService(ReservationRepository repo, AmenityRepository amenities) {
+        this(repo, amenities, Clock.systemUTC());
+    }
+
+    ReservationService(ReservationRepository repo, AmenityRepository amenities, Clock clock) {
+        this.repo = repo;
+        this.amenities = amenities;
+        this.clock = clock;
+    }
+
+    private LocalDate todayCdmx() {
+        return LocalDate.now(clock.withZone(CDMX));
+    }
+
+    /** S10-02: para hoy, un horario cuyo inicio ya pasó en CDMX → 400. */
+    private void assertSlotNotPast(LocalDate date, String startTime, LocalDate today) {
+        if (startTime == null || !date.isEqual(today)) return;
+        if (!LocalTime.parse(startTime).isAfter(LocalTime.now(clock.withZone(CDMX)))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Ese horario ya pasó. Elige uno más tarde.");
+        }
+    }
 
     public Amenity getAmenityOrThrow(String amenityId) {
         return amenities.findById(amenityId)
@@ -48,7 +76,7 @@ public class ReservationService {
 
         assertNotBlocked(amenity, date);
 
-        LocalDate today = LocalDate.now();
+        LocalDate today = todayCdmx();
         if (date.isBefore(today)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No puedes reservar una fecha pasada.");
         }
@@ -70,6 +98,7 @@ public class ReservationService {
         String resolvedEndTime = resolvedStartTime == null
                 ? null
                 : LocalTime.parse(resolvedStartTime).plusMinutes(amenity.getSlotDurationMinutes()).toString();
+        assertSlotNotPast(date, resolvedStartTime, today);
 
         if (resolvedStartTime != null) {
             List<Reservation> sameSlot = repo.findByAmenityIdAndDateAndStartTimeAndStatus(
@@ -145,7 +174,7 @@ public class ReservationService {
 
         assertNotBlocked(amenity, date);
 
-        LocalDate today = LocalDate.now();
+        LocalDate today = todayCdmx();
         if (date.isBefore(today)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "No puedes reservar una fecha pasada.");
         }
@@ -167,6 +196,10 @@ public class ReservationService {
         String resolvedEndTime = resolvedStartTime == null
                 ? null
                 : LocalTime.parse(resolvedStartTime).plusMinutes(amenity.getSlotDurationMinutes()).toString();
+        // sin mover fecha ni horario (p. ej. solo la nota) no se vuelve a exigir que el horario sea futuro
+        if (!date.equals(r.getDate()) || !java.util.Objects.equals(resolvedStartTime, r.getStartTime())) {
+            assertSlotNotPast(date, resolvedStartTime, today);
+        }
 
         if (resolvedStartTime != null) {
             List<Reservation> sameSlot = repo.findByAmenityIdAndDateAndStartTimeAndStatus(
@@ -254,6 +287,17 @@ public class ReservationService {
 
     public List<Reservation> listByRequester(String requestedBy) {
         return repo.findByRequestedByOrderByDateDesc(requestedBy);
+    }
+
+    /** S10-03 (ARQ-68): las del usuario y las de las unidades a las que tiene acceso (todas las personas ven lo mismo). */
+    public List<Reservation> listMine(String userId, java.util.Collection<String> unitIds) {
+        // S10-05 (S10-REV-01): solo las de las unidades a las que hoy tiene acceso (más las propias sin unidad, datos
+        // previos); las que hizo en una unidad de la que ya salió no aparecen.
+        java.util.Set<String> current = unitIds == null ? java.util.Set.of() : new java.util.HashSet<>(unitIds);
+        List<Reservation> all = current.isEmpty()
+                ? listByRequester(userId)
+                : repo.findByUnitIdInOrRequestedByOrderByDateDesc(current, userId);
+        return all.stream().filter(r -> r.getUnitId() == null || current.contains(r.getUnitId())).toList();
     }
 
     public Reservation cancel(String id) {

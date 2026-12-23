@@ -12,7 +12,8 @@ public record UnitResponse(
         String orgId,
         String identifier,
         String ownerName,
-        String residentUserId,
+        String residentUserId,                 // deprecado (S10-03): el primero de residentUserIds, para clientes previos
+        java.util.List<String> residentUserIds, // S10-03 (ARQ-68): personas con acceso (máx. 4)
         BigDecimal coefficient,
         boolean committeeMember,
         UnitStatus status,
@@ -22,7 +23,7 @@ public record UnitResponse(
     public static UnitResponse from(Unit u) {
         return new UnitResponse(
                 u.getId(), u.getBoardId(), u.getOrgId(), u.getIdentifier(),
-                u.getOwnerName(), u.getResidentUserId(), u.getCoefficient(),
+                u.getOwnerName(), u.residents().isEmpty() ? null : u.residents().get(0), u.residents(), u.getCoefficient(),
                 u.isCommitteeMember(), u.getStatus(), u.getCreatedAt(), u.getUpdatedAt()
         );
     }

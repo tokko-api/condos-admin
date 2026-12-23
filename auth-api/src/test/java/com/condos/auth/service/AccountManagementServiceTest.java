@@ -29,7 +29,8 @@ class AccountManagementServiceTest {
     UserApiClient userApi = mock(UserApiClient.class);
     AccountAuditStore audit = mock(AccountAuditStore.class);
     PasswordAttemptStore attempts = mock(PasswordAttemptStore.class);
-    AccountManagementService svc = new AccountManagementService(accounts, encoder, userApi, audit, attempts);
+    BoardScopeClient boards = mock(BoardScopeClient.class);
+    AccountManagementService svc = new AccountManagementService(accounts, encoder, userApi, audit, attempts, boards);
 
     static final String PWD = "gato verde en la azotea"; // frase sin apariencia de secreto (DoD gitleaks)
 
@@ -244,5 +245,66 @@ class AccountManagementServiceTest {
     void ownPasswordWithoutSubIs401() {
         assertStatus(() -> svc.changeOwnPassword(Jwts.claims().build(), "x", PWD, "r"), HttpStatus.UNAUTHORIZED);
         verifyNoInteractions(attempts, accounts);
+    }
+
+    // ---- S10-01 (ARQ-63): alcance del SUPERVISOR sobre condóminos ----
+
+    /** Supervisor sobre un condómino de otro condominio de su org → 403 en contraseña y correo, sin cambios. */
+    @Test
+    void supervisorCannotChangeForeignCondomino() {
+        targetIn("ajeno", "A", "CONDOMINO");
+        when(boards.residentUserIdsOfSupervisedBoards(eq("A"), eq("sup"), any())).thenReturn(Set.of("suyo"));
+        var s = actor("sup", "A", "SUPERVISOR");
+        assertStatus(() -> svc.changePasswordOf(s, "ajeno", PWD, "r"), HttpStatus.FORBIDDEN);
+        assertStatus(() -> svc.changeEmailOf(s, "ajeno", "x@example.com", "r"), HttpStatus.FORBIDDEN);
+        verify(accounts, never()).save(any());
+        verify(userApi, never()).updateEmail(any(), any());
+    }
+
+    /** Supervisor sobre un condómino con acceso a una unidad de su condominio → se permite. */
+    @Test
+    void supervisorChangesOwnCondomino() {
+        targetIn("suyo", "A", "CONDOMINO");
+        when(boards.residentUserIdsOfSupervisedBoards(eq("A"), eq("sup"), any())).thenReturn(Set.of("suyo"));
+        when(accounts.findById("suyo")).thenReturn(Optional.of(account("suyo", "s@example.com", 1L)));
+        svc.changePasswordOf(actor("sup", "A", "SUPERVISOR"), "suyo", PWD, "r");
+        verify(accounts).save(argThat(a -> "enc".equals(a.passwordHash)));
+    }
+
+    /** S10-05 (S10-REV-03): SUPERVISOR + OPERATIVO en la misma org sigue acotado; con ADMINISTRADOR no. */
+    @Test
+    void supervisorAlsoOperativoIsStillScoped() {
+        targetIn("ajeno", "A", "CONDOMINO");
+        when(boards.residentUserIdsOfSupervisedBoards(eq("A"), eq("sup"), any())).thenReturn(Set.of("suyo"));
+        var s = actor("sup", "A", "SUPERVISOR", "A", "OPERATIVO");
+        assertStatus(() -> svc.changePasswordOf(s, "ajeno", PWD, "r"), HttpStatus.FORBIDDEN);
+        assertStatus(() -> svc.changeEmailOf(s, "ajeno", "x@example.com", "r"), HttpStatus.FORBIDDEN);
+        verify(accounts, never()).save(any());
+        when(accounts.findById("ajeno")).thenReturn(Optional.of(account("ajeno", "a@example.com", 1L)));
+        svc.changePasswordOf(actor("adm", "A", "ADMINISTRADOR", "A", "SUPERVISOR"), "ajeno", PWD, "r");
+        verify(accounts).save(argThat(a -> "enc".equals(a.passwordHash)));
+    }
+
+    /** board-api caído → 503 (fail-closed) y nada cambia. */
+    @Test
+    void supervisorScopeUnavailableIs503() {
+        targetIn("suyo", "A", "CONDOMINO");
+        when(boards.residentUserIdsOfSupervisedBoards(any(), any(), any()))
+                .thenThrow(new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE));
+        assertStatus(() -> svc.changePasswordOf(actor("sup", "A", "SUPERVISOR"), "suyo", PWD, "r"),
+                HttpStatus.SERVICE_UNAVAILABLE);
+        verify(accounts, never()).save(any());
+    }
+
+    /** Administrador y supervisor sobre staff (OPERATIVO): sin consulta a board-api. */
+    @Test
+    void adminAndSupervisorOverStaffDoNotQueryBoards() {
+        targetIn("c1", "A", "CONDOMINO");
+        when(accounts.findById("c1")).thenReturn(Optional.of(account("c1", "c@example.com", 1L)));
+        svc.changePasswordOf(actor("adm", "A", "ADMINISTRADOR"), "c1", PWD, "r");
+        targetIn("op", "A", "OPERATIVO");
+        when(accounts.findById("op")).thenReturn(Optional.of(account("op", "o@example.com", 1L)));
+        svc.changePasswordOf(actor("sup", "A", "SUPERVISOR"), "op", PWD, "r");
+        verifyNoInteractions(boards);
     }
 }

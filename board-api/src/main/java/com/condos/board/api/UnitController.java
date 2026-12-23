@@ -24,6 +24,7 @@ public class UnitController {
 
     private final UnitService units;
     private final BoardService boards; // para resolver orgId del board al crear
+    private final JwtAuth jwtAuth;     // S10-03: dar acceso al crear solo ADMINISTRADOR/SUPERVISOR
 
     // ======== CREATE ========
     @PostMapping("/boards/{boardId}/units")
@@ -33,7 +34,12 @@ public class UnitController {
         @jwtAuth.hasAccessToBoard(authentication, #boardId, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'})
     """)
     public UnitResponse create(@PathVariable String boardId,
-                                @Valid @RequestBody CreateUnitRequest req) {
+                                @Valid @RequestBody CreateUnitRequest req, Authentication authentication) {
+        // S10-03 (ARQ-68): el OPERATIVO puede dar de alta la unidad, pero no darle acceso a nadie
+        if (req.residentUserId() != null && !req.residentUserId().isBlank() && !jwtAuth.isSuperadmin(authentication)
+                && !jwtAuth.hasAccessToBoard(authentication, boardId, java.util.List.of("ADMINISTRADOR", "SUPERVISOR"))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN);
+        }
         var board = boards.get(boardId).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
         var u = units.create(board.orgId, boardId, req.identifier(), req.ownerName(),
                 req.residentUserId(), req.coefficient(), Boolean.TRUE.equals(req.committeeMember()));
@@ -85,6 +91,29 @@ public class UnitController {
         var u = units.update(id, req.identifier(), req.ownerName(), req.residentUserId(), req.coefficient(),
                 req.committeeMember());
         return UnitResponse.from(u);
+    }
+
+    // ======== PERSONAS CON ACCESO (S10-03, ARQ-68) ========
+    public record ResidentReq(String userId) {}
+
+    /** Da acceso a la unidad a una cuenta CONDOMINO de la misma org. 409 si ya hay 4 o ya lo tiene; 400 si no es condómino. */
+    @PostMapping("/units/{id}/residents")
+    @PreAuthorize("""
+        @jwtAuth.isSuperadmin(authentication) or
+        @jwtAuth.hasAccessToUnit(authentication, #id, {'ADMINISTRADOR','SUPERVISOR'})
+    """)
+    public UnitResponse addResident(@PathVariable String id, @RequestBody ResidentReq req) {
+        return UnitResponse.from(units.addResident(id, req == null ? null : req.userId()));
+    }
+
+    /** Retira el acceso a la unidad (la cuenta no se borra). 404 si esa persona no lo tenía. */
+    @DeleteMapping("/units/{id}/residents/{userId}")
+    @PreAuthorize("""
+        @jwtAuth.isSuperadmin(authentication) or
+        @jwtAuth.hasAccessToUnit(authentication, #id, {'ADMINISTRADOR','SUPERVISOR'})
+    """)
+    public UnitResponse removeResident(@PathVariable String id, @PathVariable String userId) {
+        return UnitResponse.from(units.removeResident(id, userId));
     }
 
     // ======== CHANGE STATUS (alta/baja de casa) ========

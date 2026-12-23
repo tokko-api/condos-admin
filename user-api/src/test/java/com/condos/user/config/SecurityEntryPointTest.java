@@ -68,6 +68,9 @@ class SecurityEntryPointTest {
         @GetMapping("/internal/users/names")
         String names() { return "names"; }
 
+        @GetMapping("/internal/users/condominos")
+        String condominos() { return "condominos"; }
+
         @GetMapping("/condos/api/user/internal/users/probe")
         String legacyInternal() { return "legacy"; }
     }
@@ -158,5 +161,13 @@ class SecurityEntryPointTest {
         mvc.perform(get("/internal/users/probe").header("X-Internal-Secret", BOARD_INTERNAL)).andExpect(status().isForbidden());
         mvc.perform(get("/internal/users/names").header("X-Internal-Secret", INTERNAL)).andExpect(status().isForbidden());
         mvc.perform(get("/internal/users/names")).andExpect(status().isUnauthorized());
+    }
+
+    /** S10-03 (ARQ-68): el par board-api también abre GET /internal/users/condominos; el de auth-api no. */
+    @Test
+    void boardPeerReachesCondominos() throws Exception {
+        mvc.perform(get("/internal/users/condominos").header("X-Internal-Secret", BOARD_INTERNAL)).andExpect(status().isOk());
+        mvc.perform(get("/internal/users/condominos").header("X-Internal-Secret", INTERNAL)).andExpect(status().isForbidden());
+        mvc.perform(get("/internal/users/condominos")).andExpect(status().isUnauthorized());
     }
 }

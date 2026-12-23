@@ -49,7 +49,8 @@ public class TaskController {
         // asignar a propósito si así lo decide.
         boolean isStaff = jwtAuth.isSuperadmin(authentication)
                 || jwtAuth.hasAccessToBoard(authentication, boardId, java.util.Set.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO"));
-        String assigneeId = req.assigneeId();
+        // S10-04 (ARQ-48): un condómino no elige responsable (se ignora su assigneeId)
+        String assigneeId = isStaff ? req.assigneeId() : null;
         if (assigneeId == null && !isStaff && board.supervisorUserId != null) {
             assigneeId = board.supervisorUserId;
         }
@@ -133,16 +134,19 @@ public class TaskController {
     // El staff puede editar todo (incluida la asignación). Quien reportó la
     // incidencia (ej. un condómino) solo puede corregir título/descripción:
     // aunque mande assigneeId/dueDate en el body, se ignoran si no es staff.
+    // S10-04 (ARQ-49): solo quien administra la tarea (ADMINISTRADOR/SUPERVISOR de ese board) edita campos; el
+    // OPERATIVO solo cambia el estado (BE-5), aunque la haya reportado. El condómino que la reportó (o, S10-03, otra
+    // persona de su unidad) sigue corrigiendo título y descripción.
     @PutMapping("/tasks/{id}")
     @PreAuthorize("""
         @jwtAuth.isSuperadmin(authentication) or
-        @jwtAuth.hasAccessToTask(authentication, #id, {'ADMINISTRADOR','SUPERVISOR','OPERATIVO'}) or
-        @jwtAuth.isReporterOfTask(authentication, #id)
+        @jwtAuth.hasAccessToTask(authentication, #id, {'ADMINISTRADOR','SUPERVISOR'}) or
+        (@jwtAuth.isReporterOfTask(authentication, #id) and !@jwtAuth.isOperativoOfTask(authentication, #id))
     """)
     public TaskResponse update(@PathVariable String id, @Valid @RequestBody UpdateTaskRequest req,
                                 Authentication authentication) {
         boolean isStaff = jwtAuth.isSuperadmin(authentication)
-                || jwtAuth.hasAccessToTask(authentication, id, java.util.Set.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO"));
+                || jwtAuth.hasAccessToTask(authentication, id, java.util.Set.of("ADMINISTRADOR", "SUPERVISOR"));
         var t = tasks.update(id, req.title(), req.description(),
                 isStaff ? req.assigneeId() : null,
                 isStaff ? req.dueDate() : null);
@@ -214,7 +218,12 @@ public class TaskController {
         // "mis incidencias reportadas" (condómino u operativo): siempre self-scoped,
         // sin importar el rol — nadie puede consultar lo reportado por alguien más.
         if (reportedBy != null) {
-            var result = tasks.listByReporter(orgId, authentication.getName(), status, page, size, sortBy, dir);
+            // S10-03 (ARQ-68): un CONDOMINO también ve lo que reportaron las otras personas de su unidad
+            var housemates = jwtAuth.hasRoleInOrg(authentication, orgId, java.util.Set.of("CONDOMINO"))
+                    ? jwtAuth.housematesByBoard(authentication, orgId) : java.util.Map.<String, java.util.Set<String>>of();
+            // S10-05 (S10-REV-02): lo que reportó un condómino solo de los boards donde sigue teniendo unidad
+            var ownBoards = jwtAuth.reporterBoardScope(authentication, orgId);
+            var result = tasks.listByReporterOrHousemates(orgId, authentication.getName(), ownBoards, housemates, status, page, size, sortBy, dir);
             return result.map(TaskResponse::from);
         }
 
