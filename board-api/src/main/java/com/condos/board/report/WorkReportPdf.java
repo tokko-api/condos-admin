@@ -1,16 +1,7 @@
 package com.condos.board.report;
 
-import com.lowagie.text.Document;
 import com.lowagie.text.Image;
-import com.lowagie.text.PageSize;
-import com.lowagie.text.pdf.BaseFont;
-import com.lowagie.text.pdf.PdfContentByte;
-import com.lowagie.text.pdf.PdfWriter;
 
-import java.awt.Color;
-import java.io.ByteArrayOutputStream;
-import java.io.OutputStream;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Function;
@@ -19,34 +10,16 @@ import java.util.function.Function;
  * S8-03 (BE-8.6): PDF carta vertical según la maqueta §D8.2. Coordenadas absolutas (determinísticas): página 1 con
  * encabezado + resumen + 2 tareas; las siguientes con encabezado corto + 3 tareas; cada tarea en un slot fijo de
  * {@value #SLOT} pt que no se parte entre páginas. Solo negro y grises: se entiende impreso en blanco y negro.
- * Se dibuja dos veces: la primera solo cuenta páginas para el pie "Página i de n".
+ * Se dibuja dos veces: la primera solo cuenta páginas para el pie "Página i de n". S11-06: el marco común (fuentes,
+ * pie, encabezado repetido, tablas) vive en {@link PdfFrame}; este PDF no cambió.
  */
-public final class WorkReportPdf {
+public final class WorkReportPdf extends PdfFrame {
 
-    public static final float W = 612, H = 792, M = 54;
     public static final float SLOT = 207;
-    static final float TOP = H - M;            // 738
-    static final float BOTTOM = M + 12;        // 66: por encima del pie
-    static final float CONTENT_W = W - 2 * M;  // 504
     static final float PHOTO_W = 230, PHOTO_H = 130;
-    static final float ROW = 18;
-
-    static final Color BLACK = new Color(0x00, 0x00, 0x00);
-    static final Color DARK = new Color(0x33, 0x33, 0x33);
-    static final Color MID = new Color(0x66, 0x66, 0x66);
-    static final Color BORDER = new Color(0x99, 0x99, 0x99);
-    static final Color FILL = new Color(0xEE, 0xEE, 0xEE);
-
-    private final BaseFont regular;
-    private final BaseFont bold;
 
     public WorkReportPdf() {
-        try {
-            regular = BaseFont.createFont(BaseFont.HELVETICA, BaseFont.CP1252, BaseFont.NOT_EMBEDDED);
-            bold = BaseFont.createFont(BaseFont.HELVETICA_BOLD, BaseFont.CP1252, BaseFont.NOT_EMBEDDED);
-        } catch (Exception ex) {
-            throw new IllegalStateException("No se pudieron cargar las fuentes del PDF", ex);
-        }
+        super();
     }
 
     /**
@@ -60,60 +33,46 @@ public final class WorkReportPdf {
             byte[] b = photo.apply(kk);
             return b == null ? new byte[0] : b;
         });
-        int pages = draw(r, cached, OutputStream.nullOutputStream(), 0);
-        var out = new ByteArrayOutputStream();
-        draw(r, cached, out, pages);
-        return out.toByteArray();
+        return twoPass("Reporte de trabajo · " + safe(r.board().name()), pass -> draw(r, cached, pass));
     }
 
-    /** Dibuja el documento; devuelve el número de páginas. */
-    private int draw(WorkReport r, Function<String, byte[]> photo, OutputStream os, int total) {
-        Document doc = new Document(PageSize.LETTER, M, M, M, M);
-        try {
-            PdfWriter writer = PdfWriter.getInstance(doc, os);
-            doc.addTitle("Reporte de trabajo · " + safe(r.board().name()));
-            doc.addCreator("Condomina");
-            doc.open();
-            var ctx = new Ctx(writer.getDirectContent(), doc, r, total);
-            ctx.firstPage();
-            int shown = Math.min(r.done().size(), WorkReportService.MAX_PHOTO_TASKS);
-            if (r.done().isEmpty()) {
-                ctx.text(regular, 11, DARK, M, ctx.y - 14, "No se terminaron tareas en este periodo.");
-                ctx.y -= 26;
-            }
-            for (int i = 0; i < shown; i++) {
-                if (ctx.y - SLOT < BOTTOM) ctx.newPage();
-                ctx.slot(r.done().get(i), photo);
-            }
-            // S9-02 (ARQ-54): a lo más MAX_PDF_DONE terminadas en el PDF; el resto se cuenta al final de la lista.
-            int listed = Math.min(r.done().size(), WorkReportService.MAX_PDF_DONE);
-            if (listed > shown) ctx.otherDone(r.done().subList(shown, listed), r.done().size() - listed);
-            ctx.pending();
-            ctx.footer();
-            int n = writer.getPageNumber();
-            doc.close();
-            return n;
-        } catch (RuntimeException ex) {
-            throw ex;
-        } catch (Exception ex) {
-            throw new IllegalStateException("No se pudo generar el PDF", ex);
+    /** Dibuja el documento en la pasada; S11-06: el marco (páginas, pie, tablas) vive en {@link PdfFrame}. */
+    private Ctx draw(WorkReport r, Function<String, byte[]> photo, Pass pass) {
+        var ctx = new Ctx(pass, r);
+        ctx.firstPage();
+        int shown = Math.min(r.done().size(), WorkReportService.MAX_PHOTO_TASKS);
+        if (r.done().isEmpty()) {
+            ctx.text(regular, 11, DARK, M, ctx.y - 14, "No se terminaron tareas en este periodo.");
+            ctx.y -= 26;
         }
+        for (int i = 0; i < shown; i++) {
+            if (ctx.y - SLOT < BOTTOM) ctx.newPage();
+            ctx.slot(r.done().get(i), photo);
+        }
+        // S9-02 (ARQ-54): a lo más MAX_PDF_DONE terminadas en el PDF; el resto se cuenta al final de la lista.
+        int listed = Math.min(r.done().size(), WorkReportService.MAX_PDF_DONE);
+        if (listed > shown) ctx.otherDone(r.done().subList(shown, listed), r.done().size() - listed);
+        ctx.pending();
+        return ctx;
     }
 
     /** Estado de dibujo de una pasada. */
-    private final class Ctx {
-        final PdfContentByte cb;
-        final Document doc;
+    private final class Ctx extends Page {
         final WorkReport r;
-        final int total;
-        int page = 1;
-        float y;
 
-        Ctx(PdfContentByte cb, Document doc, WorkReport r, int total) {
-            this.cb = cb;
-            this.doc = doc;
+        Ctx(Pass pass, WorkReport r) {
+            super(pass);
             this.r = r;
-            this.total = total;
+        }
+
+        @Override
+        protected String runningHeader() {
+            return safe(r.board().name()) + " · Reporte de trabajo · " + SpanishDates.periodShort(r.from(), r.to());
+        }
+
+        @Override
+        protected String footerText() {
+            return "Generado el " + SpanishDates.dateTime(r.generatedAt()) + " por " + safe(r.generatedByName());
         }
 
         void firstPage() {
@@ -142,27 +101,6 @@ public final class WorkReportPdf {
             text(regular, 10, DARK, M, by - 18, sentence);
             text(bold, 13, BLACK, M, by - 42, "Trabajo realizado");
             y = by - 50; // 2 slots de 207 caben hasta el pie
-        }
-
-        void newPage() {
-            footer();
-            doc.newPage();
-            page++;
-            String head = safe(r.board().name()) + " · Reporte de trabajo · " + SpanishDates.periodShort(r.from(), r.to());
-            text(regular, 9, MID, M, TOP - 9, fit(regular, 9, head, CONTENT_W));
-            line(TOP - 16);
-            y = TOP - 24;
-        }
-
-        void footer() {
-            cb.setColorStroke(BORDER);
-            cb.setLineWidth(0.5f);
-            cb.moveTo(M, M);
-            cb.lineTo(W - M, M);
-            cb.stroke();
-            text(regular, 9, MID, M, M - 14, fit(regular, 9, "Generado el " + SpanishDates.dateTime(r.generatedAt()) + " por "
-                    + safe(r.generatedByName()), CONTENT_W - 90));
-            textRight(regular, 9, MID, W - M, M - 14, "Página " + page + " de " + Math.max(total, page));
         }
 
         /** Tarea terminada en su slot fijo de 207 pt. */
@@ -266,58 +204,6 @@ public final class WorkReportPdf {
             y -= 26;
         }
 
-        void header(float[] cols, String[] labels) {
-            for (int i = 0; i < cols.length; i++) text(bold, 9, BLACK, cols[i] + 4, y - 13, labels[i]);
-            cb.setColorStroke(BORDER);
-            cb.setLineWidth(0.75f);
-            cb.moveTo(M, y - ROW);
-            cb.lineTo(W - M, y - ROW);
-            cb.stroke();
-            y -= ROW;
-        }
-
-        void row(float[] cols, float[] widths, int i, String... cells) {
-            if (i % 2 == 0) {
-                cb.setColorFill(FILL);
-                cb.rectangle(M, y - ROW, CONTENT_W, ROW);
-                cb.fill();
-            }
-            for (int c = 0; c < cells.length; c++) text(regular, 9, BLACK, cols[c] + 4, y - 13, fit(regular, 9, cells[c], widths[c] - 4));
-            y -= ROW;
-        }
-
-        void box(float x, float by, float w, float h, boolean filled) {
-            cb.setLineWidth(0.75f);
-            cb.setColorStroke(BORDER);
-            if (filled) {
-                cb.setColorFill(FILL);
-                cb.rectangle(x, by, w, h);
-                cb.fillStroke();
-            } else {
-                cb.rectangle(x, by, w, h);
-                cb.stroke();
-            }
-        }
-
-        void line(float ly) {
-            cb.setColorStroke(BORDER);
-            cb.setLineWidth(0.75f);
-            cb.moveTo(M, ly);
-            cb.lineTo(W - M, ly);
-            cb.stroke();
-        }
-
-        void text(BaseFont f, float size, Color c, float x, float ty, String s) { show(f, size, c, x, ty, s, PdfContentByte.ALIGN_LEFT); }
-        void textRight(BaseFont f, float size, Color c, float x, float ty, String s) { show(f, size, c, x, ty, s, PdfContentByte.ALIGN_RIGHT); }
-        void textCenter(BaseFont f, float size, Color c, float x, float ty, String s) { show(f, size, c, x, ty, s, PdfContentByte.ALIGN_CENTER); }
-
-        void show(BaseFont f, float size, Color c, float x, float ty, String s, int align) {
-            cb.beginText();
-            cb.setFontAndSize(f, size);
-            cb.setColorFill(c);
-            cb.showTextAligned(align, s, x, ty, 0);
-            cb.endText();
-        }
     }
 
     /**
@@ -348,54 +234,5 @@ public final class WorkReportPdf {
         if (d < 1) return "menos de 1 día";
         long n = Math.round(d);
         return n == 1 ? "1 día" : n + " días";
-    }
-
-    /** Texto plano seguro para WinAnsi: sin controles; los caracteres fuera de CP1252 se reemplazan. */
-    static String safe(String s) {
-        if (s == null) return "";
-        StringBuilder sb = new StringBuilder();
-        java.nio.charset.CharsetEncoder enc = java.nio.charset.Charset.forName("windows-1252").newEncoder();
-        s.codePoints().forEach(cp -> {
-            if (Character.isISOControl(cp) || Character.getType(cp) == Character.FORMAT) { sb.append(' '); return; }
-            String ch = new String(Character.toChars(cp));
-            sb.append(enc.canEncode(ch) ? ch : "?");
-        });
-        return sb.toString().replaceAll("\\s+", " ").trim();
-    }
-
-    /** Recorta a una línea con "…" si no cabe. */
-    String fit(BaseFont f, float size, String s, float max) {
-        if (f.getWidthPoint(s, size) <= max) return s;
-        String e = "…";
-        int lo = 0, hi = s.length();
-        while (lo < hi) {
-            int mid = (lo + hi + 1) / 2;
-            if (f.getWidthPoint(s.substring(0, mid).trim() + e, size) <= max) lo = mid; else hi = mid - 1;
-        }
-        return s.substring(0, lo).trim() + e;
-    }
-
-    /** Ajusta a {@code lines} renglones; el último con "…" si sobra texto. */
-    List<String> wrap(BaseFont f, float size, String s, float max, int lines) {
-        List<String> out = new ArrayList<>();
-        if (s.isBlank()) return out;
-        String[] words = s.split(" ");
-        String cur = "";
-        int i = 0;
-        while (i < words.length) {
-            String next = cur.isEmpty() ? words[i] : cur + " " + words[i];
-            if (f.getWidthPoint(next, size) <= max) { cur = next; i++; continue; }
-            if (cur.isEmpty()) { cur = fit(f, size, words[i], max); i++; }
-            out.add(cur);
-            cur = "";
-            if (out.size() == lines) break;
-        }
-        if (out.size() < lines && !cur.isEmpty()) {
-            out.add(cur);
-        } else if (i < words.length && !out.isEmpty()) {
-            String last = out.remove(out.size() - 1);
-            out.add(fit(f, size, last + " " + String.join(" ", java.util.Arrays.copyOfRange(words, i, words.length)), max));
-        }
-        return out;
     }
 }

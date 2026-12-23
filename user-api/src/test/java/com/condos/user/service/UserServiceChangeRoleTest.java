@@ -79,6 +79,24 @@ class UserServiceChangeRoleTest {
         assertThat(res.orgs()).singleElement().satisfies(o -> assertThat(o.role()).isEqualTo("SUPERVISOR"));
         assertThat(u.getOrgAssignments()).hasSize(1);
         verify(repo).save(u);
+        verify(authApi).revokeSessions("t"); // S11-02 (ARQ-36)
+    }
+
+    /** S11-02 (ARQ-36): si auth-api no revoca, 503 y el rol NO cambia; el mismo rol no cierra sesiones. */
+    @Test
+    void changeRoleFailsClosedWhenRevocationFailsAndSameRoleIsNoOp() {
+        var u = userIn(A, UserRole.OPERATIVO);
+        when(repo.findById("t")).thenReturn(Optional.of(u));
+        doThrow(new RuntimeException("auth-api caído")).when(authApi).revokeSessions("t");
+
+        assertThatThrownBy(() -> service.changeRole("t", A, "SUPERVISOR"))
+                .isInstanceOf(ResponseStatusException.class)
+                .satisfies(e -> assertThat(statusOf(e)).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+        assertThat(u.getOrgAssignments().get(0).role).isEqualTo(UserRole.OPERATIVO);
+        verify(repo, never()).save(any());
+
+        service.changeRole("t", A, "operativo");
+        verify(authApi, times(1)).revokeSessions("t"); // solo el intento anterior
     }
 
     @Test

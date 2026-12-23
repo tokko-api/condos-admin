@@ -29,7 +29,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @TestPropertySource(properties = {
         "app.security.jwt.secret=test-secret-test-secret-test-secret-123456",
         "app.security.jwt.issuer=condos-test",
-        "app.security.jwt.expires-minutes=5"})
+        "app.security.jwt.expires-minutes=5",
+        "internal.billing-board.secret=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"})
 class StaleSessionTokenTest {
 
     @Configuration

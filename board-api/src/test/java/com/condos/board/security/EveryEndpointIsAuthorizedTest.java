@@ -79,6 +79,6 @@ class EveryEndpointIsAuthorizedTest {
                 assertThat(pre.value()).isEqualTo(expected);
             }
         }
-        assertThat(n).isEqualTo(9);
+        assertThat(n).isEqualTo(7); // S11-05 (ARQ-62): sin /export/xlsx ni /export/pdf
     }
 }

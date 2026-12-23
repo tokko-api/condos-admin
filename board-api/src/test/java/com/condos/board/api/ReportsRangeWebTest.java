@@ -30,15 +30,13 @@ class ReportsRangeWebTest {
     void setUp() {
         svc = mock(BoardReportsService.class);
         when(svc.buildCsv(any(), any(), any(), any())).thenReturn("x");
-        when(svc.buildXlsx(any(), any(), any(), any())).thenReturn(new byte[0]);
-        when(svc.buildPdf(any(), any(), any(), any())).thenReturn(new byte[0]);
         mvc = MockMvcBuilders.standaloneSetup(new ReportsController(svc, mock(JwtAuth.class)))
                 .setControllerAdvice(new CodedExceptionHandler())
                 .build();
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "/export/csv", "/export/xlsx", "/export/pdf"})
+    @ValueSource(strings = {"", "/export/csv"})
     void toBeforeFromIs400(String path) throws Exception {
         mvc.perform(get(BASE + path).param("orgId", "A").param("from", "2026-12-31").param("to", "2026-12-01"))
                 .andExpect(status().isBadRequest())
@@ -48,7 +46,7 @@ class ReportsRangeWebTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "/export/csv", "/export/xlsx", "/export/pdf"})
+    @ValueSource(strings = {"", "/export/csv"})
     void hugeRangeIs400(String path) throws Exception {
         mvc.perform(get(BASE + path).param("orgId", "A").param("from", "0001-01-01").param("to", "9999-12-31"))
                 .andExpect(status().isBadRequest())
@@ -62,11 +60,20 @@ class ReportsRangeWebTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"", "/export/csv", "/export/xlsx", "/export/pdf"})
+    @ValueSource(strings = {"", "/export/csv"})
     void rangeUpTo366DaysAndSingleDayAreAccepted(String path) throws Exception {
         mvc.perform(get(BASE + path).param("orgId", "A").param("from", "2026-01-01").param("to", "2027-01-02"))
                 .andExpect(status().isOk());
         mvc.perform(get(BASE + path).param("orgId", "A").param("from", "2026-12-01").param("to", "2026-12-01"))
                 .andExpect(status().isOk());
+    }
+
+    /** S11-05 (ARQ-62): las exportaciones XLSX/PDF del servidor ya no existen (ninguna pantalla las usaba) → 404. */
+    @ParameterizedTest
+    @ValueSource(strings = {"/export/xlsx", "/export/pdf"})
+    void xlsxAndPdfExportsAreGone(String path) throws Exception {
+        mvc.perform(get(BASE + path).param("orgId", "A").param("from", "2026-12-01").param("to", "2026-12-31"))
+                .andExpect(status().isNotFound());
+        verifyNoInteractions(svc);
     }
 }

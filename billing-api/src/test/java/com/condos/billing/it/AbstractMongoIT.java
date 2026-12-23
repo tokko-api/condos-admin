@@ -29,6 +29,8 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
                 "app.security.jwt.secret=it-secret-it-secret-it-secret-it-secret-1234",
                 "spring.profiles.active=it",
                 "internal.board.secret=it-board-internal-secret-0123456789",
+                // S11-06: par board-api -> billing-api (reporte financiero)
+                "internal.billing-board.secret=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "board.api.internal-url=http://127.0.0.1:9",
                 // S4-02: el verificador de ver necesita URL y secreto del par para arrancar (no se llama en estos IT)
                 "auth.api.internal-url=http://127.0.0.1:9",

@@ -37,7 +37,14 @@ public class TaskService {
 
     public Task create(String orgId, String boardId, String title, String description,
                        String assigneeId, String dueDate, String reportedBy) {
+        return create(orgId, boardId, title, description, assigneeId, dueDate, reportedBy, null);
+    }
+
+    /** S11-03 (ARQ-70): {@code unitId} ya validado por el controller (unidad del condómino en ese board). */
+    public Task create(String orgId, String boardId, String title, String description,
+                       String assigneeId, String dueDate, String reportedBy, String unitId) {
         Task t = Task.newTask(orgId, boardId, title, description, assigneeId, parseDueDate(dueDate), reportedBy);
+        t.setUnitId(unitId);
         return repo.save(t);
     }
 
@@ -142,44 +149,22 @@ public class TaskService {
     }
 
     /**
-     * S10-03 (ARQ-68): "mis incidencias" del condómino = las que reportó él y, en cada board donde comparte unidad, las que
-     * reportaron las otras personas de esa unidad ({@code housematesByBoard}: boardId → ids). Sin compañeros → igual que
-     * {@link #listByReporter}.
+     * S11-03 (ARQ-70): "mis incidencias" = las de las unidades a las que hoy tengo acceso ({@code unitIds}, por
+     * {@code unitId} de la tarea, sin importar quién de la unidad la reportó) y, si {@code reporter} != null (personal de
+     * la org), además lo que reportó esa persona. {@code boardId} != null limita a ese condominio (S11-02, ARQ-66).
+     * Una incidencia sin unitId reportada por un condómino (legado no resoluble) ya no sale aquí: la ve el personal.
      */
-    public Page<Task> listByReporterOrHousemates(String orgId, String me, java.util.Map<String, java.util.Set<String>> housematesByBoard,
-                                                 TaskStatus status, int page, int size, String sortBy, Sort.Direction dir) {
-        return listByReporterOrHousemates(orgId, me, null, housematesByBoard, status, page, size, sortBy, dir);
-    }
-
-    /**
-     * S10-05 (S10-REV-02): {@code ownBoards} != null limita lo reportado por {@code me} a esos boards (los de un condómino
-     * que ya no está en una unidad dejan de aparecer); {@code null} = sin límite (personal de la org).
-     */
-    public Page<Task> listByReporterOrHousemates(String orgId, String me, java.util.Set<String> ownBoards,
-                                                 java.util.Map<String, java.util.Set<String>> housematesByBoard,
-                                                 TaskStatus status, int page, int size, String sortBy, Sort.Direction dir) {
-        boolean noHousemates = housematesByBoard == null || housematesByBoard.isEmpty();
-        if (ownBoards == null && (noHousemates || mongo == null)) {
-            return listByReporter(orgId, me, status, page, size, sortBy, dir);
-        }
+    public Page<Task> listReportedOrOfUnits(String orgId, String reporter, java.util.Collection<String> unitIds, String boardId,
+                                            TaskStatus status, int page, int size, String sortBy, Sort.Direction dir) {
         var pageable = PageRequest.of(page, size, Sort.by(dir, sortBy));
-        if (mongo == null) {
-            // sin MongoTemplate (tests unitarios): filtra en memoria lo propio por board
-            var all = listByReporter(orgId, me, status, 0, Integer.MAX_VALUE, sortBy, dir).getContent().stream()
-                    .filter(t -> ownBoards.contains(t.getBoardId())).toList();
-            int from = (int) Math.min(pageable.getOffset(), all.size());
-            return new PageImpl<>(all.subList(from, Math.min(from + size, all.size())), pageable, all.size());
-        }
         java.util.List<Criteria> ors = new java.util.ArrayList<>();
-        if (ownBoards == null) ors.add(Criteria.where("reportedBy").is(me));
-        else if (!ownBoards.isEmpty()) ors.add(Criteria.where("reportedBy").is(me).and("boardId").in(ownBoards));
-        if (housematesByBoard == null) housematesByBoard = java.util.Map.of();
-        housematesByBoard.forEach((boardId, ids) -> ors.add(Criteria
-                .where("boardId").is(boardId).and("reportedBy").in(ids)));
+        if (reporter != null) ors.add(Criteria.where("reportedBy").is(reporter));
+        if (unitIds != null && !unitIds.isEmpty()) ors.add(Criteria.where("unitId").in(unitIds));
         if (ors.isEmpty()) return new PageImpl<>(java.util.List.of(), pageable, 0);
-        var c = Criteria.where("orgId").is(orgId)
-                .orOperator(ors.toArray(new Criteria[0]));
+        var c = Criteria.where("orgId").is(orgId).orOperator(ors.toArray(new Criteria[0]));
+        if (boardId != null) c = c.and("boardId").is(boardId);
         if (status != null) c = c.and("status").is(status);
+        if (mongo == null) throw new IllegalStateException("listReportedOrOfUnits requiere MongoTemplate");
         var q = new Query(c);
         long total = mongo.count(q, Task.class);
         var list = mongo.find(q.with(pageable), Task.class);

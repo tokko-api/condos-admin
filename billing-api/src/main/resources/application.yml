@@ -41,6 +41,9 @@ board:
 internal:
   board:
     secret: ${INTERNAL_BOARD_SECRET}
+  # S11-06 (BE-11.6-1): secreto del par board-api -> billing-api (reporte financiero), SIN default (>= 24 bytes).
+  billing-board:
+    secret: ${INTERNAL_BILLING_BOARD_SECRET}
 
 user:
   api:

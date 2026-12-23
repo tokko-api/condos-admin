@@ -35,6 +35,7 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
 | `INTERNAL_AUTH_BOARD_SECRET` | `openssl rand -hex 32` | board-api → auth-api | S4 |
 | `INTERNAL_AUTH_BILLING_SECRET` | `openssl rand -hex 32` | billing-api → auth-api | S4 |
 | `INTERNAL_USER_BOARD_SECRET` | `openssl rand -hex 32` | board-api → user-api (nombres del reporte y la bitácora) | S8 |
+| `INTERNAL_BILLING_BOARD_SECRET` | `openssl rand -hex 32` | board-api → billing-api (cifras del reporte financiero; billing no arranca sin él) | S11 |
 | `S3_ACCESS_KEY` / `S3_SECRET_KEY` | panel de DO: llave **Limited access** solo al bucket de adjuntos (§6) | board-api | S2 |
 | `S3_ENDPOINT` / `S3_REGION` / `S3_BUCKET` | región de Spaces y bucket **privado** con versionado | board-api | S2 |
 | `MAILGUN_API_KEY` / `MAILGUN_DOMAIN` | API key **nueva** de solo envío, restringida al dominio (revocar la anterior) | billing-api | S2 |
@@ -53,7 +54,18 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
 - [ ] `deploy/mongo/migrate-users.sh`: lo corre `deploy.sh` (y `rollback.sh`/`restore.sh`) **después** de levantar `mongo` y
   **antes** de las APIs; es idempotente. A mano: `sudo /opt/condos/deploy/mongo/migrate-users.sh`. Debe terminar sin
   "usuarios de condos que no son de servicio" (si aparece el usuario compartido anterior, bórralo: §5.1). R: DO.
-- [ ] Prueba negativa del rol de board-api: `deleteMany` en `payment_info_audit` y en `task_events` → código `13`. R: DO/SEC.
+- [ ] Prueba negativa del rol de board-api: `deleteMany` en `payment_info_audit`, `task_events`, `board_opening_balances` y
+  `board_opening_balance_audit` → código `13`. R: DO/SEC.
+- [ ] **S11-06 (CF-016) — reporte financiero y saldo inicial.** Secreto nuevo `INTERNAL_BILLING_BOARD_SECRET` (★1; sin él el
+  compose no valida y billing-api no arranca). Colecciones nuevas de board-api: `board_opening_balances` (find/insert/update,
+  **sin** remove: el saldo inicial se corrige, no se borra) y `board_opening_balance_audit` (solo inserción: quién, cuándo,
+  monto y fecha anteriores y nuevos). Las crea en el rol `migrate-users.sh`, que corre `deploy.sh`; sin esa corrida, registrar
+  el saldo inicial falla con código 13. Índices nuevos de billing (al arrancar): `ix_payment_org_board_recon_reconciledAt` y
+  `ix_expense_org_board_status_period`. El endpoint interno `GET /internal/billing/boards/{id}/financial-month` no lo enruta
+  Traefik (compose-smoke: 404 desde internet, 200 solo con el secreto del par). **Rollback:** la versión previa ignora ambas
+  colecciones; al volver, el saldo inicial sigue ahí. R: DO/SEC.
+- [ ] **S11-01 (ARQ-09)** — `sudo /opt/condos/deploy/mongo/arq09-audit.sh` → `hallazgos=0 corregibles=0` (con D3). Si la base
+  trae datos (migración o restauración): reporte → `backup.sh` → `--apply` → reporte otra vez (§5). R: DO/SEC.
 - [ ] **S10-03 (ARQ-68) — personas con acceso por unidad.** No hay script que correr: al arrancar, board-api
   (`UnitResidentsMigration`) copia `units.residentUserId` (una persona) a la lista `units.residentUserIds` (máx. 4) cuando
   falta; es idempotente (la 2.ª corrida modifica 0) y no toca unidades sin residente. Log esperado la primera vez:
@@ -63,6 +75,15 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
   se recupera al primero y las personas 2–4 de esas unidades pierden el acceso (fail-closed, sin fuga). Después de un
   rollback y de regresar: revisar las unidades con una sola persona y volver a dar acceso a quien falte (S10-REV-09). Verificación:
   `db.units.countDocuments({residentUserId:{$type:"string"}, residentUserIds:{$exists:false}})` → `0`. R: DO.
+- [ ] **S11-03 (ARQ-70) — unidad en las incidencias del condómino.** No hay script que correr: al arrancar, board-api
+  (`TaskUnitMigration`) pone `tasks.unitId` a cada incidencia que no lo tiene cuando quien la reportó tiene **exactamente
+  una** unidad en ese condominio (misma org). Idempotente (solo toca documentos sin `unitId`). Log esperado la primera vez:
+  `S11-03: N incidencia(s) con unidad resuelta por quien la reportó` (con la base vacía de D3 no aparece). Las que no se
+  resuelven (quien reportó ya salió de la unidad, tiene varias en ese condominio, o es personal) quedan sin unidad: las ve
+  **solo el personal**; el condómino deja de verlas (fail-closed). Desde esta versión "las de mi unidad" = `unitId`, así que
+  quien sale de la unidad pierde el acceso y las demás personas las siguen viendo. **Rollback:** la versión previa ignora
+  `unitId` (vuelve a "lo que reporté + compañeros por board") sin fugas; al regresar, lo creado en medio sigue con su unidad.
+  Verificación: `db.tasks.countDocuments({unitId:null, reportedBy:{$type:"string"}})` = incidencias que solo ve el personal. R: DO.
 - [ ] **S10-01/S10-03 — llamadas nuevas entre servicios (sin secretos nuevos):** auth-api → board-api con el token del
   supervisor (`BOARD_API_URL`, ya en el compose; fail-closed 503) y board-api → user-api `GET /internal/users/condominos`
   con el `INTERNAL_USER_BOARD_SECRET` existente. R: DO.
@@ -180,8 +201,9 @@ S# cp deploy/env.prod.example .env && chmod 600 .env && nano .env
 Generar cada valor con el comando indicado en la plantilla (`openssl rand -hex 32` para contraseñas de
 Mongo/MinIO —hex evita caracteres que rompen URIs—, `openssl rand -base64 48` para `JWT_SECRET`).
 `INTERNAL_AUTH_USER_SECRET` ≠ `INTERNAL_BOARD_SECRET` ≠ `INTERNAL_AUTH_TENANT_SECRET` ≠ `INTERNAL_AUTH_BOARD_SECRET` ≠
-`INTERNAL_AUTH_BILLING_SECRET` ≠ `INTERNAL_USER_BOARD_SECRET` (S4-02: `INTERNAL_AUTH_{TENANT,BOARD,BILLING}_SECRET` son
-obligatorios; **S8: `INTERNAL_USER_BOARD_SECRET` (board-api → user-api) es nuevo y obligatorio**; sin ellos el compose no valida).
+`INTERNAL_AUTH_BILLING_SECRET` ≠ `INTERNAL_USER_BOARD_SECRET` ≠ `INTERNAL_BILLING_BOARD_SECRET` (S4-02: `INTERNAL_AUTH_{TENANT,BOARD,BILLING}_SECRET` son
+obligatorios; **S8: `INTERNAL_USER_BOARD_SECRET` (board-api → user-api) es nuevo y obligatorio**; **S11: `INTERNAL_BILLING_BOARD_SECRET`
+(board-api → billing-api) también**; sin ellos el compose no valida).
 **S5-04 (ARQ-26):** un usuario de Mongo **por servicio** (`MONGO_{AUTH,USER,TENANT,BOARD,BILLING}_API_USER` / `_PASSWORD`):
 usuarios distintos, solo alfanuméricos (`<servicio>` + `openssl rand -hex 4`) y contraseñas `openssl rand -hex 32`. El compose
 arma la URI de cada servicio (`replicaSet=rs0&authSource=condos`); `APP_MONGO_*` y `SPRING_DATA_MONGODB_URI` ya no se usan
@@ -196,9 +218,19 @@ S# API_TAG=v0.2.0 WEB_TAG=v0.2.0 docker compose -p condos --env-file .env -f dep
 ```
 
 ## 5. Base de datos (D3: vacía) y replica set
-> **Auditoría ARQ-09 (`scripts/audit/arq09-audit`): FUERA de alcance por D3** (decisión del PO, 2026-12-15). La base de
-> prod es **vacía** y no se migran datos, así que no hay `orgId` ni membresías legados que auditar. Si algún día se migra una
-> org (D3 opción c), el script vuelve al backlog como requisito previo de esa migración.
+> **Auditoría ARQ-09 (S11-01): `deploy/mongo/arq09-audit.sh`.** Con D3 (base vacía) no hay nada legado y el reporte debe
+> salir en ceros; es **obligatoria** antes de redesplegar sobre una base con datos (migrar una org, D3 opción c, o restaurar
+> un respaldo anterior a S1-04). Revisa billing (`charges`, `payments`, `expenses`, `fee_schedules`, `unit_credits`) cuyo
+> `orgId` ≠ el del board y membresías inyectadas (SUPERADMIN fuera de la org técnica `000…0`; asignaciones a orgs que no
+> existen en `tenants`). Sin contraseñas en argv (el `.js` llega por stdin y usa `process.env` del contenedor mongo).
+> Idempotente: la segunda corrida da `corregibles=0`.
+- [ ] Auditoría ARQ-09 en modo reporte (sale con `3` si hay algo corregible). Si hay hallazgos: `backup.sh`, luego
+  `--apply` (corrige `orgId` y quita el SUPERADMIN inyectado; sube `accountVersion` de esos perfiles = cierra sus sesiones)
+  y otra vez en modo reporte. Lo de "solo reporte" (documentos sin board, orgs inexistentes) se decide a mano. R: DO/SEC.
+```bash
+S# /opt/condos/deploy/mongo/arq09-audit.sh            # "ARQ-09 RESUMEN hallazgos=0 corregibles=0" con D3
+S# /opt/condos/deploy/mongo/arq09-audit.sh --apply    # solo si el reporte tuvo corregibles > 0 (después de backup.sh)
+```
 - [ ] Volúmenes **nuevos** (droplet nuevo: `docker volume ls` sin `condos_mongo_data` antes del primer deploy). R: DO.
 - [ ] Tras el primer deploy (§9): replica set con keyfile y auth, un usuario por servicio con su rol limitado, sin puerto publicado. R: DO.
 ```bash
@@ -378,11 +410,10 @@ CONTAINER_ENGINE=podman deploy/restore.sh --verify ~/CondominaBackups/files/<arc
 
 ## 8. Borde: Traefik, TLS, headers, CORS y superficie
 - [ ] DNS de prueba: en el Mac, `/etc/hosts` con `<IP> api.condosadmin.site condosadmin.site` para validar antes del corte (§10). R: DO.
-- [ ] **Traefik en la última 3.x fijada por digest** (S2-SEC-05, S3-09/ARQ-18): `traefik:v3.8.2@sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968`
-  (índice multi-arquitectura; la imagen oficial `v3.8.2` se **reconstruyó** el 2026-12-16 sobre alpine 3.25, por eso cambia
-  el digest frente al del 2026-12-15 `2726…`). Verificada el 2026-12-16 con `docker buildx imagetools inspect traefik:v3.8.2`
-  (v3.8.2 sigue siendo el último parche 3.x) y probada con `compose-smoke` (404 de `/internal` y Swagger, 400 de `%2F`/`%3B`/`%5C`,
-  headers, `sniStrict`, límite de login 429).
+- [ ] **Traefik en la última 3.x fijada por digest** (S2-SEC-05, S3-09/ARQ-18, S11-01): `traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09`
+  (índice multi-arquitectura). Verificada el 2026-12-23: `docker buildx imagetools inspect traefik:v3` da el mismo digest
+  y la etiqueta `org.opencontainers.image.version=v3.8.3` (no existen `v3.8.4` ni `v3.9`); probada con `compose-smoke`
+  (404 de `/internal` y Swagger, 400 de `%2F`/`%3B`/`%5C`, headers, `sniStrict`, límite de login 429).
   Antes del go-live, revisar si hay un parche 3.8.x más nuevo; si lo hay, actualizar **tag y digest juntos**
   (`docker buildx imagetools inspect traefik:v3.8.x`), correr `compose-smoke` y anotar la versión. R: DO. Versión en prod: ________
 - [ ] Traefik rechaza rutas con caracteres codificados (`encodedCharacters.*=false`) y borra cabeceras alias (`aliasHeadersStrategy=delete`). R: SEC.

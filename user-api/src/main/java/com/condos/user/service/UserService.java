@@ -279,6 +279,12 @@ public class UserService {
                 .findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "User not assigned to org"));
 
+        if (assignment.role == newRole) {             // no-op: no cierra sesiones sin necesidad
+            return toSummary(up);
+        }
+        // S11-02 (ARQ-36): el token lleva el rol; cambiarlo sube accountVersion y cierra sus sesiones ANTES de guardar
+        // (si auth-api no confirma → 503 y el rol no cambia: fail-closed, igual que suspender).
+        revokeSessions(up.getId());
         assignment.role = newRole;
 
         repo.save(up);

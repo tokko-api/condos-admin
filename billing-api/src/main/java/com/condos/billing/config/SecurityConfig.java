@@ -1,5 +1,8 @@
 package com.condos.billing.config;
 
+import com.condos.billing.api.internal.InternalFinancialMonthController;
+import com.condos.shared.security.InternalSecretFilter;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -25,7 +28,11 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain securityFilterChain(HttpSecurity http,
+                                                   @Value("${internal.billing-board.secret:}") String boardSecret) throws Exception {
+        // S11-06 (BE-11.6-1): primer endpoint interno de billing (board-api -> billing-api, reporte financiero). Falla al
+        // arrancar si INTERNAL_BILLING_BOARD_SECRET falta o tiene < 24 bytes; comparación en tiempo constante.
+        var internalFilter = InternalSecretFilter.ofPeers(java.util.Map.of(InternalFinancialMonthController.PEER, boardSecret));
         http
                 .csrf(csrf -> csrf.disable())
                 .cors(Customizer.withDefaults())
@@ -38,9 +45,15 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         // S2-11 (S2-SEC-04): solo health; el resto de /actuator queda autenticado (y en prod no se expone)
                         .requestMatchers("/health", "/actuator/health", "/actuator/health/**").permitAll()
+                        // S11-06: internos solo con el secreto del par board-api; Traefik no enruta /internal.
+                        .requestMatchers(HttpMethod.GET, "/internal/billing/boards/*/financial-month")
+                                .hasAuthority(InternalSecretFilter.peerAuthority(InternalFinancialMonthController.PEER))
+                        .requestMatchers("/internal/**", "/internal").denyAll()
+                        .requestMatchers("/condos/api/*/internal/**").denyAll()
                         .anyRequest().authenticated()
                 )
 
+                .addFilterBefore(internalFilter, AnonymousAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthFilter, AnonymousAuthenticationFilter.class);
 
         return http.build();

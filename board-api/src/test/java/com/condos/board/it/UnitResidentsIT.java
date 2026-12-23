@@ -130,21 +130,55 @@ class UnitResidentsIT {
         assertThat(jwt.isRequesterOfReservation(auth("c-tenant"), other.getId())).isFalse();
         assertThat(jwt.isRequesterOfReservation(auth("c-other"), res.getId())).isFalse();
 
-        // incidencias: lo que reportó el propietario en ese board lo ve el inquilino; lo del vecino no
-        var t1 = tasks.save(Task.newTask("A", board, "Fuga", null, null, null, "c-owner"));
-        var t2 = tasks.save(Task.newTask("A", board, "Ruido", null, null, null, "c-other"));
-        var t3 = tasks.save(Task.newTask("A", otherBoard, "Bache", null, null, null, "c-owner")); // otro board: no compartido
+        // incidencias (S11-03, ARQ-70): por la unidad de la incidencia; lo de la otra unidad o de otro board, no
+        var t1 = tasks.save(withUnit(Task.newTask("A", board, "Fuga", null, null, null, "c-owner"), u1));
+        var t2 = tasks.save(withUnit(Task.newTask("A", board, "Ruido", null, null, null, "c-other"), u2));
+        var t3 = tasks.save(Task.newTask("A", otherBoard, "Bache", null, null, null, "c-owner")); // sin unidad: solo staff
         var ts = new TaskService(tasks, mongo);
-        var seen = ts.listByReporterOrHousemates("A", "c-tenant", jwt.housematesByBoard(auth("c-tenant"), "A"),
-                null, 0, 50, "createdAt", Sort.Direction.ASC).map(Task::getId).getContent();
-        assertThat(seen).containsExactly(t1.getId());
+        assertThat(listMine(ts, "c-tenant", null)).containsExactly(t1.getId());
         assertThat(jwt.isReporterOfTask(auth("c-tenant"), t1.getId())).isTrue();
         assertThat(jwt.isReporterOfTask(auth("c-tenant"), t2.getId())).isFalse();
         assertThat(jwt.isReporterOfTask(auth("c-tenant"), t3.getId())).isFalse();
+        assertThat(jwt.isReporterOfTask(auth("c-owner"), t3.getId())).isFalse(); // legado sin unidad -> solo el personal
+    }
+
+    private static Task withUnit(Task t, String unitId) {
+        t.setUnitId(unitId);
+        return t;
+    }
+
+    /** Igual que GET /tasks?reportedBy=me del controller (S11-03). */
+    private List<String> listMine(TaskService ts, String sub, String boardId) {
+        Authentication a = sub.startsWith("op-") ? staff(sub, "OPERATIVO") : auth(sub);
+        String reporter = jwt.isStaffOfOrg(a, "A") ? sub : null;
+        return ts.listReportedOrOfUnits("A", reporter, jwt.myUnitIds(a, "A", boardId), boardId, null, 0, 50, "createdAt",
+                Sort.Direction.ASC).map(Task::getId).getContent();
     }
 
     private MongoRepositoryFactory f() {
         return new MongoRepositoryFactory(mongo);
+    }
+
+    /** S11-02 (ARQ-66, CO-REV-04): reservar y consultar disponibilidad solo con una unidad del condominio del área. */
+    @Test
+    void reservationUnitMustBelongToTheAmenityBoard() {
+        String uA = service.create("A", board, "R-1", null, "c-two", null, false).getId();
+        String uB = service.create("A", otherBoard, "R-2", null, "c-two", null, false).getId(); // misma persona, otro condominio
+        String uOther = service.create("A", board, "R-3", null, "c-neighbor", null, false).getId();
+        var amenity = new Amenity(); amenity.setOrgId("A"); amenity.setBoardId(board); amenity.setName("Alberca");
+        String am = f().getRepository(AmenityRepository.class).save(amenity).getId();
+
+        assertThat(jwt.isUnitOfAmenityBoard(am, uA)).isTrue();
+        assertThat(jwt.isUnitOfAmenityBoard(am, uB)).isFalse();  // unidad suya, pero de otro condominio
+        assertThat(jwt.isUnitOfAmenityBoard(am, "no-existe")).isFalse();
+        assertThat(jwt.isUnitOfAmenityBoard(null, uA)).isFalse();
+
+        assertThat(jwt.mayQueryAvailabilityForUnit(auth("c-two"), am, null)).isTrue();
+        assertThat(jwt.mayQueryAvailabilityForUnit(auth("c-two"), am, uA)).isTrue();
+        assertThat(jwt.mayQueryAvailabilityForUnit(auth("c-two"), am, uB)).isFalse();
+        assertThat(jwt.mayQueryAvailabilityForUnit(auth("c-two"), am, uOther)).isFalse(); // no revela la del vecino
+        assertThat(jwt.mayQueryAvailabilityForUnit(staff("adm", "ADMINISTRADOR"), am, uOther)).isTrue();
+        assertThat(jwt.mayQueryAvailabilityForUnit(staff("adm", "ADMINISTRADOR"), am, uB)).isFalse();
     }
 
     @Test
@@ -235,33 +269,53 @@ class UnitResidentsIT {
     }
 
     /** S10-05 (S10-REV-02): sin unidad en el board, el condómino ya no ve ni edita lo que reportó; el staff sí. */
+    /** S11-03 (ARQ-70): quien sale de la unidad pierde sus incidencias; las demás personas de la unidad las siguen viendo. */
     @Test
     void losingAccessRevokesOwnIncidents() {
         String u = service.create("A", board, "F-1", null, "c-owner", null, false).getId();
         service.addResident(u, "c-tenant");
         var ts = new TaskService(tasks, mongo);
-        var t = tasks.save(Task.newTask("A", board, "Fuga", null, null, null, "c-tenant"));
-        var byOwner = tasks.save(Task.newTask("A", board, "Portón", null, null, null, "c-owner"));
+        var t = tasks.save(withUnit(Task.newTask("A", board, "Fuga", null, null, null, "c-tenant"), u));
+        var byOwner = tasks.save(withUnit(Task.newTask("A", board, "Portón", null, null, null, "c-owner"), u));
         var byOp = tasks.save(Task.newTask("A", board, "Lámpara", null, null, null, "op-1"));
-        java.util.function.Function<String, List<String>> list = sub -> ts.listByReporterOrHousemates("A", sub,
-                jwt.reporterBoardScope(auth(sub), "A"), jwt.housematesByBoard(auth(sub), "A"),
-                null, 0, 50, "createdAt", Sort.Direction.ASC).map(Task::getId).getContent();
         assertThat(jwt.isReporterOfTask(auth("c-tenant"), t.getId())).isTrue();
         assertThat(jwt.isReporterOfTask(auth("c-tenant"), byOwner.getId())).isTrue();
-        assertThat(list.apply("c-tenant")).containsExactlyInAnyOrder(t.getId(), byOwner.getId());
+        assertThat(listMine(ts, "c-tenant", null)).containsExactlyInAnyOrder(t.getId(), byOwner.getId());
+        assertThat(listMine(ts, "c-tenant", board)).containsExactlyInAnyOrder(t.getId(), byOwner.getId());
+        assertThat(listMine(ts, "c-tenant", otherBoard)).isEmpty(); // S11-02: filtro boardId en el servidor
 
         service.removeResident(u, "c-tenant");
         // GET comentarios, PUT /tasks/{id} y archivos usan esta regla → 403, ni lo propio ni lo de la unidad
         assertThat(jwt.isReporterOfTask(auth("c-tenant"), t.getId())).isFalse();
         assertThat(jwt.isReporterOfTask(auth("c-tenant"), byOwner.getId())).isFalse();
-        assertThat(list.apply("c-tenant")).isEmpty();
-        // quien sigue en la unidad conserva lo suyo. Lo que reportó quien salió deja de verse para la unidad: las
-        // incidencias no tienen unitId (backlog "unitId en la tarea", decisión 1 de S10-03).
-        assertThat(jwt.isReporterOfTask(auth("c-owner"), byOwner.getId())).isTrue();
-        assertThat(list.apply("c-owner")).containsExactly(byOwner.getId());
+        assertThat(listMine(ts, "c-tenant", null)).isEmpty();
+        // quien sigue en la unidad conserva TODO lo de la unidad, también lo que reportó quien salió (antes se perdía)
+        assertThat(jwt.isReporterOfTask(auth("c-owner"), t.getId())).isTrue();
+        assertThat(listMine(ts, "c-owner", null)).containsExactlyInAnyOrder(t.getId(), byOwner.getId());
         // el personal que reportó no depende de tener unidad
         assertThat(jwt.isReporterOfTask(staff("op-1", "OPERATIVO"), byOp.getId())).isTrue();
-        assertThat(jwt.reporterBoardScope(staff("op-1", "OPERATIVO"), "A")).isNull();
+        assertThat(listMine(ts, "op-1", null)).containsExactly(byOp.getId());
+    }
+
+    /** S11-03 (ARQ-70): la migración resuelve la unidad por quien reportó cuando hay una sola; idempotente. */
+    @Test
+    void taskUnitMigrationResolvesByReporterWhenUnique() {
+        String u = service.create("A", board, "M-1", null, "c-one", null, false).getId();
+        String v1 = service.create("A", board, "M-2", null, "c-two", null, false).getId();
+        service.create("A", board, "M-3", null, "c-two", null, false); // c-two tiene 2 unidades aquí -> ambigua
+        var one = tasks.save(Task.newTask("A", board, "Una unidad", null, null, null, "c-one"));
+        var two = tasks.save(Task.newTask("A", board, "Dos unidades", null, null, null, "c-two"));
+        var gone = tasks.save(Task.newTask("A", board, "Ya salió", null, null, null, "c-gone"));
+        var other = tasks.save(Task.newTask("A", otherBoard, "Otro board", null, null, null, "c-one"));
+        var set = tasks.save(withUnit(Task.newTask("A", board, "Ya tiene", null, null, null, "c-two"), v1));
+        var m = new com.condos.board.config.TaskUnitMigration(mongo);
+        assertThat(m.migrate()).isEqualTo(1);
+        assertThat(m.migrate()).isZero();
+        assertThat(tasks.findById(one.getId()).orElseThrow().getUnitId()).isEqualTo(u);
+        assertThat(tasks.findById(two.getId()).orElseThrow().getUnitId()).isNull();
+        assertThat(tasks.findById(gone.getId()).orElseThrow().getUnitId()).isNull();
+        assertThat(tasks.findById(other.getId()).orElseThrow().getUnitId()).isNull();
+        assertThat(tasks.findById(set.getId()).orElseThrow().getUnitId()).isEqualTo(v1);
     }
 
     @Test

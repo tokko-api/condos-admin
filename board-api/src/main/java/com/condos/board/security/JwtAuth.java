@@ -136,17 +136,22 @@ public class JwtAuth {
     private static final java.util.List<String> STAFF_ROLES = java.util.List.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO");
 
     /**
-     * S10-05 (S10-REV-02): boards de {@code orgId} donde el usuario tiene hoy alguna unidad, o {@code null} si es personal
-     * de la org (sin restricción por board para lo que reportó).
+     * S11-03 (ARQ-70): ids de las unidades de {@code orgId} a las que el usuario tiene acceso HOY (está en
+     * residentUserIds). Opcionalmente solo las de {@code boardId}.
      */
-    public java.util.Set<String> reporterBoardScope(Authentication auth, String orgId) {
-        if (auth == null || auth.getName() == null || orgId == null) return java.util.Set.of();
-        if (isSuperadmin(auth) || hasRoleInOrg(auth, orgId, STAFF_ROLES)) return null;
+    public java.util.Set<String> myUnitIds(Authentication auth, String orgId, String boardId) {
         java.util.Set<String> out = new java.util.HashSet<>();
+        if (auth == null || auth.getName() == null || orgId == null) return out;
         for (var u : units.findByResidentUserId(auth.getName())) {
-            if (orgId.equals(u.getOrgId()) && u.getBoardId() != null && u.hasResident(auth.getName())) out.add(u.getBoardId());
+            if (orgId.equals(u.getOrgId()) && u.getBoardId() != null && u.hasResident(auth.getName())
+                    && (boardId == null || boardId.equals(u.getBoardId()))) out.add(u.getId());
         }
         return out;
+    }
+
+    /** S11-03: ¿es personal (ADMINISTRADOR/SUPERVISOR/OPERATIVO) de la org, o SUPERADMIN? */
+    public boolean isStaffOfOrg(Authentication auth, String orgId) {
+        return isSuperadmin(auth) || hasRoleInOrg(auth, orgId, STAFF_ROLES);
     }
 
     /**
@@ -169,19 +174,22 @@ public class JwtAuth {
         return task.getAssigneeId().equals(auth.getName());
     }
 
-    /** ¿Es quien reportó esta tarea/incidencia (condómino u operativo)? Le permite adjuntar evidencia. */
+    /**
+     * ¿Es "de quien reportó" esta tarea/incidencia? Le permite verla, comentarla, editarla y adjuntar evidencia.
+     * S11-03 (ARQ-70): con {@code unitId}, cualquier persona que HOY tiene acceso a esa unidad (y nadie más de los
+     * condóminos: quien sale de la unidad pierde el acceso, las demás la siguen viendo). El personal de la org conserva lo
+     * que reportó como staff. Un condómino sin unitId en la tarea (legado no resoluble) → false: la ve solo el personal.
+     */
     public boolean isReporterOfTask(Authentication auth, String taskId) {
-        if (taskId == null || auth == null || !auth.isAuthenticated()) return false;
+        if (taskId == null || auth == null || !auth.isAuthenticated() || auth.getName() == null) return false;
         var task = tasks.findById(taskId).orElse(null);
-        if (task == null || task.getReportedBy() == null) return false;
-        if (task.getReportedBy().equals(auth.getName())) {
-            // S10-05 (S10-REV-02): un condómino que ya no tiene unidad en ese board pierde el acceso a lo que reportó;
-            // el personal de la org (que reporta como staff) conserva la regla anterior.
-            return hasRoleInOrg(auth, task.getOrgId(), STAFF_ROLES) || isResidentOfBoard(auth, task.getBoardId());
+        if (task == null) return false;
+        if (task.getUnitId() != null) {
+            var unit = units.findById(task.getUnitId()).orElse(null);
+            if (unit != null && unit.hasResident(auth.getName()) && java.util.Objects.equals(unit.getBoardId(), task.getBoardId())
+                    && java.util.Objects.equals(unit.getOrgId(), task.getOrgId())) return true;
         }
-        // S10-03 (ARQ-68): las personas de una misma unidad ven lo mismo (incidencias que reportó otra de ellas en ese board)
-        return housematesByBoard(auth, task.getOrgId()).getOrDefault(task.getBoardId(), java.util.Set.of())
-                .contains(task.getReportedBy());
+        return auth.getName().equals(task.getReportedBy()) && hasRoleInOrg(auth, task.getOrgId(), STAFF_ROLES);
     }
 
     /** S10-04 (ARQ-49): ¿es OPERATIVO en la org de la tarea (sin ADMINISTRADOR/SUPERVISOR)? */
@@ -191,22 +199,6 @@ public class JwtAuth {
         if (task == null) return false;
         return hasRoleInOrg(auth, task.getOrgId(), java.util.List.of("OPERATIVO"))
                 && !hasRoleInOrg(auth, task.getOrgId(), java.util.List.of("ADMINISTRADOR", "SUPERVISOR"));
-    }
-
-    /**
-     * S10-03 (ARQ-68): boardId → personas que comparten alguna unidad de ese board con el usuario (sin él), en
-     * {@code orgId}. Vacío si no tiene unidades.
-     */
-    public java.util.Map<String, java.util.Set<String>> housematesByBoard(Authentication auth, String orgId) {
-        java.util.Map<String, java.util.Set<String>> out = new java.util.HashMap<>();
-        if (auth == null || auth.getName() == null || orgId == null) return out;
-        for (var u : units.findByResidentUserId(auth.getName())) {
-            if (!orgId.equals(u.getOrgId()) || u.getBoardId() == null || !u.hasResident(auth.getName())) continue;
-            for (String r : u.residents()) {
-                if (!r.equals(auth.getName())) out.computeIfAbsent(u.getBoardId(), k -> new java.util.HashSet<>()).add(r);
-            }
-        }
-        return out;
     }
 
     /** ¿Tiene alguno de los roles requeridos en el org dueño de esta amenidad? */
@@ -229,6 +221,30 @@ public class JwtAuth {
         var amenity = amenities.findById(amenityId).orElse(null);
         if (amenity == null) return false;
         return isResidentOfBoard(auth, amenity.getBoardId());
+    }
+
+    /**
+     * S11-02 (ARQ-66, CO-REV-04): la unidad existe y es del MISMO condominio (board) y org que la amenidad. Sin esto, quien
+     * tiene unidades en dos condominios podría reservar el área de A a nombre de su unidad de B. Fail-closed: null → false.
+     */
+    public boolean isUnitOfAmenityBoard(String amenityId, String unitId) {
+        if (amenityId == null || unitId == null) return false;
+        var amenity = amenities.findById(amenityId).orElse(null);
+        if (amenity == null || amenity.getBoardId() == null) return false;
+        var unit = units.findById(unitId).orElse(null);
+        return unit != null && amenity.getBoardId().equals(unit.getBoardId())
+                && java.util.Objects.equals(amenity.getOrgId(), unit.getOrgId());
+    }
+
+    /**
+     * S11-02 (ARQ-66): {@code availability?unitId=} solo con una unidad del condominio del área y, si quien llama no es
+     * personal con acceso a esa amenidad, solo con una unidad a la que tiene acceso (no revela si otra unidad ya reservó).
+     * Sin unitId → true (la disponibilidad general la decide el resto de la regla).
+     */
+    public boolean mayQueryAvailabilityForUnit(Authentication auth, String amenityId, String unitId) {
+        if (unitId == null) return true;
+        if (!isUnitOfAmenityBoard(amenityId, unitId)) return false;
+        return isSuperadmin(auth) || hasAccessToAmenity(auth, amenityId, STAFF_ROLES) || isResidentOfUnit(auth, unitId);
     }
 
     /** ¿Tiene alguno de los roles requeridos en el org dueño de esta reservación? */

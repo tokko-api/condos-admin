@@ -27,6 +27,7 @@ public class TaskController {
     private final BoardService boards; // para resolver orgId del board
     private final JwtAuth jwtAuth;
     private final com.condos.board.service.OrgTaskQueryService orgTasks;
+    private final com.condos.board.repository.UnitRepository units; // S11-03 (ARQ-70): unidad de la incidencia
 
     // ======== CREATE ========
     @PostMapping("/boards/{boardId}/tasks")
@@ -55,9 +56,30 @@ public class TaskController {
             assigneeId = board.supervisorUserId;
         }
 
+        String unitId = resolveReportingUnit(authentication, board.orgId, boardId, req.unitId(), isStaff);
         var t = tasks.create(board.orgId, boardId, req.title(), req.description(), assigneeId, req.dueDate(),
-                authentication.getName());
+                authentication.getName(), unitId);
         return TaskResponse.from(t);
+    }
+
+    /**
+     * S11-03 (ARQ-70): unidad de la incidencia. Un condómino debe reportar desde una unidad SUYA de este board (la del
+     * shell); si no la manda y tiene exactamente una aquí, se usa esa (clientes anteriores). Otra unidad → 403; sin
+     * unidad y con varias → 400. El personal puede indicar una unidad del board (opcional).
+     */
+    private String resolveReportingUnit(Authentication auth, String orgId, String boardId, String requested, boolean isStaff) {
+        if (requested != null && !requested.isBlank()) {
+            var unit = units.findById(requested).orElse(null);
+            boolean sameBoard = unit != null && boardId.equals(unit.getBoardId()) && java.util.Objects.equals(orgId, unit.getOrgId());
+            if (!sameBoard || (!isStaff && !unit.hasResident(auth.getName()))) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No tienes acceso a esa unidad.");
+            }
+            return unit.getId();
+        }
+        if (isStaff) return null;
+        var mine = jwtAuth.myUnitIds(auth, orgId, boardId);
+        if (mine.size() == 1) return mine.iterator().next();
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Elige la unidad desde la que reportas.");
     }
 
     // ======== LIST by board ========
@@ -206,6 +228,7 @@ public class TaskController {
             @RequestParam String orgId,
             @RequestParam(required = false) String assigneeId,
             @RequestParam(required = false) String reportedBy,
+            @RequestParam(required = false) String boardId, // S11-02 (ARQ-66, CO-REV-03): solo con reportedBy
             @RequestParam(required = false) TaskStatus status,
             @RequestParam(required = false, defaultValue = "false") boolean overdue,
             @RequestParam(required = false) String q,
@@ -218,12 +241,12 @@ public class TaskController {
         // "mis incidencias reportadas" (condómino u operativo): siempre self-scoped,
         // sin importar el rol — nadie puede consultar lo reportado por alguien más.
         if (reportedBy != null) {
-            // S10-03 (ARQ-68): un CONDOMINO también ve lo que reportaron las otras personas de su unidad
-            var housemates = jwtAuth.hasRoleInOrg(authentication, orgId, java.util.Set.of("CONDOMINO"))
-                    ? jwtAuth.housematesByBoard(authentication, orgId) : java.util.Map.<String, java.util.Set<String>>of();
-            // S10-05 (S10-REV-02): lo que reportó un condómino solo de los boards donde sigue teniendo unidad
-            var ownBoards = jwtAuth.reporterBoardScope(authentication, orgId);
-            var result = tasks.listByReporterOrHousemates(orgId, authentication.getName(), ownBoards, housemates, status, page, size, sortBy, dir);
+            // S11-03 (ARQ-70): las de mis unidades (por unitId de la tarea; todas las personas de la unidad ven lo
+            // mismo y quien sale deja de verlas) y, si soy personal de la org, lo que reporté como staff.
+            // S11-02 (ARQ-66): boardId opcional, filtrado en el servidor.
+            String reporter = jwtAuth.isStaffOfOrg(authentication, orgId) ? authentication.getName() : null;
+            var myUnits = jwtAuth.myUnitIds(authentication, orgId, boardId);
+            var result = tasks.listReportedOrOfUnits(orgId, reporter, myUnits, boardId, status, page, size, sortBy, dir);
             return result.map(TaskResponse::from);
         }
 

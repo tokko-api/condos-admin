@@ -58,10 +58,10 @@ services:
   # Traefik: único contenedor con puertos publicados (80/443).
   # -------------------------------------------------------------------
   traefik:
-    # S3-09 (ARQ-18): última 3.x (v3.8.2; la imagen oficial se reconstruyó el 2026-12-16 sobre alpine 3.25)
+    # S3-09 / S11-01 (ARQ-18): última 3.x (v3.8.3, verificada el 2026-12-23: `traefik:v3` apunta al mismo índice)
     # fijada por digest del ÍNDICE multi-arquitectura (verificado con `docker buildx imagetools inspect
-    # traefik:v3.8.2`) y probada con compose-smoke. Actualizar SIEMPRE tag y digest juntos.
-    image: traefik:v3.8.2@sha256:941d9c397e4e3a22376d0c7d188c441375f42ff6314330a67ab9ea5a21c32968
+    # traefik:v3.8.3`) y probada con compose-smoke. Actualizar SIEMPRE tag y digest juntos.
+    image: traefik:v3.8.3@sha256:1b619d8d1a5b81c0669c88bb131d09e8fbf578f5105e6d4bc516121ef7db0a09
     restart: unless-stopped
     logging: *logging
     security_opt:
@@ -265,6 +265,9 @@ services:
       SPRING_DATA_MONGODB_URI: "mongodb://${MONGO_BOARD_API_USER:?MONGO_BOARD_API_USER es obligatorio}:${MONGO_BOARD_API_PASSWORD:?MONGO_BOARD_API_PASSWORD es obligatorio}@mongo:27017/condos?replicaSet=rs0&authSource=condos"
       INTERNAL_USER_BOARD_SECRET: ${INTERNAL_USER_BOARD_SECRET:?INTERNAL_USER_BOARD_SECRET es obligatorio}
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET es obligatorio}
+      # S11-06: par board-api -> billing-api (cifras del reporte financiero; solo GET /internal/billing/boards/*/financial-month)
+      INTERNAL_BILLING_BOARD_SECRET: ${INTERNAL_BILLING_BOARD_SECRET:?INTERNAL_BILLING_BOARD_SECRET es obligatorio}
+      BILLING_API_INTERNAL_URL: http://billing-api:8080
       # S4-02: verificación del claim ver contra auth-api (secreto del par board -> auth).
       INTERNAL_AUTH_BOARD_SECRET: ${INTERNAL_AUTH_BOARD_SECRET:?INTERNAL_AUTH_BOARD_SECRET es obligatorio}
       AUTH_API_INTERNAL_URL: http://auth-api:8080
@@ -302,6 +305,8 @@ services:
       # S5-04: usuario de Mongo propio de billing-api
       SPRING_DATA_MONGODB_URI: "mongodb://${MONGO_BILLING_API_USER:?MONGO_BILLING_API_USER es obligatorio}:${MONGO_BILLING_API_PASSWORD:?MONGO_BILLING_API_PASSWORD es obligatorio}@mongo:27017/condos?replicaSet=rs0&authSource=condos"
       INTERNAL_BOARD_SECRET: ${INTERNAL_BOARD_SECRET:?INTERNAL_BOARD_SECRET es obligatorio}
+      # S11-06: par board-api -> billing-api (reporte financiero); billing lo exige para arrancar.
+      INTERNAL_BILLING_BOARD_SECRET: ${INTERNAL_BILLING_BOARD_SECRET:?INTERNAL_BILLING_BOARD_SECRET es obligatorio}
       # S4-02: verificación del claim ver contra auth-api (secreto del par billing -> auth).
       INTERNAL_AUTH_BILLING_SECRET: ${INTERNAL_AUTH_BILLING_SECRET:?INTERNAL_AUTH_BILLING_SECRET es obligatorio}
       AUTH_API_INTERNAL_URL: http://auth-api:8080

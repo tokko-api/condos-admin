@@ -66,35 +66,7 @@ public class ReportsController {
         return attachment(bytes, "text/csv; charset=UTF-8", "trabajo-" + java.time.YearMonth.from(from) + ".csv");
     }
 
-    @PreAuthorize(STAFF_REPORTS)
-    @GetMapping(value = "/export/xlsx", produces = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-    public ResponseEntity<ByteArrayResource> exportXlsx(
-            @RequestParam String orgId,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            org.springframework.security.core.Authentication authentication
-    ) {
-        validateRange(from, to); // S9-REV-02
-        var scope = jwtAuth.supervisorBoardScope(authentication, orgId); // S7-01
-        byte[] bytes = svc.buildXlsx(orgId, from, to, scope); // <- byte[]
-        return attachment(bytes,
-                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                fileName(orgId, from, to, "xlsx"));
-    }
-
-    @PreAuthorize(STAFF_REPORTS)
-    @GetMapping(value = "/export/pdf", produces = MediaType.APPLICATION_PDF_VALUE)
-    public ResponseEntity<ByteArrayResource> exportPdf(
-            @RequestParam String orgId,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate from,
-            @RequestParam @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate to,
-            org.springframework.security.core.Authentication authentication
-    ) {
-        validateRange(from, to); // S9-REV-02
-        var scope = jwtAuth.supervisorBoardScope(authentication, orgId); // S7-01
-        byte[] bytes = svc.buildPdf(orgId, from, to, scope); // <- byte[]
-        return attachment(bytes, MediaType.APPLICATION_PDF_VALUE, fileName(orgId, from, to, "pdf"));
-    }
+    // S11-05 (ARQ-62): /export/xlsx y /export/pdf eliminados (sin uso en el frontend; marca vieja e ids). → 404.
 
     /* ===================== Helpers ===================== */
 
@@ -122,11 +94,4 @@ public class ReportsController {
                 .contentLength(bytes.length)
                 .body(new ByteArrayResource(bytes));
     }
-
-    private static String fileName(String orgId, LocalDate from, LocalDate to, String ext) {
-        String base = "condos-report-" + safe(orgId) + "-" + from + "_" + to + "." + ext;
-        return base.replaceAll("[^A-Za-z0-9._-]", "_");
-    }
-
-    private static String safe(String s) { return s == null ? "" : s.trim().replaceAll("\\s+", "-"); }
 }

@@ -23,7 +23,7 @@ import static com.condos.board.api.BoardControllersSecurityTest.*;
 import static org.mockito.Mockito.mock;
 
 /**
- * S3-12 (SEC-10, QA-S3-12a): matriz de autorización de los 9 endpoints de reportes y estadísticas de tareas
+ * S3-12 (SEC-10, QA-S3-12a): matriz de autorización de los 7 endpoints (S11-05: sin XLSX/PDF) de reportes y estadísticas de tareas
  * con los @PreAuthorize reales: ADMIN/SUPERVISOR de A → A permitido; → B 403; CONDOMINO/OPERATIVO de A 403;
  * SUPERADMIN permitido con cualquier org (sin sesión lo corta antes la cadena de filtros: anyRequest().authenticated()).
  */
@@ -49,13 +49,11 @@ class ReportsSecurityTest {
 
     static final LocalDate F = LocalDate.of(2026, 12, 1), T = LocalDate.of(2026, 12, 31);
 
-    /** Los 9 endpoints, parametrizados por orgId. */
+    /** Los 7 endpoints, parametrizados por orgId (S11-05: sin XLSX/PDF). */
     List<Consumer<String>> endpoints() {
         return List.of(
                 org -> reports.get(org, F, T, cur()),
                 org -> reports.exportCsv(org, F, T, cur()),
-                org -> reports.exportXlsx(org, F, T, cur()),
-                org -> reports.exportPdf(org, F, T, cur()),
                 org -> stats.open(org, cur()),
                 org -> stats.overdue(org, cur()),
                 org -> stats.done30d(org, cur()),

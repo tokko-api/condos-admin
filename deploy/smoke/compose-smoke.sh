@@ -83,6 +83,7 @@ JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')
 INTERNAL_AUTH_USER_SECRET=$(r 32)
 INTERNAL_BOARD_SECRET=$(r 32)
 INTERNAL_USER_BOARD_SECRET=$(r 32)
+INTERNAL_BILLING_BOARD_SECRET=$(r 32)
 INTERNAL_AUTH_TENANT_SECRET=$(r 32)
 INTERNAL_AUTH_BOARD_SECRET=$(r 32)
 INTERNAL_AUTH_BILLING_SECRET=$(r 32)
@@ -171,6 +172,7 @@ for p in \
   /condos/api/auth/internal/accounts/by-email?email=a@b.c /condos/api/user/internal/users/x \
   '/condos/api/auth/internal;x/accounts' /condos/api/auth/INTERNAL/accounts \
   /condos/api/board/internal/boards/x/units /condos/api/billing/internal/x \
+  /internal/billing/boards/000000000000000000000000/financial-month /condos/api/billing/internal/billing/boards/x/financial-month \
   /dashboard/ /api/rawdata /api/overview /api/http/routers \
   /condos/api/auth/v3/api-docs /condos/api/auth/swagger-ui/index.html /condos/api/user/v3/api-docs \
   /condos/api/billing/swagger-ui.html /actuator/health /actuator/env /minio/health/live; do
@@ -249,6 +251,15 @@ expect_allowed BOARD 'c.task_events.countDocuments({})' "board-api: find en task
 expect_denied BOARD 'c.task_events.deleteMany({})' "board-api: deleteMany en task_events (bitácora solo inserción)"
 expect_denied BOARD 'c.task_events.updateMany({}, {$set: {smoke: true}})' "board-api: updateMany en task_events (S9-02, ARQ-58)"
 expect_denied BOARD 'c.task_events.drop()' "board-api: drop de task_events (S9-02, ARQ-58)"
+# S11-06: saldo inicial (find/insert/update, sin remove) y su bitácora (solo inserción).
+expect_allowed BOARD 'c.board_opening_balances.insertOne({_id: "smoke-ob", orgId: "smoke", version: 1})' "board-api: insert en board_opening_balances"
+expect_allowed BOARD 'c.board_opening_balances.updateOne({_id: "smoke-ob"}, {$set: {version: 2}})' "board-api: update en board_opening_balances"
+expect_denied BOARD 'c.board_opening_balances.deleteMany({})' "board-api: deleteMany en board_opening_balances (se corrige, no se borra)"
+expect_denied BOARD 'c.board_opening_balances.drop()' "board-api: drop de board_opening_balances"
+expect_allowed BOARD 'c.board_opening_balance_audit.insertOne({smoke: true, at: new Date()})' "board-api: insert en board_opening_balance_audit"
+expect_denied BOARD 'c.board_opening_balance_audit.updateMany({}, {$set: {smoke: false}})' "board-api: updateMany en board_opening_balance_audit"
+expect_denied BOARD 'c.board_opening_balance_audit.deleteMany({})' "board-api: deleteMany en board_opening_balance_audit"
+expect_denied BILLING 'c.board_opening_balances.findOne()' "billing-api: leer board_opening_balances (de board)"
 expect_denied AUTH 'c.account_audit.deleteMany({})' "auth-api: deleteMany en account_audit"
 expect_denied BOARD 'c.charges.findOne()' "board-api: leer charges (de billing)"
 expect_denied BILLING 'c.boards.findOne()' "billing-api: leer boards (de board)"
@@ -284,6 +295,17 @@ c="$(in_code board-api "http://user-api:8080/internal/users/names?orgId=00000000
 [[ "$c" == 200 ]] && ok "board-api -> user-api /internal/users/names con su secreto -> 200" || bad "board-api -> /internal/users/names con su secreto -> $c (esperado 200)"
 c="$(in_code board-api "http://user-api:8080/internal/users/by-email?email=x@y.z" INTERNAL_USER_BOARD_SECRET)"
 [[ "$c" == 401 || "$c" == 403 ]] && ok "el secreto de board-api no abre otras rutas internas de user-api -> $c" || bad "secreto de board-api en /internal/users/by-email -> $c (esperado 401/403)"
+# S11-06: board-api -> billing-api solo GET /internal/billing/boards/*/financial-month con su secreto (tiempo constante).
+FM="http://billing-api:8080/internal/billing/boards/000000000000000000000000/financial-month?orgId=000000000000000000000000&period=$(TZ=America/Mexico_City date +%Y-%m)"
+c="$(in_code board-api "$FM" INTERNAL_BILLING_BOARD_SECRET)"
+[[ "$c" == 200 ]] && ok "board-api -> billing-api financial-month con su secreto -> 200" || bad "board-api -> billing-api financial-month con su secreto -> $c (esperado 200)"
+c="$(in_code board-api "$FM")"
+[[ "$c" == 401 ]] && ok "billing-api /internal con secreto incorrecto -> 401" || bad "billing-api /internal con secreto incorrecto -> $c (esperado 401)"
+c="$(in_code board-api "$FM" INTERNAL_USER_BOARD_SECRET)"
+[[ "$c" == 401 ]] && ok "otro secreto de board-api no abre billing-api /internal -> 401" || bad "INTERNAL_USER_BOARD_SECRET en billing /internal -> $c (esperado 401)"
+OTRA="${FM%/boards/*}/otra"
+c="$(in_code board-api "$OTRA" INTERNAL_BILLING_BOARD_SECRET)"
+[[ "$c" == 403 || "$c" == 404 ]] && ok "el secreto del reporte no abre otras rutas /internal de billing -> $c" || bad "secreto del reporte en otra ruta /internal de billing -> $c (esperado 403/404)"
 # S4-02: versión de cuenta en auth-api, un secreto por par; los pares no usan el resto de /internal/auth/**.
 for pair in tenant-api:INTERNAL_AUTH_TENANT_SECRET board-api:INTERNAL_AUTH_BOARD_SECRET billing-api:INTERNAL_AUTH_BILLING_SECRET user-api:INTERNAL_AUTH_USER_SECRET; do
   from="${pair%%:*}"; var="${pair#*:}"
@@ -388,6 +410,8 @@ if [[ -z "$ORG_A" || -z "$ORG_B" ]]; then bad "no se pudieron crear las orgs A y
         "GET /condos/api/board/payment-info/recent-changes?orgId=$ORG_B"
         "GET /condos/api/billing/stats/summary?orgId=$ORG_B"
         "GET /condos/api/billing/account-statement?orgId=$ORG_B&unitId=$UNIT_B"
+        "GET /condos/api/board/boards/$BOARD_B/financial-report?period=$(TZ=America/Mexico_City date +%Y-%m)"
+        "GET /condos/api/board/boards/$BOARD_B/financial-report/pdf?period=$(TZ=America/Mexico_City date +%Y-%m)"
       )
       for rq in "${B_RES[@]}"; do
         expect 403 ${rq%% *} "${rq#* }" "${HA[@]}"
@@ -398,6 +422,27 @@ if [[ -z "$ORG_A" || -z "$ORG_B" ]]; then bad "no se pudieron crear las orgs A y
       # S6-05 (S6-REV-02): control, el admin de B sí pasa la autorización (400 por el cuerpo vacío es válido).
       c="$(code PUT "/condos/api/board/boards/$BOARD_B/payment-info" "${HB[@]}" "${JS[@]}")"
       [[ "$c" != 401 && "$c" != 403 && "$c" != 000 ]] && ok "control: el admin de B -> $c en PUT payment-info de B" || bad "control: el admin de B -> $c en PUT payment-info de B (esperado no 401/403)"
+      # S11-06: el saldo inicial de B no lo toca el admin de A; el admin de B sí.
+      OB="{\"amount\":\"1500.50\",\"asOf\":\"$(TZ=America/Mexico_City date +%Y-%m)-01\"}"
+      expect 403 PUT "/condos/api/board/boards/$BOARD_B/opening-balance" "${HA[@]}" -H 'Content-Type: application/json' --data "$OB"
+      expect 200 PUT "/condos/api/board/boards/$BOARD_B/opening-balance" "${HB[@]}" -H 'Content-Type: application/json' --data "$OB"
+      m="$(api GET "/condos/api/board/boards/$BOARD_B/financial-report?period=$(TZ=America/Mexico_City date +%Y-%m)" "$TB" | jq -r '.balance.mode + " " + (.balance.monthOpening|tostring)' 2>/dev/null)"
+      [[ "$m" == "OPENING 1500.5" || "$m" == "OPENING 1500.50" ]] && ok "reporte financiero de B con saldo inicial -> $m" || bad "reporte financiero de B: balance [$m] (esperado OPENING 1500.50)"
+      # S11-02 (ARQ-44): IDOR "mi org en el parámetro, recurso de otra org": el orgId del query es el de A (pasa el
+      # filtro de rol) pero el recurso es de B -> 403; control con el recurso de A -> 2xx.
+      IDOR=(
+        "/condos/api/billing/account-statement?orgId=$ORG_A&unitId=@U"
+        "/condos/api/billing/charges?orgId=$ORG_A&boardId=@B"
+        "/condos/api/billing/boards/@B/expenses?orgId=$ORG_A"
+        "/condos/api/board/boards/@B/units?orgId=$ORG_A"
+      )
+      UNIT_A="$(api POST "/condos/api/board/boards/$BOARD_A/units" "$TA" '{"identifier":"A-IDOR"}' | jid)"
+      for p in "${IDOR[@]}"; do
+        q="${p//@B/$BOARD_B}"; expect 403 GET "${q//@U/$UNIT_B}" "${HA[@]}"
+        q="${p//@B/$BOARD_A}"; q="${q//@U/$UNIT_A}"
+        c="$(code GET "$q" "${HA[@]}")"
+        [[ "$c" =~ ^2 ]] && ok "control IDOR: el admin de A -> $c en $q" || bad "control IDOR: el admin de A -> $c en $q (esperado 2xx)"
+      done
       # Mismo org, rol sin permiso: el CONDOMINO de A no puede cambiar los datos de pago de su org.
       expect 403 PUT "/condos/api/board/boards/$BOARD_A/payment-info" "${HC[@]}" "${JS[@]}"
       c="$(code PUT "/condos/api/board/boards/$BOARD_A/payment-info" "${HA[@]}" "${JS[@]}")"
@@ -423,12 +468,15 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
       "/condos/api/board/boards/@B/payment-info"
       "/condos/api/billing/charges?orgId=$ORG_A&boardId=@B"
       "/condos/api/billing/boards/@B/expenses?orgId=$ORG_A"
+      "/condos/api/board/boards/@B/financial-report?period=$(TZ=America/Mexico_City date +%Y-%m)"
     )
     for p in "${S_RES[@]}"; do
       expect 403 GET "${p//@B/$BOARD_A}" "${HS[@]}"
       c="$(code GET "${p//@B/$BOARD_S}" "${HS[@]}")"
       [[ "$c" =~ ^2 ]] && ok "control: el supervisor -> $c en su board (${p//@B/…})" || bad "control: el supervisor -> $c en su board (${p//@B/…}) (esperado 2xx)"
     done
+    # S11-06: el supervisor ve el reporte financiero de su condominio, pero el saldo inicial solo lo registra el ADMINISTRADOR.
+    expect 403 PUT "/condos/api/board/boards/$BOARD_S/opening-balance" "${HS[@]}" -H 'Content-Type: application/json' --data '{"amount":"10","asOf":"2026-01-01"}'
     ids="$(api GET "/condos/api/board/boards?orgId=$ORG_A&size=100" "$TS" | jq -r '[.content[].id] | join(",")' 2>/dev/null)"
     [[ "$ids" == "$BOARD_S" ]] && ok "GET /boards del supervisor solo trae su condominio" || bad "GET /boards del supervisor trae [$ids] (esperado solo $BOARD_S)"
     ida="$(api GET "/condos/api/board/boards?orgId=$ORG_A&size=100" "$TA" | jq -r '.content | length' 2>/dev/null)"
@@ -496,11 +544,39 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
         AM="$(api POST "/condos/api/board/boards/$BOARD_S/amenities" "$TS" '{"name":"Smoke Palapa"}' | jid)"
         D1="$(TZ=America/Mexico_City date -d tomorrow +%Y-%m-%d)"
         RV="$( [[ -n "$AM" ]] && api POST "/condos/api/board/amenities/$AM/reservations" "$TT" "{\"unitId\":\"$U1\",\"date\":\"$D1\"}" | jid)"
-        INC="$(api POST "/condos/api/board/boards/$BOARD_S/tasks" "$TT" '{"title":"Smoke fuga 2.a persona"}' | jid)"
+        INC="$(api POST "/condos/api/board/boards/$BOARD_S/tasks" "$TT" "{\"title\":\"Smoke fuga 2.a persona\",\"unitId\":\"$U1\"}" | jid)"
+        # S11-03 (ARQ-70): no se reporta desde una unidad ajena
+        expect 403 POST "/condos/api/board/boards/$BOARD_S/tasks" -H "Authorization: Bearer $TT" -H 'Content-Type: application/json' --data "{\"title\":\"Smoke ajena\",\"unitId\":\"$U2\"}"
         [[ -n "$RV" && -n "$INC" ]] && ok "la 2.ª persona reserva y reporta en su unidad" || bad "no se sembró la reserva/incidencia de la 2.ª persona (amenidad:${AM:+ok} reserva:${RV:+ok} incidencia:${INC:+ok})"
+        # S11-07 (ARQ-72): el rango del administrador es inclusivo: from = to = día de la reservación la trae
+        if [[ -n "$RV" ]]; then
+          n="$(api GET "/condos/api/board/boards/$BOARD_S/reservations?from=$D1&to=$D1" "$TA" | jq -r --arg id "$RV" '[(if type == "array" then . else .content end)[] | select(.id == $id)] | length' 2>/dev/null)"
+          [[ "$n" == 1 ]] && ok "ARQ-72: reservas del condominio con from = to = el día de la reservación la incluyen" || bad "ARQ-72: from = to = día de la reservación -> $n (esperado 1)"
+        fi
+        # S11-02 (ARQ-66, CO-REV-04): la unidad de la reserva y de availability debe ser del condominio del área
+        if [[ -n "$AM" ]]; then
+          expect 200 GET "/condos/api/board/amenities/$AM/availability?date=$D1&unitId=$U1" -H "Authorization: Bearer $TT"
+          expect 403 GET "/condos/api/board/amenities/$AM/availability?date=$D1&unitId=$U2" -H "Authorization: Bearer $TT"
+          expect 403 POST "/condos/api/board/amenities/$AM/reservations" -H "Authorization: Bearer $TT" -H 'Content-Type: application/json' --data "{\"unitId\":\"$U2\",\"date\":\"$D1\"}"
+        fi
+        # S11-06 (BE-11.6-4): la 2.ª persona de la unidad ve la versión para residentes de SU condominio, sin detalle por
+        # unidad, proveedor ni archivos aunque pida audience=admin; otro condominio -> 403; un condómino sin unidad -> 403.
+        PER="$(TZ=America/Mexico_City date +%Y-%m)"; TODAY="$(TZ=America/Mexico_City date +%Y-%m-%d)"
+        api POST "/condos/api/billing/boards/$BOARD_S/expenses?orgId=$ORG_A" "$TA" "{\"concept\":\"Smoke luz\",\"category\":\"SERVICES\",\"providerName\":\"Proveedor Smoke\",\"amount\":\"120.00\",\"method\":\"TRANSFER\",\"expenseDate\":\"$TODAY\",\"receiptFileId\":\"orgs/$ORG_A/boards/$BOARD_S/expense-receipt/00000000-0000-4000-8000-000000000000.pdf\",\"receiptFileName\":\"smoke.pdf\"}" >/dev/null
+        FR="$(api GET "/condos/api/board/boards/$BOARD_S/financial-report?period=$PER&audience=admin" "$TT")"
+        v="$(jq -r '[.audience, (.expenses.items|length), (.delinquency|has("byUnit")), ([.expenses.items[]|has("providerName") or has("receiptFileId") or has("receiptFileName")]|any), (.expenses.items[0].hasReceipt)] | map(tostring) | join(" ")' <<<"$FR" 2>/dev/null)"
+        [[ "$v" == "residents 1 false false true" ]] && ok "residente: versión para residentes sin detalle por unidad ni proveedor ni archivos" || bad "residente: financial-report -> [$v] (esperado 'residents 1 false false true')"
+        grep -q "Proveedor Smoke\|smoke.pdf" <<<"$FR" && bad "residente: el JSON trae el proveedor o el archivo" || ok "residente: el JSON no trae el proveedor ni el archivo"
+        c="$(code GET "/condos/api/board/boards/$BOARD_S/financial-report/pdf?period=$PER" -H "Authorization: Bearer $TT")"; [[ "$c" == 200 ]] && ok "residente: PDF para residentes -> 200" || bad "residente: PDF -> $c (esperado 200)"
+        expect 403 GET "/condos/api/board/boards/$BOARD_A/financial-report?period=$PER" -H "Authorization: Bearer $TT"
+        expect 403 GET "/condos/api/board/boards/$BOARD_S/financial-report?period=$PER" -H "Authorization: Bearer $TC"
+        expect 403 PUT "/condos/api/board/boards/$BOARD_S/opening-balance" -H "Authorization: Bearer $TT" -H 'Content-Type: application/json' --data '{"amount":"10","asOf":"2026-01-01"}'
+        v="$(api GET "/condos/api/board/boards/$BOARD_S/financial-report?period=$PER" "$TA" | jq -r '[.audience, (.expenses.items[0].providerName // "")] | join(" ")' 2>/dev/null)"
+        [[ "$v" == "admin Proveedor Smoke" ]] && ok "control: el admin ve la versión de administración con el proveedor" || bad "admin: financial-report -> [$v]"
         c="$(code DELETE "$RES/$C_TWO" "${HS[@]}")"; [[ "$c" == 200 ]] && ok "el supervisor quita el acceso -> 200" || bad "DELETE residents -> $c (esperado 200)"
         expect 403 GET "/condos/api/board/units/$U1" -H "Authorization: Bearer $TT"
         expect 403 GET "/condos/api/billing/account-statement?orgId=$ORG_A&unitId=$U1" -H "Authorization: Bearer $TT"
+        expect 403 GET "/condos/api/board/boards/$BOARD_S/financial-report?period=$PER" -H "Authorization: Bearer $TT"
         expect 404 DELETE "$RES/$C_TWO" "${HS[@]}"
         if [[ -n "$RV" && -n "$INC" ]]; then
           expect 403 PATCH "/condos/api/board/reservations/$RV" -H "Authorization: Bearer $TT" -H 'Content-Type: application/json' --data "{\"date\":\"$D1\",\"peopleCount\":1}"
@@ -511,6 +587,12 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
           n="$(api GET "/condos/api/board/tasks?orgId=$ORG_A&reportedBy=me" "$TT" | jq -r --arg id "$INC" '[.content[] | select(.id == $id)] | length' 2>/dev/null)"
           [[ "$n" == 0 ]] && ok "sin acceso: su incidencia ya no sale en reportedBy=me" || bad "sin acceso: reportedBy=me trae su incidencia ($n)"
           expect 200 GET "/condos/api/board/tasks/$INC" "${HS[@]}"   # el supervisor del condominio la sigue atendiendo
+          # S11-03 (ARQ-70): quien sigue en la unidad la sigue viendo (por la unidad de la incidencia), también con boardId
+          n="$(api GET "/condos/api/board/tasks?orgId=$ORG_A&reportedBy=me&boardId=$BOARD_S" "$TM" | jq -r --arg id "$INC" '[.content[] | select(.id == $id)] | length' 2>/dev/null)"
+          [[ "$n" == 1 ]] && ok "la 1.ª persona sigue viendo la incidencia de la unidad" || bad "la 1.ª persona no ve la incidencia de la unidad ($n)"
+          n="$(api GET "/condos/api/board/tasks?orgId=$ORG_A&reportedBy=me&boardId=$BOARD_A" "$TM" | jq -r '.content | length' 2>/dev/null)"
+          [[ "$n" == 0 ]] && ok "boardId de otro condominio: lista vacía" || bad "boardId de otro condominio trae $n"
+          expect 200 GET "/condos/api/board/$BOARD_S/tasks/$INC/attachments" -H "Authorization: Bearer $TM"
           expect 200 PATCH "/condos/api/board/reservations/$RV/cancel" -H "Authorization: Bearer $TM"
         fi
       fi

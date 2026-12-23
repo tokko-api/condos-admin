@@ -14,7 +14,7 @@ import java.util.*;
 /**
  * JWT util compartido:
  * - Nuevo formato: claims { email, orgs:[{orgId, role}], ver }
- * - Retrocompatibilidad: método generate(userId, email, orgId, roles) (DEPRECATED)
+ * - S11-02 (ARQ-35): sin formato legado (orgId + roles): ni se emite ni se acepta un token sin {@code ver}.
  */
 @Service
 public class JwtService {
@@ -118,31 +118,6 @@ public class JwtService {
                 .compact();
     }
 
-    // ========= LEGACY (mantener mientras migras servicios) =========
-
-    /**
-     * @deprecated Usa {@link #generate(String, String, List, long)} con orgs y ver.
-     */
-    @Deprecated
-    public String generate(String userId, String email, String orgId, Collection<String> roles) {
-        var now = new Date();
-        var expiry = Date.from(Instant.now().plus(Duration.ofMinutes(expMin)));
-
-        Map<String, Object> claims = new HashMap<>();
-        claims.put("email", email);
-        claims.put("roles", roles == null ? List.of() : roles);
-        claims.put("orgId", orgId);
-
-        return Jwts.builder()
-                .issuer(issuer)
-                .subject(userId)
-                .claims(claims)
-                .issuedAt(now)
-                .expiration(expiry)
-                .signWith(key(), Jwts.SIG.HS256)
-                .compact();
-    }
-
     // ========= Parse / helpers =========
 
     public Jws<Claims> parse(String token) {
@@ -153,7 +128,9 @@ public class JwtService {
                 .build()
                 .parseSignedClaims(token);
         // S4-02: firma válida no basta; la versión de la cuenta debe seguir vigente (sesión no revocada).
-        if (versionChecker != null && !versionChecker.isCurrent(jws.getPayload().getSubject(), extractVersion(jws))) {
+        // S11-02 (ARQ-35): un token sin `ver` (formato legado) se rechaza siempre, también con la verificación apagada.
+        long ver = extractVersion(jws);
+        if (versionChecker != null && !versionChecker.isCurrent(jws.getPayload().getSubject(), ver)) {
             throw new RevokedTokenException("La sesión fue revocada");
         }
         return jws;
@@ -161,24 +138,6 @@ public class JwtService {
 
     private SecretKey key() {
         return Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
-    }
-
-    // --- Helpers LEGACY ---
-    public List<String> extractRoles(Jws<Claims> jws) {
-        Object roles = jws.getPayload().get("roles");
-        return (roles instanceof List<?> l) ? l.stream().map(String::valueOf).toList() : List.of();
-    }
-
-    public String extractOrgId(Jws<Claims> jws) {
-        return jws.getPayload().get("orgId", String.class);
-    }
-
-    public JwtPayload toPayload(Jws<Claims> jws) {
-        // Mantiene compatibilidad con el payload viejo (orgId + roles)
-        String sub   = jws.getPayload().getSubject();
-        String orgId = extractOrgId(jws);
-        List<String> roles = extractRoles(jws);
-        return new JwtPayload(sub, orgId, roles);
     }
 
     // --- Helpers NUEVO formato ---
@@ -198,17 +157,15 @@ public class JwtService {
         return result;
     }
 
+    /** S11-02 (ARQ-35): sin {@code ver} entero → token inválido (antes valía 1 y un token legado seguía sirviendo). */
     public long extractVersion(Jws<Claims> jws) {
         Object v = jws.getPayload().get("ver");
-        if (v instanceof Number n) return n.longValue();
-        try { return Long.parseLong(String.valueOf(v)); } catch (Exception ignored) { return 1L; }
+        if (v instanceof Integer || v instanceof Long) return ((Number) v).longValue();
+        throw new MalformedJwtException("token sin claim 'ver'");
     }
 
     // ========= DTOs compartidos =========
 
     /** Par {orgId, role} para el claim "orgs". */
     public record OrgRole(String orgId, String role) {}
-
-    /** Payload legacy (orgId + roles) usado por servicios antiguos. */
-    public record JwtPayload(String userId, String orgId, List<String> roles) {}
 }

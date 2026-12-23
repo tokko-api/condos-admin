@@ -35,6 +35,8 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.assertThat;
+import org.springframework.web.server.ResponseStatusException;
 import static org.assertj.core.api.Assertions.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -212,13 +214,13 @@ class BoardControllersSecurityTest {
     @Test
     void superadminCanListTasksOfAnyOrg() {
         var root = login(auth("root", ROOT, "SUPERADMIN"));
-        assertAllowed(() -> tasks.listByAssignee("A", null, null, null, false, null, 0, 100, "dueDate", null, root));
+        assertAllowed(() -> tasks.listByAssignee("A", null, null, null, null, false, null, 0, 100, "dueDate", null, root));
     }
 
     @Test
     void staffOfOtherOrgCannotListTasks() {
         var admin = login(auth("adm", "B", "ADMINISTRADOR"));
-        assertDenied(() -> tasks.listByAssignee("A", null, null, null, false, null, 0, 100, "dueDate", null, admin));
+        assertDenied(() -> tasks.listByAssignee("A", null, null, null, null, false, null, 0, 100, "dueDate", null, admin));
     }
 
     // ---------- S1-13: matriz representativa, un endpoint por controller ----------
@@ -251,8 +253,11 @@ class BoardControllersSecurityTest {
         login(auth("op", "A", "OPERATIVO"));
         assertDenied(() -> tasks.update("t1", req, SecurityContextHolder.getContext().getAuthentication()));
         // el condómino que la reportó sí corrige el título (sin tocar responsable ni fecha)
-        var reported = com.condos.board.model.Task.builder().id("t1").boardId("A1").orgId("A").reportedBy("res").build();
+        // S11-03 (ARQ-70): por la unidad de la incidencia
+        var reported = com.condos.board.model.Task.builder().id("t1").boardId("A1").orgId("A").reportedBy("res").unitId("A1-1").build();
         when(taskRepo.findById("t1")).thenReturn(Optional.of(reported));
+        when(unitRepo.findById("A1-1")).thenReturn(Optional.of(
+                Unit.builder().id("A1-1").boardId("A1").orgId("A").residentUserIds(List.of("res")).build()));
         login(auth("res", "A", "CONDOMINO"));
         clearInvocations(taskService);
         var withAssignee = new com.condos.board.api.dto.UpdateTaskRequest("Fuga", null, "op", null);
@@ -265,16 +270,46 @@ class BoardControllersSecurityTest {
     void residentCannotChooseAssignee() {
         var a1 = new Board(); a1.id = "A1"; a1.orgId = "A"; a1.supervisorUserId = "sup";
         when(boardService.get("A1")).thenReturn(Optional.of(a1));
-        when(taskService.create(any(), any(), any(), any(), any(), any(), any())).thenReturn(
+        when(taskService.create(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(
                 com.condos.board.model.Task.builder().id("tn").boardId("A1").orgId("A").build());
+        var mine = Unit.builder().id("A1-1").boardId("A1").orgId("A").residentUserIds(List.of("res")).build();
+        when(unitRepo.findById("A1-1")).thenReturn(Optional.of(mine));
         login(auth("res", "A", "CONDOMINO"));
-        tasks.create("A1", new com.condos.board.api.dto.CreateTaskRequest("Fuga", null, "op", null),
+        tasks.create("A1", new com.condos.board.api.dto.CreateTaskRequest("Fuga", null, "op", null, "A1-1"),
                 SecurityContextHolder.getContext().getAuthentication());
-        verify(taskService).create("A", "A1", "Fuga", null, "sup", null, "res");
+        verify(taskService).create("A", "A1", "Fuga", null, "sup", null, "res", "A1-1");
         login(auth("adm", "A", "ADMINISTRADOR"));
-        tasks.create("A1", new com.condos.board.api.dto.CreateTaskRequest("Poda", null, "op", null),
+        tasks.create("A1", new com.condos.board.api.dto.CreateTaskRequest("Poda", null, "op", null, null),
                 SecurityContextHolder.getContext().getAuthentication());
-        verify(taskService).create("A", "A1", "Poda", null, "op", null, "adm");
+        verify(taskService).create("A", "A1", "Poda", null, "op", null, "adm", null);
+    }
+
+    /** S11-03 (ARQ-70): el condómino reporta desde una unidad SUYA del board; si no la manda y tiene una sola, esa. */
+    @Test
+    void residentReportsFromOwnUnitOnly() {
+        var a1 = new Board(); a1.id = "A1"; a1.orgId = "A";
+        when(boardService.get("A1")).thenReturn(Optional.of(a1));
+        when(taskService.create(any(), any(), any(), any(), any(), any(), any(), any())).thenReturn(
+                com.condos.board.model.Task.builder().id("tn").boardId("A1").orgId("A").build());
+        var mine = Unit.builder().id("A1-1").boardId("A1").orgId("A").residentUserIds(List.of("res")).build();
+        var neighbor = Unit.builder().id("A1-2").boardId("A1").orgId("A").residentUserIds(List.of("otro")).build();
+        var otherBoard = Unit.builder().id("A2-1").boardId("A2").orgId("A").residentUserIds(List.of("res")).build();
+        when(unitRepo.findById("A1-1")).thenReturn(Optional.of(mine));
+        when(unitRepo.findById("A1-2")).thenReturn(Optional.of(neighbor));
+        when(unitRepo.findById("A2-1")).thenReturn(Optional.of(otherBoard));
+        when(unitRepo.findByResidentUserId("res")).thenReturn(List.of(mine, otherBoard));
+        login(auth("res", "A", "CONDOMINO"));
+        var me = SecurityContextHolder.getContext().getAuthentication();
+        for (String bad : List.of("A1-2", "A2-1", "no-existe")) {
+            assertThatThrownBy(() -> tasks.create("A1", new com.condos.board.api.dto.CreateTaskRequest("X", null, null, null, bad), me))
+                    .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(403));
+        }
+        tasks.create("A1", new com.condos.board.api.dto.CreateTaskRequest("Sin unidad", null, null, null, null), me);
+        verify(taskService).create("A", "A1", "Sin unidad", null, null, null, "res", "A1-1"); // la única suya en A1
+        var second = Unit.builder().id("A1-3").boardId("A1").orgId("A").residentUserIds(List.of("res")).build();
+        when(unitRepo.findByResidentUserId("res")).thenReturn(List.of(mine, second));
+        assertThatThrownBy(() -> tasks.create("A1", new com.condos.board.api.dto.CreateTaskRequest("Y", null, null, null, null), me))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getStatusCode().value()).isEqualTo(400));
     }
 
     /** S10-03 (ARQ-68): dar/quitar acceso a la unidad: ADMINISTRADOR y SUPERVISOR de ese board; nunca OPERATIVO/CONDOMINO. */

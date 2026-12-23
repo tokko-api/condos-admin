@@ -65,7 +65,12 @@ class AuthMeTest {
     @Test
     void tokenWithoutSubjectIs401AndNullClaimsDoNotFail() {
         unauthorized(() -> ctl.me("Bearer " + token(null, false)));
-        var out = ctl.me("Bearer " + token("u1", false));
+        // S11-02 (ARQ-35): sin `ver` (formato legado) ya no pasa: 401
+        unauthorized(() -> ctl.me("Bearer " + token("u1", false)));
+        var onlyVer = Jwts.builder().issuer("test").subject("u1").claim("ver", 1)
+                .expiration(new Date(System.currentTimeMillis() + 60_000))
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8))).compact();
+        var out = ctl.me("Bearer " + onlyVer);
         assertThat(out.get("id")).isEqualTo("u1");
         assertThat(out.get("orgs")).isEqualTo(List.of());
         assertThat(out.get("ver")).isEqualTo(1L);
