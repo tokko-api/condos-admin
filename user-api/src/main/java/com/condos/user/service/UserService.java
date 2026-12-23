@@ -123,7 +123,7 @@ public class UserService {
                 // S12-03: la cuenta YA quedó creada; si el correo falla se informa sent=false (la UI ofrece reintentar).
                 InviteOutcome r;
                 try {
-                    r = authApiClient.invite(profile.id, inviteContext(auth, profile, req.role(), req.orgName(), null, null));
+                    r = authApiClient.invite(profile.id, inviteContext(auth, profile, req.role(), null, null));
                 } catch (Exception e) {
                     log.warn("No se pudo enviar la invitación de {} al crearlo: {}", profile.id, e.getClass().getSimpleName());
                     r = new InviteOutcome(false, null, null);
@@ -143,14 +143,20 @@ public class UserService {
         UserRole role = up.getOrgAssignments().stream().map(UserProfile.OrgAssignment::getRole)
                 .filter(Objects::nonNull).findFirst().orElse(null);
         InviteOutcome r = authApiClient.invite(id, inviteContext(auth, up, role,
-                body == null ? null : body.orgName(), body == null ? null : body.boardName(),
-                body == null ? null : body.unitIdentifier()));
+                body == null ? null : body.boardName(), body == null ? null : body.unitIdentifier()));
         if (!r.sent()) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "mail not sent");
         return r;
     }
 
+    /**
+     * S12-06 (S12-REV-09): el nombre de la administradora NO se toma del cliente (un administrador podía poner cualquier
+     * texto en el asunto). El servidor aún no tiene una fuente confiable para él (user-api y /auth/me solo conocen el
+     * orgId), así que va {@code null} y las plantillas usan el texto genérico («te invitó a unirte a su equipo»,
+     * «Tu administración…»). {@code orgName} de las peticiones se ignora (se conserva solo por compatibilidad).
+     */
     private AuthApiClient.InviteContext inviteContext(Authentication auth, UserProfile target, UserRole role,
-                                                      String orgName, String boardName, String unitIdentifier) {
+                                                      String boardName, String unitIdentifier) {
+        final String orgName = null;
         String by = null;
         String actorId = jwtAuth.userId(auth);
         if (actorId != null) by = repo.findById(actorId).map(UserProfile::getFullName).orElse(null);

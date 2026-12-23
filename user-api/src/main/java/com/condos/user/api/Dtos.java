@@ -37,6 +37,7 @@ public class Dtos {
     public record InviteOutcome(boolean sent, java.util.Date invitedAt, java.util.Date inviteExpiresAt) {}
 
     /** S12-03: datos de presentación para el correo (los escapa y filtra auth-api; nunca deciden permisos). */
+    /** S12-06 (S12-REV-09): {@code orgName} se ignora (el correo usa el texto genérico). */
     public record InviteRequest(String orgName, String boardName, String unitIdentifier) {}
     public record ChangeOrgRequest(String orgId) {}
 }

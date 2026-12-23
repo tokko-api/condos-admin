@@ -51,7 +51,8 @@ class UserServiceInviteTest {
         var cap = ArgumentCaptor.forClass(AuthApiClient.InviteContext.class);
         verify(authApi).invite(eq("new-id"), cap.capture());
         assertThat(cap.getValue().kind()).isEqualTo("STAFF");
-        assertThat(cap.getValue().orgName()).isEqualTo("Admin MX");
+        // S12-06 (S12-REV-09): el nombre que manda el cliente se ignora (texto genérico en el correo)
+        assertThat(cap.getValue().orgName()).isNull();
         assertThat(cap.getValue().role()).isEqualTo("OPERATIVO");
         assertThat(out.invite().sent()).isTrue();
         assertThat(out.accessState()).isEqualTo("INVITED");
