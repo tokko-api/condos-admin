@@ -19,7 +19,7 @@ import java.util.Set;
 /**
  * S7-05 (S7-REV-03 / ARQ-39c, P0 "el supervisor solo ve lo suyo"): en user-api, un SUPERVISOR (sin otro rol de
  * staff en esa org) ve al staff de su org (ADMINISTRADOR/SUPERVISOR/OPERATIVO: lo necesitan los selectores de
- * responsables de tareas e incidencias) y SOLO a los CONDOMINO con unidad ({@code Unit.residentUserId}) en los
+ * responsables de tareas e incidencias) y SOLO a los CONDOMINO con acceso a una unidad ({@code Unit.residentUserIds}, S10-03) en los
  * condominios que supervisa, resueltos en el servidor vía board-api (503 si no responde). ADMINISTRADOR, OPERATIVO y
  * SUPERADMIN sin cambios.
  */

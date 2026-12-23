@@ -73,7 +73,9 @@ class SupervisorUserScopeIT {
                 body = "{\"content\":[{\"id\":\"mine\",\"orgId\":\"" + ORG + "\",\"supervisorUserId\":\"sup\"},"
                         + "{\"id\":\"foreign\",\"orgId\":\"" + ORG + "\",\"supervisorUserId\":\"sup-2\"}],\"last\":true}";
             } else if (path.endsWith("/boards/mine/units")) {
-                body = "{\"content\":[{\"id\":\"u1\",\"boardId\":\"mine\",\"residentUserId\":\"c-mine\"},"
+                // S10-03: u1 con dos personas con acceso (lista nueva); u4 solo con el campo viejo (board-api previo)
+                body = "{\"content\":[{\"id\":\"u1\",\"boardId\":\"mine\",\"residentUserId\":\"c-mine\",\"residentUserIds\":[\"c-mine\",\"c-second\"]},"
+                        + "{\"id\":\"u4\",\"boardId\":\"mine\",\"residentUserId\":\"c-legacy\"},"
                         + "{\"id\":\"u2\",\"boardId\":\"mine\"}],\"last\":true}";
             } else if (path.endsWith("/boards/foreign/units")) {
                 body = "{\"content\":[{\"id\":\"u3\",\"boardId\":\"foreign\",\"residentUserId\":\"c-other\"}],\"last\":true}";
@@ -113,6 +115,7 @@ class SupervisorUserScopeIT {
         var repo = new MongoRepositoryFactory(mongo).getRepository(com.condos.user.domain.UserProfileRepository.class);
         for (var p : List.of(profile("adm", UserRole.ADMINISTRADOR), profile("sup", UserRole.SUPERVISOR),
                 profile("op", UserRole.OPERATIVO), profile("c-mine", UserRole.CONDOMINO),
+                profile("c-second", UserRole.CONDOMINO), profile("c-legacy", UserRole.CONDOMINO),
                 profile("c-other", UserRole.CONDOMINO), profile("c-none", UserRole.CONDOMINO))) {
             repo.save(p);
         }
@@ -137,8 +140,9 @@ class SupervisorUserScopeIT {
     @Test
     void supervisorSeesStaffAndOnlyResidentsOfItsBoard() {
         var sup = auth("sup", "SUPERVISOR");
-        assertThat(ids(sup, null)).containsExactly("adm", "c-mine", "op", "sup");
-        assertThat(ids(sup, "CONDOMINO")).containsExactly("c-mine");
+        assertThat(ids(sup, null)).containsExactly("adm", "c-legacy", "c-mine", "c-second", "op", "sup");
+        assertThat(ids(sup, "CONDOMINO")).containsExactly("c-legacy", "c-mine", "c-second");
+        assertThat(controller.get("c-second", sup).id()).isEqualTo("c-second");
         assertThat(controller.get("c-mine", sup).id()).isEqualTo("c-mine");
         assertThat(controller.get("op", sup).id()).isEqualTo("op");
         assertThatThrownBy(() -> controller.get("c-other", sup))
@@ -148,7 +152,7 @@ class SupervisorUserScopeIT {
 
     @Test
     void adminSeesEveryone() {
-        assertThat(ids(auth("adm", "ADMINISTRADOR"), null)).containsExactly("adm", "c-mine", "c-none", "c-other", "op", "sup");
+        assertThat(ids(auth("adm", "ADMINISTRADOR"), null)).containsExactly("adm", "c-legacy", "c-mine", "c-none", "c-other", "c-second", "op", "sup");
         assertThat(controller.get("c-other", auth("adm", "ADMINISTRADOR")).id()).isEqualTo("c-other");
     }
 

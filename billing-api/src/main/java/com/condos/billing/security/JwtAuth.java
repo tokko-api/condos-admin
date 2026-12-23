@@ -157,21 +157,21 @@ public class JwtAuth {
     }
 
     /**
-     * ¿Es el condomino/residente asignado a esta unidad? Resuelve la unidad en
+     * ¿Es una de las personas con acceso a esta unidad (S10-03)? Resuelve la unidad en
      * board-api reenviando el token del propio usuario (misma limitación de
      * auth servicio-a-servicio documentada en BoardApiClient).
      */
     public boolean isOwnUnit(Authentication auth, String unitId) {
         if (unitId == null || auth == null || !auth.isAuthenticated()) return false;
         var unit = resolveUnit(auth, unitId);
-        return unit != null && auth.getName().equals(unit.residentUserId());
+        return unit != null && unit.hasResident(auth.getName()); // S10-03: cualquiera de las personas con acceso
     }
 
     /** S1-04: residente de la unidad Y la unidad pertenece a orgId (el orgId del request no se confía). */
     public boolean isOwnUnit(Authentication auth, String orgId, String unitId) {
         if (orgId == null || unitId == null || auth == null || !auth.isAuthenticated()) return false;
         var unit = resolveUnit(auth, unitId);
-        return unit != null && auth.getName().equals(unit.residentUserId()) && orgId.equals(unit.orgId());
+        return unit != null && unit.hasResident(auth.getName()) && orgId.equals(unit.orgId());
     }
 
     /**
@@ -192,7 +192,7 @@ public class JwtAuth {
             var mine = boardApi.listMyUnits(token);
             return mine != null && mine.stream().anyMatch(u ->
                     boardId.equals(u.boardId())
-                            && auth.getName().equals(u.residentUserId())
+                            && u.hasResident(auth.getName())
                             && (orgId == null || orgId.equals(u.orgId())));
         } catch (Exception e) {
             log.warn("No se pudo resolver /units/mine en board-api ({}); se niega el acceso",

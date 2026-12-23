@@ -54,6 +54,16 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
   **antes** de las APIs; es idempotente. A mano: `sudo /opt/condos/deploy/mongo/migrate-users.sh`. Debe terminar sin
   "usuarios de condos que no son de servicio" (si aparece el usuario compartido anterior, bórralo: §5.1). R: DO.
 - [ ] Prueba negativa del rol de board-api: `deleteMany` en `payment_info_audit` y en `task_events` → código `13`. R: DO/SEC.
+- [ ] **S10-03 (ARQ-68) — personas con acceso por unidad.** No hay script que correr: al arrancar, board-api
+  (`UnitResidentsMigration`) copia `units.residentUserId` (una persona) a la lista `units.residentUserIds` (máx. 4) cuando
+  falta; es idempotente (la 2.ª corrida modifica 0) y no toca unidades sin residente. Log esperado la primera vez:
+  `S10-03: N unidad(es) migradas a residentUserIds` (con la base vacía de D3 no aparece). `residentUserId` se conserva
+  como espejo del primero de la lista, así que un **rollback** a una versión previa sigue leyendo al primer condómino; lo
+  que se haga en la versión previa se vuelve a copiar a la lista al regresar. Verificación:
+  `db.units.countDocuments({residentUserId:{$type:"string"}, residentUserIds:{$exists:false}})` → `0`. R: DO.
+- [ ] **S10-01/S10-03 — llamadas nuevas entre servicios (sin secretos nuevos):** auth-api → board-api con el token del
+  supervisor (`BOARD_API_URL`, ya en el compose; fail-closed 503) y board-api → user-api `GET /internal/users/condominos`
+  con el `INTERNAL_USER_BOARD_SECRET` existente. R: DO.
 
 ### ★3. Orden de arranque (lo hace `deploy.sh`; §9)
 1. `check_env_file` (dueño/permisos, digests) + **`check-env.sh`** → si falla, no se levanta nada.
@@ -74,7 +84,7 @@ condominio sin él), 1 operativo con **una** tarea asignada en un solo condomini
 | **Administrador** | Panel general con cobranza del mes (S5); "Cuotas y pagos" con pestañas, conciliar y **rechazar con motivo** (S5); tablero de tareas de cada condominio (S7); **Tareas de toda la empresa** (TAREAS-ORG); reporte de trabajo en pantalla y **PDF** (S8); ver una evidencia **retirada** (auditoría, S9) | Datos de otra org (403) |
 | **Supervisor** | Solo **su** condominio en listas, cobranza, tareas, Tareas de la empresa y reporte PDF (S6/S7/S8); quitar evidencia con motivo (S8) | El condominio ajeno: tareas, unidades, cobranza, archivos con la key (S8-02), reporte → 403; crear condominios o cambiar su supervisor → 403 (S7-05); abrir una evidencia retirada → 404 (S9) |
 | **Operativo** | "Mis tareas": avanzar OPEN→EN CURSO→TERMINADA, subir fotos del antes/después, quitar su propia foto con la tarea abierta (S7/S8); ver archivos del condominio donde tiene la tarea; subir comprobantes y ver **lo que él subió** (S9) | Cancelar/archivar/reabrir (BE-5); archivos y adjuntos de un condominio **sin tareas suyas** → 403 (S9); evidencia retirada → 404 (S9) |
-| **Condómino** | Estado de cuenta, subir comprobante de pago, ver el **motivo de rechazo** sin datos del staff (S6); avisos y actas de su condominio | Comprobantes de otra unidad, egresos, tareas de la org (403); evidencia retirada de su reporte → 404 (S9) |
+| **Condómino** | Estado de cuenta, subir comprobante de pago, ver el **motivo de rechazo** sin datos del staff (S6); avisos y actas de su condominio; una **2.ª persona** con acceso a la misma unidad ve lo mismo (S10) | Comprobantes de otra unidad, egresos, tareas de la org (403); evidencia retirada de su reporte → 404 (S9) |
 
 - [ ] Tabla anterior OK/falla con capturas en `team/runbooks/go-live-2027-01.md`. R: J/QA.
 - [ ] Bordes (§8): HSTS/CSP/CORS, límite de login 429, `/internal/**` no enrutado. R: DO/SEC.

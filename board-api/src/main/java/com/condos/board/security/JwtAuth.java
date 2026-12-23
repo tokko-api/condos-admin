@@ -119,12 +119,11 @@ public class JwtAuth {
                 && boardInScope(auth, unit.getOrgId(), unit.getBoardId(), rolesReq);
     }
 
-    /** Resident (condomino) check: is this the unit's assigned resident? */
+    /** S10-03 (ARQ-68): ¿el usuario está entre las personas con acceso a la unidad (máx. 4, mismos permisos)? */
     public boolean isResidentOfUnit(Authentication auth, String unitId) {
         if (unitId == null || auth == null || !auth.isAuthenticated()) return false;
         var unit = units.findById(unitId).orElse(null);
-        if (unit == null || unit.getResidentUserId() == null) return false;
-        return unit.getResidentUserId().equals(auth.getName());
+        return unit != null && unit.hasResident(auth.getName());
     }
 
     /** ¿Es residente (condomino) de alguna unidad de esta colonia? Le permite reportar incidencias ahí. */
@@ -135,7 +134,7 @@ public class JwtAuth {
     }
 
     /**
-     * S3-04: residente ACTIVO del board (unidad ACTIVE con residentUserId == sub) y la unidad es de la org del
+     * S3-04: residente ACTIVO del board (unidad ACTIVE cuya lista residentUserIds contiene a sub, S10-03) y la unidad es de la org del
      * board. Board inexistente → false (mismo 403 que un board ajeno).
      */
     public boolean isActiveResidentOfBoard(Authentication auth, String boardId) {
@@ -159,7 +158,26 @@ public class JwtAuth {
         if (taskId == null || auth == null || !auth.isAuthenticated()) return false;
         var task = tasks.findById(taskId).orElse(null);
         if (task == null || task.getReportedBy() == null) return false;
-        return task.getReportedBy().equals(auth.getName());
+        if (task.getReportedBy().equals(auth.getName())) return true;
+        // S10-03 (ARQ-68): las personas de una misma unidad ven lo mismo (incidencias que reportó otra de ellas en ese board)
+        return housematesByBoard(auth, task.getOrgId()).getOrDefault(task.getBoardId(), java.util.Set.of())
+                .contains(task.getReportedBy());
+    }
+
+    /**
+     * S10-03 (ARQ-68): boardId → personas que comparten alguna unidad de ese board con el usuario (sin él), en
+     * {@code orgId}. Vacío si no tiene unidades.
+     */
+    public java.util.Map<String, java.util.Set<String>> housematesByBoard(Authentication auth, String orgId) {
+        java.util.Map<String, java.util.Set<String>> out = new java.util.HashMap<>();
+        if (auth == null || auth.getName() == null || orgId == null) return out;
+        for (var u : units.findByResidentUserId(auth.getName())) {
+            if (!orgId.equals(u.getOrgId()) || u.getBoardId() == null || !u.hasResident(auth.getName())) continue;
+            for (String r : u.residents()) {
+                if (!r.equals(auth.getName())) out.computeIfAbsent(u.getBoardId(), k -> new java.util.HashSet<>()).add(r);
+            }
+        }
+        return out;
     }
 
     /** ¿Tiene alguno de los roles requeridos en el org dueño de esta amenidad? */
@@ -197,8 +215,10 @@ public class JwtAuth {
     public boolean isRequesterOfReservation(Authentication auth, String reservationId) {
         if (reservationId == null || auth == null || !auth.isAuthenticated()) return false;
         var reservation = reservations.findById(reservationId).orElse(null);
-        if (reservation == null || reservation.getRequestedBy() == null) return false;
-        return reservation.getRequestedBy().equals(auth.getName());
+        if (reservation == null) return false;
+        if (auth.getName() != null && auth.getName().equals(reservation.getRequestedBy())) return true;
+        // S10-03 (ARQ-68): cualquier persona con acceso a la unidad de la reservación (mismos permisos)
+        return isResidentOfUnit(auth, reservation.getUnitId());
     }
 
     /** ¿Tiene alguno de los roles requeridos en el org dueño de este comunicado? */

@@ -65,6 +65,8 @@ public class SecurityConfig {
                 .requestMatchers("/actuator/health").permitAll()   // healthcheck de Docker (igual que las otras APIs)
                 // S2-02 / A5 / SEC-07: internos solo con X-Internal-Secret válido (InternalSecretFilter)
                 .requestMatchers(HttpMethod.GET, "/internal/users/names").hasAuthority(InternalSecretFilter.peerAuthority(BOARD_PEER))
+                // S10-03 (ARQ-68): board-api valida que la cuenta a la que da acceso a una unidad sea CONDOMINO de la org
+                .requestMatchers(HttpMethod.GET, "/internal/users/condominos").hasAuthority(InternalSecretFilter.peerAuthority(BOARD_PEER))
                 .requestMatchers("/internal/**").hasAuthority(InternalSecretFilter.peerAuthority(AUTH_PEER))
                 .requestMatchers("/condos/api/*/internal/**").denyAll()
                 .anyRequest().authenticated()                  // el resto con JWT

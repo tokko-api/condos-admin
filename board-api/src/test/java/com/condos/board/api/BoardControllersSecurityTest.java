@@ -232,6 +232,31 @@ class BoardControllersSecurityTest {
         assertDenied(() -> boards.get("A1"));
     }
 
+    /** S10-03 (ARQ-68): dar/quitar acceso a la unidad: ADMINISTRADOR y SUPERVISOR de ese board; nunca OPERATIVO/CONDOMINO. */
+    @Test
+    void unitResidents_onlyAdminAndOwnSupervisor() {
+        when(unitRepo.findById("A1-1")).thenReturn(Optional.of(
+                Unit.builder().id("A1-1").boardId("A1").orgId("A").residentUserIds(List.of("res")).build()));
+        var req = new UnitController.ResidentReq("c2");
+        for (var who : List.of(auth("adm", "A", "ADMINISTRADOR"), auth("sup", "A", "SUPERVISOR"))) {
+            login(who);
+            assertAllowed(() -> units.addResident("A1-1", req));
+            assertAllowed(() -> units.removeResident("A1-1", "res"));
+        }
+        for (var who : List.of(auth("sup2", "A", "SUPERVISOR"), auth("op", "A", "OPERATIVO"),
+                auth("res", "A", "CONDOMINO"), auth("adm-b", "B", "ADMINISTRADOR"))) {
+            login(who);
+            assertDenied(() -> units.addResident("A1-1", req));
+            assertDenied(() -> units.removeResident("A1-1", "res"));
+        }
+        // el OPERATIVO da de alta unidades, pero sin dar acceso a nadie
+        login(auth("op", "A", "OPERATIVO"));
+        var withResident = new com.condos.board.api.dto.CreateUnitRequest("A-9", null, "c2", null, null);
+        assertForbidden(() -> units.create("A1", withResident, SecurityContextHolder.getContext().getAuthentication()));
+        var plain = new com.condos.board.api.dto.CreateUnitRequest("A-9", null, null, null, null);
+        assertAllowed(() -> units.create("A1", plain, SecurityContextHolder.getContext().getAuthentication()));
+    }
+
     @Test
     void unitList_staffAllowed_residentDenied() {
         login(auth("op", "A", "OPERATIVO"));

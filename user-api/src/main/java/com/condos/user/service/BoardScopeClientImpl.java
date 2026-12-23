@@ -59,13 +59,25 @@ public class BoardScopeClientImpl implements BoardScopeClient {
                 JsonNode content = root != null && root.has("content") ? root.get("content") : root;
                 if (content == null || !content.isArray()) throw unavailable();
                 for (JsonNode u : content) {
-                    String resident = text(u, "residentUserId");
-                    if (resident != null && boardId.equals(text(u, "boardId"))) out.add(resident);
+                    if (boardId.equals(text(u, "boardId"))) out.addAll(residents(u));
                 }
                 if (root.path("last").asBoolean(true) || content.size() < PAGE) break;
             }
         }
         return out;
+    }
+
+    /** S10-03 (ARQ-68): lista {@code residentUserIds}; si no viene (board-api previo), el campo deprecado {@code residentUserId}. */
+    static List<String> residents(JsonNode unit) {
+        List<String> ids = new ArrayList<>();
+        JsonNode list = unit.get("residentUserIds");
+        if (list != null && list.isArray()) {
+            for (JsonNode id : list) if (id.isTextual() && !id.asText().isBlank()) ids.add(id.asText());
+        } else {
+            String single = text(unit, "residentUserId");
+            if (single != null) ids.add(single);
+        }
+        return ids;
     }
 
     private List<String> supervisedBoards(String orgId, String supervisorId, String bearer) {

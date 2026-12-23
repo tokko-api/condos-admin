@@ -23,13 +23,16 @@ public class PaymentReminderService {
         if (unit == null) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Unidad no encontrada");
         }
-        if (unit.residentUserId() == null) {
+        // S10-03 (ARQ-68): el recordatorio llega a todas las personas con acceso a la unidad que tengan correo.
+        if (unit.residentUserIds().isEmpty()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Esta unidad todavía no tiene un condómino con acceso vinculado.");
         }
-
-        var user = userApi.getUser(unit.residentUserId(), bearerToken);
-        if (user == null || user.email() == null || user.email().isBlank()) {
+        var users = unit.residentUserIds().stream()
+                .map(id -> userApi.getUser(id, bearerToken))
+                .filter(u -> u != null && u.email() != null && !u.email().isBlank())
+                .toList();
+        if (users.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "No se encontró un correo registrado para el condómino de esta unidad.");
         }
@@ -41,9 +44,6 @@ public class PaymentReminderService {
 
         String subject = "Recordatorio de pago · Unidad " + unit.identifier();
         StringBuilder body = new StringBuilder();
-        body.append("Hola");
-        if (user.fullName() != null && !user.fullName().isBlank()) body.append(", ").append(user.fullName());
-        body.append(",\n\n");
         body.append("Te recordamos que la unidad ").append(unit.identifier())
                 .append(" tiene un saldo pendiente de ").append(st.balance()).append(".\n\n");
         body.append("Cargos pendientes:\n");
@@ -60,6 +60,9 @@ public class PaymentReminderService {
                 });
         body.append("\nSi ya realizaste tu pago, por favor ignora este mensaje.\n");
 
-        mail.send(user.email(), subject, body.toString());
+        for (var user : users) {
+            String hello = "Hola" + (user.fullName() != null && !user.fullName().isBlank() ? ", " + user.fullName() : "") + ",\n\n";
+            mail.send(user.email(), subject, hello + body);
+        }
     }
 }

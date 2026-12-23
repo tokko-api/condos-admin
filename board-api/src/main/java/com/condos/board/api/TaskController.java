@@ -214,7 +214,10 @@ public class TaskController {
         // "mis incidencias reportadas" (condómino u operativo): siempre self-scoped,
         // sin importar el rol — nadie puede consultar lo reportado por alguien más.
         if (reportedBy != null) {
-            var result = tasks.listByReporter(orgId, authentication.getName(), status, page, size, sortBy, dir);
+            // S10-03 (ARQ-68): un CONDOMINO también ve lo que reportaron las otras personas de su unidad
+            var housemates = jwtAuth.hasRoleInOrg(authentication, orgId, java.util.Set.of("CONDOMINO"))
+                    ? jwtAuth.housematesByBoard(authentication, orgId) : java.util.Map.<String, java.util.Set<String>>of();
+            var result = tasks.listByReporterOrHousemates(orgId, authentication.getName(), housemates, status, page, size, sortBy, dir);
             return result.map(TaskResponse::from);
         }
 

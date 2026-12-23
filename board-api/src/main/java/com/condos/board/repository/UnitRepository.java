@@ -5,6 +5,7 @@ import com.condos.board.model.UnitStatus;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.mongodb.repository.MongoRepository;
+import org.springframework.data.mongodb.repository.Query;
 
 import java.util.List;
 
@@ -12,13 +13,16 @@ public interface UnitRepository extends MongoRepository<Unit, String> {
 
     Page<Unit> findByBoardId(String boardId, Pageable pageable);
 
-    List<Unit> findByResidentUserId(String residentUserId);
+    /**
+     * S10-03 (ARQ-68): unidades a las que {@code userId} tiene acceso ({@code residentUserIds} contiene el id). Mientras
+     * exista algún documento sin migrar, también se lee el campo viejo {@code residentUserId} (sin lista).
+     */
+    @Query("{ '$or': [ { 'residentUserIds': ?0 }, { 'residentUserId': ?0, 'residentUserIds': { '$exists': false } } ] }")
+    List<Unit> findByResidentUserId(String userId);
 
-    /** S3-04: ¿el usuario es residente ACTIVO de alguna unidad de este board? */
-    boolean existsByBoardIdAndResidentUserIdAndStatus(String boardId, String residentUserId, UnitStatus status);
-
-    /** S3-04: unidades del solicitante en el board (para calcular su referencia de pago). */
-    List<Unit> findByBoardIdAndResidentUserIdAndStatus(String boardId, String residentUserId, UnitStatus status);
+    /** S3-04 / S10-03: unidades del board con ese estado a las que el usuario tiene acceso (referencia de pago). */
+    @Query("{ 'boardId': ?0, 'status': ?2, '$or': [ { 'residentUserIds': ?1 }, { 'residentUserId': ?1, 'residentUserIds': { '$exists': false } } ] }")
+    List<Unit> findByBoardIdAndResidentUserIdAndStatus(String boardId, String userId, UnitStatus status);
 
     Page<Unit> findByBoardIdAndStatus(String boardId, UnitStatus status, Pageable pageable);
 

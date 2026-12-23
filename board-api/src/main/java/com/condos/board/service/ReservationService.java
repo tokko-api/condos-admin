@@ -289,6 +289,12 @@ public class ReservationService {
         return repo.findByRequestedByOrderByDateDesc(requestedBy);
     }
 
+    /** S10-03 (ARQ-68): las del usuario y las de las unidades a las que tiene acceso (todas las personas ven lo mismo). */
+    public List<Reservation> listMine(String userId, java.util.Collection<String> unitIds) {
+        if (unitIds == null || unitIds.isEmpty()) return listByRequester(userId);
+        return repo.findByUnitIdInOrRequestedByOrderByDateDesc(unitIds, userId);
+    }
+
     public Reservation cancel(String id) {
         Reservation r = repo.findById(id).orElseThrow(NoSuchElementException::new);
         r.setStatus(ReservationStatus.CANCELLED);

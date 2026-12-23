@@ -460,12 +460,43 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
       has "$ua" "$C_MINE" && has "$ua" "$C_OTHER" && ok "control: el admin A ve a ambos condóminos" || bad "el admin A no ve a ambos condóminos"
 
       echo "== S10-01 (ARQ-63): el SUPERVISOR no cambia correo/contraseña de condóminos de otro condominio"
-      NEWPWD="{\"newPassword\":\"Ci-$(r 12)\"}"
+      PWD_M="Ci-$(r 12)"; EM_M="c-mine2-$(r 3)@ci.condosadmin.site"; NEWPWD="{\"newPassword\":\"$PWD_M\"}"
       expect 403 PATCH "/condos/api/auth/users/$C_OTHER/password" "${HS[@]}" -H 'Content-Type: application/json' --data "$NEWPWD"
       expect 403 PATCH "/condos/api/auth/users/$C_OTHER/email" "${HS[@]}" -H 'Content-Type: application/json' --data "{\"newEmail\":\"c-x-$(r 3)@ci.condosadmin.site\"}"
       expect 204 PATCH "/condos/api/auth/users/$C_MINE/password" "${HS[@]}" -H 'Content-Type: application/json' --data "$NEWPWD"
-      expect 204 PATCH "/condos/api/auth/users/$C_MINE/email" "${HS[@]}" -H 'Content-Type: application/json' --data "{\"newEmail\":\"c-mine2-$(r 3)@ci.condosadmin.site\"}"
+      expect 204 PATCH "/condos/api/auth/users/$C_MINE/email" "${HS[@]}" -H 'Content-Type: application/json' --data "{\"newEmail\":\"$EM_M\"}"
       expect 204 PATCH "/condos/api/auth/users/$C_OTHER/password" -H "Authorization: Bearer $TA" -H 'Content-Type: application/json' --data "$NEWPWD"
+
+      echo "== S10-03 (ARQ-68): hasta 4 personas con acceso por unidad (el supervisor da y quita acceso en su condominio)"
+      PWD_T="Ci-$(r 12)"; EM_T="c-two-$(r 3)@ci.condosadmin.site"
+      mk_con() { api POST /condos/api/user/users "$TA" "{\"email\":\"$1\",\"fullName\":\"Smoke C $2\",\"orgId\":\"$ORG_A\",\"role\":\"CONDOMINO\",\"provisionAccount\":true,\"tempPassword\":\"$3\"}" | jid; }
+      C_TWO="$(mk_con "$EM_T" two "$PWD_T")"
+      C_X1="$(mk_con "c-x1-$(r 3)@ci.condosadmin.site" x1 "Ci-$(r 12)")"; C_X2="$(mk_con "c-x2-$(r 3)@ci.condosadmin.site" x2 "Ci-$(r 12)")"
+      RES="/condos/api/board/units/$U1/residents"
+      add_res() { code POST "$RES" -H "Authorization: Bearer $1" -H 'Content-Type: application/json' --data "{\"userId\":\"$2\"}"; }
+      c="$(add_res "$TS" "$C_TWO")"; [[ "$c" == 200 ]] && ok "el supervisor da acceso a una 2.ª persona en su condominio -> 200" || bad "POST residents (2.ª persona) -> $c (esperado 200)"
+      n="$(api GET "/condos/api/board/units/$U1" "$TA" | jq -r '.residentUserIds | length' 2>/dev/null)"
+      [[ "$n" == 2 ]] && ok "la unidad tiene 2 personas con acceso" || bad "residentUserIds tiene [$n] (esperado 2)"
+      c="$(add_res "$TC" "$C_X1")"; [[ "$c" == 403 ]] && ok "un CONDOMINO no da acceso -> 403" || bad "POST residents por un condómino -> $c (esperado 403)"
+      c="$(add_res "$TS" "$SUP_ID")"; [[ "$c" == 400 ]] && ok "una cuenta que no es CONDOMINO -> 400" || bad "POST residents con un supervisor -> $c (esperado 400)"
+      add_res "$TA" "$C_X1" >/dev/null; add_res "$TA" "$C_X2" >/dev/null
+      c="$(add_res "$TA" "$C_OTHER")"; [[ "$c" == 409 ]] && ok "la 5.ª persona -> 409" || bad "POST residents (5.ª persona) -> $c (esperado 409)"
+      TT="$(login_tok "$EM_T" "$PWD_T")"; TM="$(login_tok "$EM_M" "$PWD_M")"
+      if [[ -z "$TT" || -z "$TM" ]]; then bad "login de las personas de la unidad (2.ª:${TT:+ok} 1.ª:${TM:+ok})"; else
+        for t in "$TM" "$TT"; do
+          c="$(code GET "/condos/api/board/units/$U1" -H "Authorization: Bearer $t")"; [[ "$c" == 200 ]] && ok "persona de la unidad: GET unidad -> 200" || bad "persona de la unidad: GET unidad -> $c"
+          c="$(code GET "/condos/api/billing/account-statement?orgId=$ORG_A&unitId=$U1" -H "Authorization: Bearer $t")"; [[ "$c" == 200 ]] && ok "persona de la unidad: estado de cuenta -> 200" || bad "persona de la unidad: estado de cuenta -> $c"
+        done
+        expect 403 GET "/condos/api/board/units/$U2" -H "Authorization: Bearer $TT"
+        expect 403 GET "/condos/api/billing/account-statement?orgId=$ORG_A&unitId=$U2" -H "Authorization: Bearer $TT"
+        mine="$(api GET /condos/api/board/units/mine "$TT" | jq -r '[.[].id] | join(",")' 2>/dev/null)"
+        [[ "$mine" == "$U1" ]] && ok "GET /units/mine de la 2.ª persona trae la unidad" || bad "GET /units/mine de la 2.ª persona -> [$mine]"
+        c="$(code GET "/condos/api/user/users/$C_TWO" "${HS[@]}")"; [[ "$c" == 200 ]] && ok "el supervisor ve a la 2.ª persona (alcance con la lista)" || bad "GET de la 2.ª persona por el supervisor -> $c"
+        c="$(code DELETE "$RES/$C_TWO" "${HS[@]}")"; [[ "$c" == 200 ]] && ok "el supervisor quita el acceso -> 200" || bad "DELETE residents -> $c (esperado 200)"
+        expect 403 GET "/condos/api/board/units/$U1" -H "Authorization: Bearer $TT"
+        expect 403 GET "/condos/api/billing/account-statement?orgId=$ORG_A&unitId=$U1" -H "Authorization: Bearer $TT"
+        expect 404 DELETE "$RES/$C_TWO" "${HS[@]}"
+      fi
     fi
   fi
 fi
@@ -595,8 +626,9 @@ if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el l�
 fi
 
 # Margen para que el cubo del límite de login (1 cada 6 s) se reponga antes de su propia verificación
-# (+18 s por los 3 logins de S6-03, +6 s por el del supervisor de S7-01 y +6 s por el del operativo de S9-01).
-sleep 42
+# (+18 s por los 3 logins de S6-03, +6 s por el del supervisor de S7-01, +6 s por el del operativo de S9-01 y
+# +12 s por los 2 de las personas de la unidad de S10-03).
+sleep 54
 
 echo "== S3-12 / SEC-12: límite de intentos de login en Traefik (QA-S3-12d)"
 # 10/min por IP de la conexión con ráfaga de 10: el 11.º seguido da 429. Las 2 de "Cuentas" ya se

@@ -28,4 +28,7 @@ public interface ReservationRepository extends MongoRepository<Reservation, Stri
     List<Reservation> findByUnitIdOrderByDateDesc(String unitId);
 
     List<Reservation> findByRequestedByOrderByDateDesc(String requestedBy);
+
+    /** S10-03 (ARQ-68): "mis reservas" = las que hice yo o las de cualquier unidad a la que tengo acceso. */
+    List<Reservation> findByUnitIdInOrRequestedByOrderByDateDesc(java.util.Collection<String> unitIds, String requestedBy);
 }

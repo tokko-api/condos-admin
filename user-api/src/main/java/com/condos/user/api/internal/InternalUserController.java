@@ -67,6 +67,25 @@ public class InternalUserController {
                 .toList();
     }
 
+    /**
+     * S10-03 (ARQ-68): de los ids dados, los que son CONDOMINO en {@code orgId} (cualquier estado). board-api lo usa
+     * para validar a quién se le da acceso a una unidad. Solo el par board-api (SecurityConfig).
+     */
+    @GetMapping("/condominos")
+    public List<String> condominos(@RequestParam String orgId, @RequestParam List<String> ids) {
+        if (!org.bson.types.ObjectId.isValid(orgId) || ids == null || ids.size() > 200) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.BAD_REQUEST, "invalid request");
+        }
+        var org = new org.bson.types.ObjectId(orgId);
+        var unique = ids.stream().filter(i -> i != null && !i.isBlank() && i.length() <= 64).distinct().toList();
+        return repo.findAllById(unique).stream()
+                .filter(p -> p.getOrgAssignments() != null && p.getOrgAssignments().stream()
+                        .anyMatch(a -> org.equals(a.getOrgId()) && a.getRole() == com.condos.user.model.UserRole.CONDOMINO))
+                .map(p -> p.id)
+                .toList();
+    }
+
     /** Cuerpo de {@link #changeEmail}. */
     public record ChangeEmailReq(String email) {}
 

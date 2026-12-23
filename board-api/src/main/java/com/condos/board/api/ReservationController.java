@@ -23,6 +23,7 @@ import java.util.List;
 public class ReservationController {
 
     private final ReservationService reservations;
+    private final com.condos.board.repository.UnitRepository units; // S10-03: "mis reservas" por unidad
 
     // ======== CREATE (condómino) ========
     @PostMapping("/amenities/{amenityId}/reservations")
@@ -88,7 +89,9 @@ public class ReservationController {
     // ======== MIS RESERVAS (condómino) ========
     @GetMapping("/reservations/mine")
     public List<ReservationResponse> mine(Authentication authentication) {
-        return reservations.listByRequester(authentication.getName()).stream().map(ReservationResponse::from).toList();
+        var unitIds = units.findByResidentUserId(authentication.getName()).stream()
+                .filter(u -> u.hasResident(authentication.getName())).map(com.condos.board.model.Unit::getId).toList();
+        return reservations.listMine(authentication.getName(), unitIds).stream().map(ReservationResponse::from).toList();
     }
 
     // ======== MODIFICAR (dueño o staff) ========
