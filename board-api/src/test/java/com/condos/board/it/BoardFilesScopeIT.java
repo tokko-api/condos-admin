@@ -110,8 +110,9 @@ class BoardFilesScopeIT {
         Unit u = Unit.newUnit(org, mine, "A-1", "Owner", "res-mine", java.math.BigDecimal.ONE);
         units.save(u);
         // S10-05 (S10-REV-02): quien reportó solo conserva el acceso mientras tenga unidad en ese condominio
-        units.save(Unit.newUnit(org, other, "J-1", "Owner", "res-other", java.math.BigDecimal.ONE));
+        String unitOther = units.save(Unit.newUnit(org, other, "J-1", "Owner", "res-other", java.math.BigDecimal.ONE)).getId();
         Task t = Task.newTask(org, other, "Reparar bomba", null, "op-1", null, "res-other");
+        t.setUnitId(unitOther); // S11-03 (ARQ-70): la incidencia del condómino lleva su unidad
         taskOther = tasks.save(t).getId();
         // S9-01: el operativo "op" tiene una tarea asignada en "mine"; ninguna en "other"
         tasks.save(Task.newTask(org, mine, "Pintar barda", null, "op", null, "adm"));

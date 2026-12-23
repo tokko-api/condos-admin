@@ -19,7 +19,8 @@ public record TaskResponse(
         String reportedBy,
         Instant createdAt,
         Instant updatedAt,
-        Instant completedAt
+        Instant completedAt,
+        String unitId // S11-03 (ARQ-70)
 ) {
     public static TaskResponse from(Task t) {
         var fmtDate = DateTimeFormatter.ISO_LOCAL_DATE;
@@ -30,7 +31,8 @@ public record TaskResponse(
         return new TaskResponse(
                 t.getId(), t.getBoardId(), t.getOrgId(), t.getTitle(),
                 t.getDescription(), t.getAssigneeId(), dueStr,
-                t.getStatus(), t.getReportedBy(), t.getCreatedAt(), t.getUpdatedAt(), t.getCompletedAt()
+                t.getStatus(), t.getReportedBy(), t.getCreatedAt(), t.getUpdatedAt(), t.getCompletedAt(),
+                t.getUnitId()
         );
     }
 }

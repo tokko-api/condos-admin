@@ -511,7 +511,9 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
         AM="$(api POST "/condos/api/board/boards/$BOARD_S/amenities" "$TS" '{"name":"Smoke Palapa"}' | jid)"
         D1="$(TZ=America/Mexico_City date -d tomorrow +%Y-%m-%d)"
         RV="$( [[ -n "$AM" ]] && api POST "/condos/api/board/amenities/$AM/reservations" "$TT" "{\"unitId\":\"$U1\",\"date\":\"$D1\"}" | jid)"
-        INC="$(api POST "/condos/api/board/boards/$BOARD_S/tasks" "$TT" '{"title":"Smoke fuga 2.a persona"}' | jid)"
+        INC="$(api POST "/condos/api/board/boards/$BOARD_S/tasks" "$TT" "{\"title\":\"Smoke fuga 2.a persona\",\"unitId\":\"$U1\"}" | jid)"
+        # S11-03 (ARQ-70): no se reporta desde una unidad ajena
+        expect 403 POST "/condos/api/board/boards/$BOARD_S/tasks" -H "Authorization: Bearer $TT" -H 'Content-Type: application/json' --data "{\"title\":\"Smoke ajena\",\"unitId\":\"$U2\"}"
         [[ -n "$RV" && -n "$INC" ]] && ok "la 2.ª persona reserva y reporta en su unidad" || bad "no se sembró la reserva/incidencia de la 2.ª persona (amenidad:${AM:+ok} reserva:${RV:+ok} incidencia:${INC:+ok})"
         # S11-02 (ARQ-66, CO-REV-04): la unidad de la reserva y de availability debe ser del condominio del área
         if [[ -n "$AM" ]]; then
@@ -532,6 +534,12 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
           n="$(api GET "/condos/api/board/tasks?orgId=$ORG_A&reportedBy=me" "$TT" | jq -r --arg id "$INC" '[.content[] | select(.id == $id)] | length' 2>/dev/null)"
           [[ "$n" == 0 ]] && ok "sin acceso: su incidencia ya no sale en reportedBy=me" || bad "sin acceso: reportedBy=me trae su incidencia ($n)"
           expect 200 GET "/condos/api/board/tasks/$INC" "${HS[@]}"   # el supervisor del condominio la sigue atendiendo
+          # S11-03 (ARQ-70): quien sigue en la unidad la sigue viendo (por la unidad de la incidencia), también con boardId
+          n="$(api GET "/condos/api/board/tasks?orgId=$ORG_A&reportedBy=me&boardId=$BOARD_S" "$TM" | jq -r --arg id "$INC" '[.content[] | select(.id == $id)] | length' 2>/dev/null)"
+          [[ "$n" == 1 ]] && ok "la 1.ª persona sigue viendo la incidencia de la unidad" || bad "la 1.ª persona no ve la incidencia de la unidad ($n)"
+          n="$(api GET "/condos/api/board/tasks?orgId=$ORG_A&reportedBy=me&boardId=$BOARD_A" "$TM" | jq -r '.content | length' 2>/dev/null)"
+          [[ "$n" == 0 ]] && ok "boardId de otro condominio: lista vacía" || bad "boardId de otro condominio trae $n"
+          expect 200 GET "/condos/api/board/$BOARD_S/tasks/$INC/attachments" -H "Authorization: Bearer $TM"
           expect 200 PATCH "/condos/api/board/reservations/$RV/cancel" -H "Authorization: Bearer $TM"
         fi
       fi

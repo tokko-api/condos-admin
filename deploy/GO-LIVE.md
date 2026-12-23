@@ -65,6 +65,15 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
   se recupera al primero y las personas 2–4 de esas unidades pierden el acceso (fail-closed, sin fuga). Después de un
   rollback y de regresar: revisar las unidades con una sola persona y volver a dar acceso a quien falte (S10-REV-09). Verificación:
   `db.units.countDocuments({residentUserId:{$type:"string"}, residentUserIds:{$exists:false}})` → `0`. R: DO.
+- [ ] **S11-03 (ARQ-70) — unidad en las incidencias del condómino.** No hay script que correr: al arrancar, board-api
+  (`TaskUnitMigration`) pone `tasks.unitId` a cada incidencia que no lo tiene cuando quien la reportó tiene **exactamente
+  una** unidad en ese condominio (misma org). Idempotente (solo toca documentos sin `unitId`). Log esperado la primera vez:
+  `S11-03: N incidencia(s) con unidad resuelta por quien la reportó` (con la base vacía de D3 no aparece). Las que no se
+  resuelven (quien reportó ya salió de la unidad, tiene varias en ese condominio, o es personal) quedan sin unidad: las ve
+  **solo el personal**; el condómino deja de verlas (fail-closed). Desde esta versión "las de mi unidad" = `unitId`, así que
+  quien sale de la unidad pierde el acceso y las demás personas las siguen viendo. **Rollback:** la versión previa ignora
+  `unitId` (vuelve a "lo que reporté + compañeros por board") sin fugas; al regresar, lo creado en medio sigue con su unidad.
+  Verificación: `db.tasks.countDocuments({unitId:null, reportedBy:{$type:"string"}})` = incidencias que solo ve el personal. R: DO.
 - [ ] **S10-01/S10-03 — llamadas nuevas entre servicios (sin secretos nuevos):** auth-api → board-api con el token del
   supervisor (`BOARD_API_URL`, ya en el compose; fail-closed 503) y board-api → user-api `GET /internal/users/condominos`
   con el `INTERNAL_USER_BOARD_SECRET` existente. R: DO.

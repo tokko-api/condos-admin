@@ -39,6 +39,14 @@ public class Task {
     @Indexed
     private String reportedBy;
 
+    /**
+     * S11-03 (ARQ-70): unidad desde la que un condómino reportó (validada en el servidor). "Las de mi unidad" se resuelven
+     * por este campo: quien sale de la unidad pierde el acceso y las demás personas de la unidad las siguen viendo.
+     * null = reportada por personal, o legado sin unidad resoluble (solo la ve el personal).
+     */
+    @Indexed
+    private String unitId;
+
     private Instant createdAt;
     private Instant updatedAt;
 
