@@ -186,6 +186,21 @@ class FinancialMonthIT extends AbstractMongoIT {
     }
 
     @Test
+    void closedMonthPendingReconciliationIsCountedAtTheCutoff() {
+        // S11-07 (S11-REV-02): reportados en noviembre; uno se rechaza el 2 dic (seguía por conciliar al 30 nov), otro se
+        // rechazó el 29 nov (ya no estaba por conciliar). La línea informativa de noviembre no cambia al resolverlos después.
+        payment(org, units.get(0), "700.00", ReconciliationStatus.REJECTED, cdmx("2026-12-02T10:00"), cdmx("2026-11-28T12:00"));
+        payment(org, units.get(1), "900.00", ReconciliationStatus.REJECTED, cdmx("2026-11-29T10:00"), cdmx("2026-11-28T12:00"));
+        FinancialMonth nov = service.build(org, board, YearMonth.of(2026, 11), null);
+        // + el de saldo a favor del fixture (creado el 30 nov 20:00, conciliado el 1 dic 00:30): también estaba por conciliar.
+        assertThat(nov.income().pendingReconciliation().count()).isEqualTo(2);
+        assertThat(nov.income().pendingReconciliation().amount()).isEqualByComparingTo("2200.00");
+        assertThat(nov.income().total()).isEqualByComparingTo("24000.00");
+        // Diciembre (corte 18 dic): ninguno de los dos sigue por conciliar; solo el PENDING del 15 dic.
+        assertThat(service.build(org, board, YearMonth.of(2026, 12), null).income().pendingReconciliation().count()).isEqualTo(1);
+    }
+
+    @Test
     void fundMovementsSinceOpeningBalance() {
         FinancialMonth r = service.build(org, board, YearMonth.of(2026, 12), LocalDate.of(2026, 10, 1));
         assertThat(r.fund()).isNotNull();

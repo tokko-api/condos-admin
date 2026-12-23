@@ -161,11 +161,19 @@ public class FinancialMonthService {
         if (v.signum() > 0) rows.add(new FinancialMonth.Concept(key, concept, money(v)));
     }
 
-    /** Pagos por conciliar creados antes del corte (informativo: no suman a ingresos). Legado sin estado = PENDING. */
+    /**
+     * Pagos por conciliar AL CORTE, creados antes del corte (informativo: no suman a ingresos). Legado sin estado = PENDING.
+     * S11-07 (S11-REV-02): también cuentan los conciliados o rechazados DESPUÉS del corte (reconciledAt se fija en ambas
+     * transiciones), para que un mes cerrado no cambie cuando se resuelven sus pagos pendientes.
+     */
     FinancialMonth.Pending pending(String orgId, String boardId, Instant cutPay) {
         Document match = new Document("orgId", orgId).append("boardId", boardId)
-                .append("reconciliationStatus", new Document("$in", Arrays.asList(ReconciliationStatus.PENDING.name(), null)))
-                .append("createdAt", new Document("$lt", Date.from(cutPay)));
+                .append("createdAt", new Document("$lt", Date.from(cutPay)))
+                .append("$or", List.of(
+                        new Document("reconciliationStatus", new Document("$in", Arrays.asList(ReconciliationStatus.PENDING.name(), null))),
+                        new Document("reconciliationStatus", new Document("$in", List.of(ReconciliationStatus.RECONCILED.name(),
+                                ReconciliationStatus.REJECTED.name())))
+                                .append("reconciledAt", new Document("$gte", Date.from(cutPay)))));
         Document out = mongo.getCollection("payments").aggregate(List.of(new Document("$match", match),
                 new Document("$group", new Document("_id", null).append("n", new Document("$sum", 1))
                         .append("total", new Document("$sum", decimal("$amount")))))).first();
