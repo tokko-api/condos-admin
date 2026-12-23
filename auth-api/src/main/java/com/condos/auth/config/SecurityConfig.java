@@ -73,6 +73,10 @@ public class SecurityConfig {
                         // El controller valida el JWT y la regla de SEC-06 (S3-12) en AccountManagementService.
                         .requestMatchers(HttpMethod.PATCH, "/condos/api/auth/users/**").permitAll()
                         .requestMatchers(HttpMethod.PATCH, "/condos/api/auth/me/password").permitAll()
+                        // S12-02/03: públicos (sin sesión); el servicio limita por IP/correo y valida el token.
+                        .requestMatchers(HttpMethod.POST, "/condos/api/auth/password/forgot",
+                                "/condos/api/auth/password/token/check", "/condos/api/auth/password/reset",
+                                "/condos/api/auth/password/invite/accept").permitAll()
                         .anyRequest().authenticated()
                 )
                 .addFilterBefore(internalFilter, UsernamePasswordAuthenticationFilter.class);

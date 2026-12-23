@@ -62,6 +62,32 @@ class InternalEndpointsSecurityTest {
 
         @GetMapping("/v3/api-docs")
         String docs() { return "docs"; }
+
+        @org.springframework.web.bind.annotation.PostMapping({"/condos/api/auth/password/forgot", "/condos/api/auth/password/token/check",
+                "/condos/api/auth/password/reset", "/condos/api/auth/password/invite/accept", "/condos/api/auth/password/otro"})
+        String publicPassword() { return "ok"; }
+
+        @org.springframework.web.bind.annotation.PostMapping("/internal/auth/accounts/{id}/invite")
+        String invite() { return "{\"sent\":true}"; }
+    }
+
+    /** S12-02/03: los 4 endpoints de contraseña son públicos; cualquier otro bajo /password no; invitar es interno. */
+    @Test
+    void passwordEndpointsArePublicAndInviteIsInternal() throws Exception {
+        for (String p : new String[]{"forgot", "token/check", "reset", "invite/accept"}) {
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/condos/api/auth/password/" + p))
+                    .andExpect(status().isOk());
+        }
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/condos/api/auth/password/otro"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/auth/accounts/x/invite"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/auth/accounts/x/invite")
+                        .header("X-Internal-Secret", INTERNAL))
+                .andExpect(status().isOk());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/auth/accounts/x/invite")
+                        .header("X-Internal-Secret", BOARD))
+                .andExpect(status().isForbidden());
     }
 
     @Autowired WebApplicationContext wac;
