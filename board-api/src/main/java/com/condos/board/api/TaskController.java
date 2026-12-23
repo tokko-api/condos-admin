@@ -221,7 +221,9 @@ public class TaskController {
             // S10-03 (ARQ-68): un CONDOMINO también ve lo que reportaron las otras personas de su unidad
             var housemates = jwtAuth.hasRoleInOrg(authentication, orgId, java.util.Set.of("CONDOMINO"))
                     ? jwtAuth.housematesByBoard(authentication, orgId) : java.util.Map.<String, java.util.Set<String>>of();
-            var result = tasks.listByReporterOrHousemates(orgId, authentication.getName(), housemates, status, page, size, sortBy, dir);
+            // S10-05 (S10-REV-02): lo que reportó un condómino solo de los boards donde sigue teniendo unidad
+            var ownBoards = jwtAuth.reporterBoardScope(authentication, orgId);
+            var result = tasks.listByReporterOrHousemates(orgId, authentication.getName(), ownBoards, housemates, status, page, size, sortBy, dir);
             return result.map(TaskResponse::from);
         }
 

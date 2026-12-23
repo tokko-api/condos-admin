@@ -133,6 +133,22 @@ public class JwtAuth {
                 .anyMatch(u -> boardId.equals(u.getBoardId()));
     }
 
+    private static final java.util.List<String> STAFF_ROLES = java.util.List.of("ADMINISTRADOR", "SUPERVISOR", "OPERATIVO");
+
+    /**
+     * S10-05 (S10-REV-02): boards de {@code orgId} donde el usuario tiene hoy alguna unidad, o {@code null} si es personal
+     * de la org (sin restricción por board para lo que reportó).
+     */
+    public java.util.Set<String> reporterBoardScope(Authentication auth, String orgId) {
+        if (auth == null || auth.getName() == null || orgId == null) return java.util.Set.of();
+        if (isSuperadmin(auth) || hasRoleInOrg(auth, orgId, STAFF_ROLES)) return null;
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (var u : units.findByResidentUserId(auth.getName())) {
+            if (orgId.equals(u.getOrgId()) && u.getBoardId() != null && u.hasResident(auth.getName())) out.add(u.getBoardId());
+        }
+        return out;
+    }
+
     /**
      * S3-04: residente ACTIVO del board (unidad ACTIVE cuya lista residentUserIds contiene a sub, S10-03) y la unidad es de la org del
      * board. Board inexistente → false (mismo 403 que un board ajeno).
@@ -158,7 +174,11 @@ public class JwtAuth {
         if (taskId == null || auth == null || !auth.isAuthenticated()) return false;
         var task = tasks.findById(taskId).orElse(null);
         if (task == null || task.getReportedBy() == null) return false;
-        if (task.getReportedBy().equals(auth.getName())) return true;
+        if (task.getReportedBy().equals(auth.getName())) {
+            // S10-05 (S10-REV-02): un condómino que ya no tiene unidad en ese board pierde el acceso a lo que reportó;
+            // el personal de la org (que reporta como staff) conserva la regla anterior.
+            return hasRoleInOrg(auth, task.getOrgId(), STAFF_ROLES) || isResidentOfBoard(auth, task.getBoardId());
+        }
         // S10-03 (ARQ-68): las personas de una misma unidad ven lo mismo (incidencias que reportó otra de ellas en ese board)
         return housematesByBoard(auth, task.getOrgId()).getOrDefault(task.getBoardId(), java.util.Set.of())
                 .contains(task.getReportedBy());
@@ -225,7 +245,11 @@ public class JwtAuth {
         if (reservationId == null || auth == null || !auth.isAuthenticated()) return false;
         var reservation = reservations.findById(reservationId).orElse(null);
         if (reservation == null) return false;
-        if (auth.getName() != null && auth.getName().equals(reservation.getRequestedBy())) return true;
+        // S10-05 (S10-REV-01): quien la hizo solo la controla mientras siga en la unidad; "quien la hizo" sin más
+        // queda solo para reservaciones sin unidad (datos previos).
+        if (reservation.getUnitId() == null) {
+            return auth.getName() != null && auth.getName().equals(reservation.getRequestedBy());
+        }
         // S10-03 (ARQ-68): cualquier persona con acceso a la unidad de la reservación (mismos permisos)
         return isResidentOfUnit(auth, reservation.getUnitId());
     }

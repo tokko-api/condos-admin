@@ -143,7 +143,7 @@ public class AccountManagementService {
     }
 
     /**
-     * S10-01 (ARQ-63): mismo alcance que user-api (S7-05/S7-06): un SUPERVISOR (sin ADMINISTRADOR/OPERATIVO en esa org)
+     * S10-01 (ARQ-63): mismo alcance que user-api (S7-05/S7-06): un SUPERVISOR (sin ADMINISTRADOR en esa org, S10-05)
      * solo actúa sobre condóminos con acceso a unidades de SUS condominios. Se resuelve una vez por org.
      */
     void checkSupervisorScope(Claims actor, String targetId, List<ManagementPolicy.Assignment> target) {
@@ -154,8 +154,8 @@ public class AccountManagementService {
             String org = a.orgId().toLowerCase(Locale.ROOT);
             if (!checkedOrgs.add(org)) continue;
             Set<String> roles = rolesByOrg.getOrDefault(org, Set.of());
-            boolean scoped = roles.contains(ManagementPolicy.SUPERVISOR)
-                    && !roles.contains(ManagementPolicy.ADMINISTRADOR) && !roles.contains(ManagementPolicy.OPERATIVO);
+            // S10-05 (S10-REV-03): OPERATIVO no da poder sobre condóminos, así que no exime del alcance; solo ADMINISTRADOR.
+            boolean scoped = roles.contains(ManagementPolicy.SUPERVISOR) && !roles.contains(ManagementPolicy.ADMINISTRADOR);
             if (!scoped) continue;
             Set<String> residents = boards.residentUserIdsOfSupervisedBoards(a.orgId(), actor.getSubject(), bearer());
             if (residents == null || !residents.contains(targetId)) {

@@ -58,8 +58,10 @@ Ningún valor se repite entre variables, ninguno viene de git, del Mac ni del dr
   (`UnitResidentsMigration`) copia `units.residentUserId` (una persona) a la lista `units.residentUserIds` (máx. 4) cuando
   falta; es idempotente (la 2.ª corrida modifica 0) y no toca unidades sin residente. Log esperado la primera vez:
   `S10-03: N unidad(es) migradas a residentUserIds` (con la base vacía de D3 no aparece). `residentUserId` se conserva
-  como espejo del primero de la lista, así que un **rollback** a una versión previa sigue leyendo al primer condómino; lo
-  que se haga en la versión previa se vuelve a copiar a la lista al regresar. Verificación:
+  como espejo del primero de la lista, así que un **rollback** a una versión previa sigue leyendo al primer condómino. Pero la versión previa
+  guarda la unidad completa (`save`) y **borra** `residentUserIds` en cada unidad que edite: al volver a esta versión solo
+  se recupera al primero y las personas 2–4 de esas unidades pierden el acceso (fail-closed, sin fuga). Después de un
+  rollback y de regresar: revisar las unidades con una sola persona y volver a dar acceso a quien falte (S10-REV-09). Verificación:
   `db.units.countDocuments({residentUserId:{$type:"string"}, residentUserIds:{$exists:false}})` → `0`. R: DO.
 - [ ] **S10-01/S10-03 — llamadas nuevas entre servicios (sin secretos nuevos):** auth-api → board-api con el token del
   supervisor (`BOARD_API_URL`, ya en el compose; fail-closed 503) y board-api → user-api `GET /internal/users/condominos`

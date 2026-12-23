@@ -202,6 +202,68 @@ class UnitResidentsIT {
         assertThat(service.update(u, "D-1 bis", "Ana", null, null, true).getResidentUserIds()).containsExactly("c-c");
     }
 
+    static Authentication staff(String sub, String role) {
+        var a = new UsernamePasswordAuthenticationToken(sub, null, List.of(new SimpleGrantedAuthority("ROLE_USER")));
+        a.setDetails(Map.of("orgs", List.of(Map.of("orgId", "A", "role", role)), "roles", List.of(role)));
+        return a;
+    }
+
+    /** S10-05 (S10-REV-01): quien hizo la reservación y luego pierde el acceso ya no la mueve, cancela ni lista. */
+    @Test
+    void losingAccessRevokesControlOfOwnReservations() {
+        String u = service.create("A", board, "E-1", null, "c-owner", null, false).getId();
+        service.addResident(u, "c-tenant");
+        var rs = new ReservationService(reservations, f().getRepository(AmenityRepository.class));
+        var mine = reservations.save(Reservation.newReservation("A", board, "am1", u, "c-tenant",
+                LocalDate.now().plusDays(2), "10:00", "11:00", 2, null));
+        var legacy = reservations.save(Reservation.newReservation("A", board, "am1", null, "c-tenant",
+                LocalDate.now().plusDays(3), "10:00", "11:00", 2, null)); // dato previo sin unidad
+        assertThat(jwt.isRequesterOfReservation(auth("c-tenant"), mine.getId())).isTrue();
+        assertThat(rs.listMine("c-tenant", List.of(u))).extracting(Reservation::getId)
+                .containsExactlyInAnyOrder(mine.getId(), legacy.getId());
+
+        service.removeResident(u, "c-tenant");
+        // PATCH /reservations/{id} y /cancel usan esta regla → 403
+        assertThat(jwt.isRequesterOfReservation(auth("c-tenant"), mine.getId())).isFalse();
+        assertThat(rs.listMine("c-tenant", List.of())).extracting(Reservation::getId).containsExactly(legacy.getId());
+        // quien sigue en la unidad sí la controla y la ve
+        assertThat(jwt.isRequesterOfReservation(auth("c-owner"), mine.getId())).isTrue();
+        assertThat(rs.listMine("c-owner", List.of(u))).extracting(Reservation::getId).containsExactly(mine.getId());
+        // la reservación sin unidad la sigue controlando quien la hizo
+        assertThat(jwt.isRequesterOfReservation(auth("c-tenant"), legacy.getId())).isTrue();
+        assertThat(jwt.isRequesterOfReservation(auth("c-owner"), legacy.getId())).isFalse();
+    }
+
+    /** S10-05 (S10-REV-02): sin unidad en el board, el condómino ya no ve ni edita lo que reportó; el staff sí. */
+    @Test
+    void losingAccessRevokesOwnIncidents() {
+        String u = service.create("A", board, "F-1", null, "c-owner", null, false).getId();
+        service.addResident(u, "c-tenant");
+        var ts = new TaskService(tasks, mongo);
+        var t = tasks.save(Task.newTask("A", board, "Fuga", null, null, null, "c-tenant"));
+        var byOwner = tasks.save(Task.newTask("A", board, "Portón", null, null, null, "c-owner"));
+        var byOp = tasks.save(Task.newTask("A", board, "Lámpara", null, null, null, "op-1"));
+        java.util.function.Function<String, List<String>> list = sub -> ts.listByReporterOrHousemates("A", sub,
+                jwt.reporterBoardScope(auth(sub), "A"), jwt.housematesByBoard(auth(sub), "A"),
+                null, 0, 50, "createdAt", Sort.Direction.ASC).map(Task::getId).getContent();
+        assertThat(jwt.isReporterOfTask(auth("c-tenant"), t.getId())).isTrue();
+        assertThat(jwt.isReporterOfTask(auth("c-tenant"), byOwner.getId())).isTrue();
+        assertThat(list.apply("c-tenant")).containsExactlyInAnyOrder(t.getId(), byOwner.getId());
+
+        service.removeResident(u, "c-tenant");
+        // GET comentarios, PUT /tasks/{id} y archivos usan esta regla → 403, ni lo propio ni lo de la unidad
+        assertThat(jwt.isReporterOfTask(auth("c-tenant"), t.getId())).isFalse();
+        assertThat(jwt.isReporterOfTask(auth("c-tenant"), byOwner.getId())).isFalse();
+        assertThat(list.apply("c-tenant")).isEmpty();
+        // quien sigue en la unidad conserva lo suyo. Lo que reportó quien salió deja de verse para la unidad: las
+        // incidencias no tienen unitId (backlog "unitId en la tarea", decisión 1 de S10-03).
+        assertThat(jwt.isReporterOfTask(auth("c-owner"), byOwner.getId())).isTrue();
+        assertThat(list.apply("c-owner")).containsExactly(byOwner.getId());
+        // el personal que reportó no depende de tener unidad
+        assertThat(jwt.isReporterOfTask(staff("op-1", "OPERATIVO"), byOp.getId())).isTrue();
+        assertThat(jwt.reporterBoardScope(staff("op-1", "OPERATIVO"), "A")).isNull();
+    }
+
     @Test
     void migrationCopiesTheOldFieldOnceAndReadsWorkBeforeIt() {
         var coll = mongo.getCollection(mongo.getCollectionName(Unit.class));

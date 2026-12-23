@@ -148,14 +148,35 @@ public class TaskService {
      */
     public Page<Task> listByReporterOrHousemates(String orgId, String me, java.util.Map<String, java.util.Set<String>> housematesByBoard,
                                                  TaskStatus status, int page, int size, String sortBy, Sort.Direction dir) {
-        if (housematesByBoard == null || housematesByBoard.isEmpty() || mongo == null) {
+        return listByReporterOrHousemates(orgId, me, null, housematesByBoard, status, page, size, sortBy, dir);
+    }
+
+    /**
+     * S10-05 (S10-REV-02): {@code ownBoards} != null limita lo reportado por {@code me} a esos boards (los de un condómino
+     * que ya no está en una unidad dejan de aparecer); {@code null} = sin límite (personal de la org).
+     */
+    public Page<Task> listByReporterOrHousemates(String orgId, String me, java.util.Set<String> ownBoards,
+                                                 java.util.Map<String, java.util.Set<String>> housematesByBoard,
+                                                 TaskStatus status, int page, int size, String sortBy, Sort.Direction dir) {
+        boolean noHousemates = housematesByBoard == null || housematesByBoard.isEmpty();
+        if (ownBoards == null && (noHousemates || mongo == null)) {
             return listByReporter(orgId, me, status, page, size, sortBy, dir);
         }
         var pageable = PageRequest.of(page, size, Sort.by(dir, sortBy));
+        if (mongo == null) {
+            // sin MongoTemplate (tests unitarios): filtra en memoria lo propio por board
+            var all = listByReporter(orgId, me, status, 0, Integer.MAX_VALUE, sortBy, dir).getContent().stream()
+                    .filter(t -> ownBoards.contains(t.getBoardId())).toList();
+            int from = (int) Math.min(pageable.getOffset(), all.size());
+            return new PageImpl<>(all.subList(from, Math.min(from + size, all.size())), pageable, all.size());
+        }
         java.util.List<Criteria> ors = new java.util.ArrayList<>();
-        ors.add(Criteria.where("reportedBy").is(me));
+        if (ownBoards == null) ors.add(Criteria.where("reportedBy").is(me));
+        else if (!ownBoards.isEmpty()) ors.add(Criteria.where("reportedBy").is(me).and("boardId").in(ownBoards));
+        if (housematesByBoard == null) housematesByBoard = java.util.Map.of();
         housematesByBoard.forEach((boardId, ids) -> ors.add(Criteria
                 .where("boardId").is(boardId).and("reportedBy").in(ids)));
+        if (ors.isEmpty()) return new PageImpl<>(java.util.List.of(), pageable, 0);
         var c = Criteria.where("orgId").is(orgId)
                 .orOperator(ors.toArray(new Criteria[0]));
         if (status != null) c = c.and("status").is(status);

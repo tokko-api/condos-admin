@@ -271,6 +271,20 @@ class AccountManagementServiceTest {
         verify(accounts).save(argThat(a -> "enc".equals(a.passwordHash)));
     }
 
+    /** S10-05 (S10-REV-03): SUPERVISOR + OPERATIVO en la misma org sigue acotado; con ADMINISTRADOR no. */
+    @Test
+    void supervisorAlsoOperativoIsStillScoped() {
+        targetIn("ajeno", "A", "CONDOMINO");
+        when(boards.residentUserIdsOfSupervisedBoards(eq("A"), eq("sup"), any())).thenReturn(Set.of("suyo"));
+        var s = actor("sup", "A", "SUPERVISOR", "A", "OPERATIVO");
+        assertStatus(() -> svc.changePasswordOf(s, "ajeno", PWD, "r"), HttpStatus.FORBIDDEN);
+        assertStatus(() -> svc.changeEmailOf(s, "ajeno", "x@example.com", "r"), HttpStatus.FORBIDDEN);
+        verify(accounts, never()).save(any());
+        when(accounts.findById("ajeno")).thenReturn(Optional.of(account("ajeno", "a@example.com", 1L)));
+        svc.changePasswordOf(actor("adm", "A", "ADMINISTRADOR", "A", "SUPERVISOR"), "ajeno", PWD, "r");
+        verify(accounts).save(argThat(a -> "enc".equals(a.passwordHash)));
+    }
+
     /** board-api caído → 503 (fail-closed) y nada cambia. */
     @Test
     void supervisorScopeUnavailableIs503() {

@@ -291,8 +291,13 @@ public class ReservationService {
 
     /** S10-03 (ARQ-68): las del usuario y las de las unidades a las que tiene acceso (todas las personas ven lo mismo). */
     public List<Reservation> listMine(String userId, java.util.Collection<String> unitIds) {
-        if (unitIds == null || unitIds.isEmpty()) return listByRequester(userId);
-        return repo.findByUnitIdInOrRequestedByOrderByDateDesc(unitIds, userId);
+        // S10-05 (S10-REV-01): solo las de las unidades a las que hoy tiene acceso (más las propias sin unidad, datos
+        // previos); las que hizo en una unidad de la que ya salió no aparecen.
+        java.util.Set<String> current = unitIds == null ? java.util.Set.of() : new java.util.HashSet<>(unitIds);
+        List<Reservation> all = current.isEmpty()
+                ? listByRequester(userId)
+                : repo.findByUnitIdInOrRequestedByOrderByDateDesc(current, userId);
+        return all.stream().filter(r -> r.getUnitId() == null || current.contains(r.getUnitId())).toList();
     }
 
     public Reservation cancel(String id) {

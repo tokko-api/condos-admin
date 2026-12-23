@@ -492,10 +492,27 @@ if [[ -z "${TA:-}" || -z "${BOARD_A:-}" || -z "${SU:-}" ]]; then bad "sin admin 
         mine="$(api GET /condos/api/board/units/mine "$TT" | jq -r '[.[].id] | join(",")' 2>/dev/null)"
         [[ "$mine" == "$U1" ]] && ok "GET /units/mine de la 2.ª persona trae la unidad" || bad "GET /units/mine de la 2.ª persona -> [$mine]"
         c="$(code GET "/condos/api/user/users/$C_TWO" "${HS[@]}")"; [[ "$c" == 200 ]] && ok "el supervisor ve a la 2.ª persona (alcance con la lista)" || bad "GET de la 2.ª persona por el supervisor -> $c"
+        # S10-05 (S10-REV-01/02): lo que la 2.ª persona reservó o reportó deja de ser suyo al quitarle el acceso
+        AM="$(api POST "/condos/api/board/boards/$BOARD_S/amenities" "$TS" '{"name":"Smoke Palapa"}' | jid)"
+        D1="$(TZ=America/Mexico_City date -d tomorrow +%Y-%m-%d)"
+        RV="$( [[ -n "$AM" ]] && api POST "/condos/api/board/amenities/$AM/reservations" "$TT" "{\"unitId\":\"$U1\",\"date\":\"$D1\"}" | jid)"
+        INC="$(api POST "/condos/api/board/boards/$BOARD_S/tasks" "$TT" '{"title":"Smoke fuga 2.a persona"}' | jid)"
+        [[ -n "$RV" && -n "$INC" ]] && ok "la 2.ª persona reserva y reporta en su unidad" || bad "no se sembró la reserva/incidencia de la 2.ª persona (amenidad:${AM:+ok} reserva:${RV:+ok} incidencia:${INC:+ok})"
         c="$(code DELETE "$RES/$C_TWO" "${HS[@]}")"; [[ "$c" == 200 ]] && ok "el supervisor quita el acceso -> 200" || bad "DELETE residents -> $c (esperado 200)"
         expect 403 GET "/condos/api/board/units/$U1" -H "Authorization: Bearer $TT"
         expect 403 GET "/condos/api/billing/account-statement?orgId=$ORG_A&unitId=$U1" -H "Authorization: Bearer $TT"
         expect 404 DELETE "$RES/$C_TWO" "${HS[@]}"
+        if [[ -n "$RV" && -n "$INC" ]]; then
+          expect 403 PATCH "/condos/api/board/reservations/$RV" -H "Authorization: Bearer $TT" -H 'Content-Type: application/json' --data "{\"date\":\"$D1\",\"peopleCount\":1}"
+          expect 403 PATCH "/condos/api/board/reservations/$RV/cancel" -H "Authorization: Bearer $TT"
+          n="$(api GET /condos/api/board/reservations/mine "$TT" | jq -r --arg id "$RV" '[.[] | select(.id == $id)] | length' 2>/dev/null)"
+          [[ "$n" == 0 ]] && ok "sin acceso: su reservación ya no sale en /reservations/mine" || bad "sin acceso: /reservations/mine trae su reservación ($n)"
+          expect 403 PUT "/condos/api/board/tasks/$INC" -H "Authorization: Bearer $TT" -H 'Content-Type: application/json' --data '{"title":"Smoke cambio"}'
+          n="$(api GET "/condos/api/board/tasks?orgId=$ORG_A&reportedBy=me" "$TT" | jq -r --arg id "$INC" '[.content[] | select(.id == $id)] | length' 2>/dev/null)"
+          [[ "$n" == 0 ]] && ok "sin acceso: su incidencia ya no sale en reportedBy=me" || bad "sin acceso: reportedBy=me trae su incidencia ($n)"
+          expect 200 GET "/condos/api/board/tasks/$INC" "${HS[@]}"   # el supervisor del condominio la sigue atendiendo
+          expect 200 PATCH "/condos/api/board/reservations/$RV/cancel" -H "Authorization: Bearer $TM"
+        fi
       fi
     fi
   fi
