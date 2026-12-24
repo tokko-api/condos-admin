@@ -1,6 +1,7 @@
 package com.condos.auth.tokens;
 
 import org.bson.Document;
+import org.bson.types.ObjectId;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.mongodb.core.FindAndModifyOptions;
 import org.springframework.data.mongodb.core.MongoTemplate;
@@ -76,18 +77,21 @@ public class AccountTokenService {
         RANDOM.nextBytes(raw);
         String token = Base64.getUrlEncoder().withoutPadding().encodeToString(raw);
         String id = hash(token);
+        // Orden de emisión sin empates: ObjectId (marca de tiempo + contador monotónico del proceso). Antes se desempataba
+        // por el hash del token (aleatorio) y, con dos emisiones en el mismo milisegundo, a veces se invalidaba el nuevo.
+        ObjectId seq = new ObjectId();
         mongo.insert(new Document("_id", id)
                 .append("accountId", accountId)
                 .append("purpose", purpose.name())
+                .append("seq", seq)
                 .append("createdAt", now)
                 .append("expiresAt", Date.from(clock.instant().plus(ttl)))
                 .append("usedAt", null), COLLECTION);
-        Criteria older = new Criteria().orOperator(Criteria.where("createdAt").lt(now),
-                new Criteria().andOperator(Criteria.where("createdAt").is(now), Criteria.where("_id").lt(id)));
+        // Los pendientes anteriores (seq menor) quedan invalidados; los antiguos sin seq también.
+        Criteria older = new Criteria().orOperator(Criteria.where("seq").lt(seq), Criteria.where("seq").exists(false));
         mongo.updateMulti(Query.query(pending(accountId, purpose).andOperator(older)), Update.update("usedAt", now), COLLECTION);
-        Criteria newer = new Criteria().orOperator(Criteria.where("createdAt").gt(now),
-                new Criteria().andOperator(Criteria.where("createdAt").is(now), Criteria.where("_id").gt(id)));
-        if (mongo.exists(Query.query(pending(accountId, purpose).andOperator(newer)), COLLECTION)) {
+        // Si otra emisión concurrente es posterior, esta queda invalidada (gana la última).
+        if (mongo.exists(Query.query(pending(accountId, purpose).and("seq").gt(seq)), COLLECTION)) {
             mongo.updateFirst(Query.query(Criteria.where("_id").is(id).and("usedAt").is(null)), Update.update("usedAt", now), COLLECTION);
         }
         return token;

@@ -88,6 +88,17 @@ class AccountTokensIT {
         assertThat(svc.issue("acc1", Purpose.RESET, Duration.ofMinutes(60))).isNotEqualTo(t);
     }
 
+    @org.junit.jupiter.api.RepeatedTest(20) // con reloj fijo las emisiones empatan en createdAt: el orden no debe depender del azar
+    void newTokenAlwaysInvalidatesPreviousEvenInSameInstant() throws Exception {
+        var svc = boot(AccountTokenService.class);
+        String a = svc.issue("acc9", Purpose.RESET, Duration.ofMinutes(60));
+        String b = svc.issue("acc9", Purpose.RESET, Duration.ofMinutes(60));
+        String c = svc.issue("acc9", Purpose.RESET, Duration.ofMinutes(60));
+        assertThat(svc.peek(a, Purpose.RESET)).isEmpty();
+        assertThat(svc.peek(b, Purpose.RESET)).isEmpty();
+        assertThat(svc.peek(c, Purpose.RESET)).isPresent();
+    }
+
     @Test
     void expiresAndNewTokenInvalidatesPrevious() throws Exception {
         var svc = boot(AccountTokenService.class);
