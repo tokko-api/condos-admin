@@ -24,7 +24,7 @@ public class SecurityConfig {
     }
 
     @Bean
-    public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    public SecurityFilterChain filterChain(HttpSecurity http, com.condos.shared.security.JwtService jwt) throws Exception {
         http
                 .csrf(csrf -> csrf.disable())
                 .cors(Customizer.withDefaults())
@@ -36,7 +36,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, "/api/health").permitAll()
                         .anyRequest().authenticated()
                 )
-                .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class);
+                .addFilterBefore(jwtAuthFilter, UsernamePasswordAuthenticationFilter.class)
+                // S12-06 (S12-REV-02): sin aceptar el aviso de privacidad vigente -> 403 PRIVACY_NOT_ACCEPTED.
+                .addFilterAfter(com.condos.shared.security.PrivacyAcceptanceFilter.forBusinessApis(jwt), JwtAuthFilter.class);
 
         return http.build();
     }

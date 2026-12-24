@@ -54,6 +54,10 @@ mailgun:
   domain: ${MAILGUN_DOMAIN:}
   mail-from: ${MAIL_FROM:noreply@lokaly.site}
 
+# S12-01: mailgun (por defecto) o log (local/CI: no envía; registra destinatario y asunto, nunca el cuerpo).
+mail:
+  delivery: ${MAIL_DELIVERY:mailgun}
+
 app:
   # S2-05 (A3): zona de negocio para fechas (vencimientos, periodos, jobs)
   business-zone: ${APP_BUSINESS_ZONE:America/Mexico_City}

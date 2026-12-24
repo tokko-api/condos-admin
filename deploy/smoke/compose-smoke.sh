@@ -99,6 +99,8 @@ MINIO_ROOT_USER=root$(r 8)
 MINIO_ROOT_PASSWORD=$(r 24)
 MAILGUN_API_KEY=ci-not-a-key
 MAILGUN_DOMAIN=ci.invalid
+MAIL_FROM=condomina <no-responder@ci.condosadmin.site>
+APP_URL=https://condosadmin.site
 BOOTSTRAP_SUPERADMIN_EMAIL=$BOOT_EMAIL
 BOOTSTRAP_SUPERADMIN_PASSWORD=$BOOT_PWD
 EOF
@@ -106,12 +108,19 @@ chmod 600 "$STACK/.env"
 envv() { grep -E "^$1=" "$STACK/.env" | cut -d= -f2-; }
 
 # Overlay solo del smoke: Traefik publica en puertos altos de loopback (prod sigue en 80/443).
+# S12-01: el smoke nunca envía correos (MAIL_DELIVERY=log, como el entorno local).
 cat > "$STACK/docker-compose.smoke-ports.yml" <<EOF2
 services:
   traefik:
     ports: !override
       - "127.0.0.1:${HTTP_PORT}:80"
       - "127.0.0.1:${HTTPS_PORT}:443"
+  auth-api:
+    environment:
+      MAIL_DELIVERY: log
+  billing-api:
+    environment:
+      MAIL_DELIVERY: log
 EOF2
 dc() { docker compose --project-name condos --env-file "$STACK/.env" \
          -f "$STACK/docker-compose.prod.yml" -f "$STACK/docker-compose.minio.yml" \
@@ -380,8 +389,15 @@ api() {  # api <método> <ruta> <token> [json] -> cuerpo de la respuesta
     "${extra[@]}" "https://$API_HOST:$HTTPS_PORT$p"
 }
 jid() { jq -r '.id // empty' 2>/dev/null; }
-login_tok() { curl -sk --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -H 'Content-Type: application/json' \
+login_tok_raw() { curl -sk --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -H 'Content-Type: application/json' \
   --data "{\"email\":\"$1\",\"password\":\"$2\"}" "https://$API_HOST:$HTTPS_PORT/condos/api/auth/login" | jq -r '.token // empty'; }
+# S12-06 (S12-REV-02): las APIs de negocio exigen el aviso de privacidad vigente (claim pv). Los usuarios sembrados lo
+# aceptan con la versión que publica /auth/me y siguen con el token renovado; la sección S12 prueba el 403.
+accept_pv() {  # accept_pv <token> -> token renovado (vacío si falla)
+  local v; v="$(api GET /condos/api/auth/me "$1" | jq -r '.privacy.currentVersion // empty' 2>/dev/null)"
+  [[ -n "$v" ]] && api POST /condos/api/auth/me/privacy-acceptance "$1" "{\"version\":\"$v\"}" | jq -r '.token // empty' 2>/dev/null
+}
+login_tok() { local t; t="$(login_tok_raw "$1" "$2")"; [[ -n "$t" ]] && accept_pv "$t"; }
 SU="${tok2:-}"
 ORG_A="$( [[ -n "$SU" ]] && api POST /condos/api/tenant "$SU" "{\"name\":\"Smoke A\",\"slug\":\"smoke-a-$(r 3)\"}" | jid)"
 ORG_B="$( [[ -n "$SU" ]] && api POST /condos/api/tenant "$SU" "{\"name\":\"Smoke B\",\"slug\":\"smoke-b-$(r 3)\"}" | jid)"
@@ -727,10 +743,82 @@ if [[ -z "${TA:-}" ]]; then bad "sin token del admin A (S6-03) para probar el l�
   [[ "$n" == "$n401" ]] && ok "intentos registrados en Mongo = $n (uno por fallo)" || bad "intentos en Mongo = $n (esperado $n401)"
 fi
 
+echo "== S12-02/04: recuperar contraseña (respuesta neutral, enlace de un solo uso) y aviso de privacidad"
+body() {  # body <método> <ruta> [args curl...] -> cuerpo de la respuesta vía Traefik
+  local m="$1" p="$2"; shift 2
+  curl -sk --path-as-is --resolve "$API_HOST:$HTTPS_PORT:127.0.0.1" -X "$m" "$@" "https://$API_HOST:$HTTPS_PORT$p"
+}
+pj() { code POST "/condos/api/auth/password/$1" -H 'Content-Type: application/json' --data "$2"; }
+c1="$(pj forgot "{\"email\":\"$BOOT_EMAIL\"}")"; c2="$(pj forgot "{\"email\":\"nadie-$(r 4)@ci.condosadmin.site\"}")"
+[[ "$c1" == 202 && "$c2" == 202 ]] && ok "forgot: correo existente e inexistente -> 202 (neutral)" || bad "forgot existente $c1 / inexistente $c2 (esperado 202 / 202)"
+sent=0; for _ in $(seq 1 15); do
+  sent="$(dc logs --no-color auth-api 2>&1 | grep -c 'Correo NO enviado (MAIL_DELIVERY=log): plantilla=password-reset' || true)"
+  (( sent >= 1 )) && break; sleep 1
+done
+(( sent == 1 )) && ok "forgot: un solo correo (solo para la cuenta existente), en modo log" || bad "forgot: $sent correos registrados (esperado 1)"
+RID="smoke-reset-$(r 4)"; REM="reset-$(r 4)@ci.condosadmin.site"
+TOK="$(openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n')"
+TH="$(printf '%s' "$TOK" | sha256sum | cut -d' ' -f1)"
+mongo_eval "const d = db.getSiblingDB('condos'); d.auth_account.insertOne({_id:'$RID', email:'$REM', accountVersion:NumberLong(1)}); d.auth_tokens.insertOne({_id:'$TH', accountId:'$RID', purpose:'RESET', createdAt:new Date(), expiresAt:new Date(Date.now()+3600000), usedAt:null})" >/dev/null
+chk="$(body POST /condos/api/auth/password/token/check -H 'Content-Type: application/json' --data "{\"token\":\"$TOK\",\"purpose\":\"RESET\"}")"
+[[ "$chk" == *'"emailMasked":"r***@ci.condosadmin.site"'* && "$chk" != *"$REM"* ]] && ok "token/check -> correo enmascarado (sin el correo completo)" || bad "token/check inesperado: $chk"
+c="$(pj reset "{\"token\":\"$TOK\",\"newPassword\":\"123\"}")"
+[[ "$c" == 400 ]] && ok "reset con contraseña débil -> 400 (no consume el enlace)" || bad "reset débil -> $c (esperado 400)"
+NEWPWD="Sm0ke-$(r 10)"
+c="$(pj reset "{\"token\":\"$TOK\",\"newPassword\":\"$NEWPWD\"}")"
+[[ "$c" == 204 ]] && ok "reset con token válido -> 204" || bad "reset con token válido -> $c (esperado 204)"
+c="$(pj reset "{\"token\":\"$TOK\",\"newPassword\":\"Otra-$(r 10)\"}")"
+[[ "$c" == 410 ]] && ok "token reusado -> 410" || bad "token reusado -> $c (esperado 410)"
+c="$(pj token/check "{\"token\":\"$TOK\",\"purpose\":\"RESET\"}")"
+[[ "$c" == 410 ]] && ok "token/check de un token usado -> 410" || bad "token/check usado -> $c (esperado 410)"
+# La contraseña nueva sirve: 403 (sin organización) en vez de 401 (contraseña incorrecta).
+expect_login 403 "$REM" "$NEWPWD" "con la contraseña restablecida (sin org)"
+v="$(mongo_eval "print(Number(db.getSiblingDB('condos').auth_account.findOne({_id:'$RID'}).accountVersion))" | tail -n1 | tr -d '\r')"
+[[ "$v" == 2 ]] && ok "reset sube accountVersion (1 -> 2: cierra sesiones)" || bad "accountVersion tras reset = $v (esperado 2)"
+leaks="$(dc logs --no-color 2>&1 | grep -cF -e "$TOK" -e "$TH" || true)"
+[[ "$leaks" == 0 ]] && ok "ni el token ni su hash aparecen en los logs" || bad "el token o su hash aparece $leaks veces en logs"
+echo "== S12-06 (S12-REV-02): el servidor exige el aviso de privacidad vigente"
+if [[ -z "${ADM_A:-}" || -z "${PWD_A:-}" || -z "${ORG_A:-}" ]]; then bad "sin admin A (S6-03) para probar el aviso de privacidad"; else
+  # La cuenta del admin A vuelve a "sin aceptar" y entra de nuevo: su token no lleva pv (1 login más, ver el margen).
+  mongo_eval "db.getSiblingDB('condos').auth_account.updateOne({email:'$ADM_A'}, {\$unset:{privacyAcceptedVersion:'', privacyAcceptedAt:''}})" >/dev/null
+  TR="$(login_tok_raw "$ADM_A" "$PWD_A")"
+  if [[ -z "$TR" ]]; then bad "login del admin A sin aviso aceptado"; else
+    me="$(body GET /condos/api/auth/me -H "Authorization: Bearer $TR")"
+    PV="$(jq -r '.privacy.currentVersion // empty' <<<"$me" 2>/dev/null)"
+    [[ -n "$PV" && "$(jq -r '.privacy.required' <<<"$me" 2>/dev/null)" == true && "$me" == *'"acceptedVersion":null'* ]] \
+      && ok "/me: versión vigente del servidor ($PV), required=true, acceptedVersion null" || bad "/me sin privacy esperada: ${me:0:240}"
+    HR=(-H "Authorization: Bearer $TR")
+    for rq in "GET /condos/api/board/boards?orgId=$ORG_A" "GET /condos/api/billing/stats/summary?orgId=$ORG_A" \
+              "GET /condos/api/user/users?orgId=$ORG_A" "GET /condos/api/tenant/$ORG_A" "PATCH /condos/api/auth/users/$OIDV/password"; do
+      b="$(body ${rq%% *} "${rq#* }" "${HR[@]}" -H 'Content-Type: application/json' --data '{}' -w ' HTTP%{http_code}')"
+      [[ "$b" == *'"code":"PRIVACY_NOT_ACCEPTED"'*' HTTP403' ]] && ok "sin aceptar -> 403 PRIVACY_NOT_ACCEPTED en ${rq}" || bad "sin aceptar en ${rq}: ${b: -160}"
+    done
+    expect 200 GET /condos/api/auth/me "${HR[@]}"
+    expect 401 POST /condos/api/auth/me/privacy-acceptance -H 'Content-Type: application/json' --data "{\"version\":\"$PV\"}"
+    expect 409 POST /condos/api/auth/me/privacy-acceptance "${HR[@]}" -H 'Content-Type: application/json' --data '{"version":"smoke-anterior"}'
+    acc="$(body POST /condos/api/auth/me/privacy-acceptance "${HR[@]}" -H 'Content-Type: application/json' --data "{\"version\":\"$PV\"}")"
+    TN="$(jq -r '.token // empty' <<<"$acc" 2>/dev/null)"
+    if [[ -z "$TN" ]]; then bad "aceptar el aviso no devolvió token: ${acc:0:160}"; else
+      ok "aceptar la versión vigente -> token renovado"
+      c="$(code GET "/condos/api/board/boards?orgId=$ORG_A" -H "Authorization: Bearer $TN")"
+      [[ "$c" =~ ^2 ]] && ok "con el token renovado -> $c en board" || bad "con el token renovado -> $c en board (esperado 2xx)"
+      c="$(code GET "/condos/api/user/users?orgId=$ORG_A" -H "Authorization: Bearer $TN")"
+      [[ "$c" =~ ^2 ]] && ok "con el token renovado -> $c en user" || bad "con el token renovado -> $c en user (esperado 2xx)"
+      e1="$(python3 -c 'import sys,json,base64;p=sys.argv[1].split(".")[1];print(json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4)))["exp"])' "$TR" 2>/dev/null)"
+      e2="$(python3 -c 'import sys,json,base64;p=sys.argv[1].split(".")[1];print(json.loads(base64.urlsafe_b64decode(p+"="*(-len(p)%4)))["exp"])' "$TN" 2>/dev/null)"
+      [[ -n "$e1" && "$e1" == "$e2" ]] && ok "el token renovado conserva el vencimiento (exp $e1)" || bad "exp distinto al renovar: $e1 vs $e2"
+      me="$(body GET /condos/api/auth/me -H "Authorization: Bearer $TN")"
+      [[ "$me" == *"\"acceptedVersion\":\"$PV\""* && "$(jq -r '.privacy.required' <<<"$me" 2>/dev/null)" == false ]] \
+        && ok "/me: aceptación guardada (versión vigente, required=false)" || bad "/me tras aceptar: ${me:0:240}"
+    fi
+  fi
+fi
+
 # Margen para que el cubo del límite de login (1 cada 6 s) se reponga antes de su propia verificación
-# (+18 s por los 3 logins de S6-03, +6 s por el del supervisor de S7-01, +6 s por el del operativo de S9-01 y
-# +12 s por los 2 de las personas de la unidad de S10-03).
-sleep 54
+# (+18 s por los 3 logins de S6-03, +6 s por el del supervisor de S7-01, +6 s por el del operativo de S9-01,
+# +12 s por los 2 de las personas de la unidad de S10-03, +6 s por el de la contraseña restablecida de S12-02 y +6 s
+# por el del admin A sin aviso aceptado de S12-06).
+sleep 66
 
 echo "== S3-12 / SEC-12: límite de intentos de login en Traefik (QA-S3-12d)"
 # 10/min por IP de la conexión con ráfaga de 10: el 11.º seguido da 429. Las 2 de "Cuentas" ya se

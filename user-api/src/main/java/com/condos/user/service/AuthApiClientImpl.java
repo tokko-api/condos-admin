@@ -13,6 +13,7 @@ import java.time.Duration;
 import java.util.Optional;
 
 @Component
+@lombok.extern.slf4j.Slf4j
 public class AuthApiClientImpl implements AuthApiClient {
 
     private static final Duration TIMEOUT = Duration.ofSeconds(5);
@@ -75,6 +76,60 @@ public class AuthApiClientImpl implements AuthApiClient {
                 .retrieve()
                 .toBodilessEntity()
                 .block(TIMEOUT);
+    }
+
+    @Override
+    public com.condos.user.api.Dtos.InviteOutcome invite(String accountId, InviteContext ctx) {
+        try {
+            var r = webClient.post()
+                    .uri(uri -> uri.path("/internal/auth/accounts/{id}/invite").build(accountId))
+                    .header("X-Internal-Secret", internalSecret)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .bodyValue(ctx)
+                    .retrieve()
+                    .bodyToMono(com.condos.user.api.Dtos.InviteOutcome.class)
+                    .block(TIMEOUT);
+            if (r == null) throw new IllegalStateException("empty response");
+            return r;
+        } catch (WebClientResponseException ex) {
+            int st = ex.getStatusCode().value();
+            if (st == 409) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.CONFLICT, "account already active");
+            if (st == 429) throw new org.springframework.web.server.ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "too many invitations");
+            log.warn("auth-api invite respondió {}", st);
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "auth-api unavailable");
+        } catch (org.springframework.web.server.ResponseStatusException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            log.warn("auth-api invite no respondió: {}", ex.getClass().getSimpleName());
+            throw new org.springframework.web.server.ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "auth-api unavailable");
+        }
+    }
+
+    @Override
+    public java.util.Map<String, com.condos.user.api.Dtos.AccessInfo> accessStates(java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return java.util.Map.of();
+        record IdsReq(java.util.List<String> ids) {}
+        java.util.Map<String, com.condos.user.api.Dtos.AccessInfo> out = new java.util.HashMap<>();
+        java.util.List<String> all = new java.util.ArrayList<>(ids);
+        try {
+            for (int i = 0; i < all.size(); i += 500) {
+                var list = webClient.post()
+                        .uri("/internal/auth/accounts/access-states")
+                        .header("X-Internal-Secret", internalSecret)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .bodyValue(new IdsReq(all.subList(i, Math.min(all.size(), i + 500))))
+                        .retrieve()
+                        .bodyToFlux(com.condos.user.api.Dtos.AccessInfo.class)
+                        .collectList()
+                        .block(TIMEOUT);
+                if (list != null) list.forEach(a -> out.put(a.id(), a));
+            }
+        } catch (Exception ex) {
+            // Solo presentación: el listado sigue sin el estado de acceso (la UI muestra el estado de siempre).
+            log.warn("auth-api access-states no respondió: {}", ex.getClass().getSimpleName());
+            return java.util.Map.of();
+        }
+        return out;
     }
 
     private Mono<String> requestAccountId(String email) {

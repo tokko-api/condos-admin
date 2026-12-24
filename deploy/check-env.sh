@@ -57,7 +57,7 @@ MAILGUN_API_KEY:20"
 OTHERS="IMAGE_PREFIX WEB_IMAGE MC_IMAGE ACME_EMAIL APP_CORS_ALLOWED_ORIGINS MONGO_KEYFILE
 MONGO_INITDB_ROOT_USERNAME MONGO_BACKUP_USER MONGO_AUTH_API_USER MONGO_USER_API_USER MONGO_TENANT_API_USER
 MONGO_BOARD_API_USER MONGO_BILLING_API_USER OBJECT_STORAGE S3_ENDPOINT S3_REGION S3_BUCKET S3_ACCESS_KEY
-MAILGUN_DOMAIN MAIL_FROM"
+MAILGUN_DOMAIN MAIL_FROM APP_URL"
 
 STORAGE="$(val OBJECT_STORAGE)"
 case "$STORAGE" in
@@ -94,13 +94,26 @@ for k in $OTHERS; do
   v="$(val "$k")"
   [[ -n "$v" ]] || continue
   case "$k" in
-    MAIL_FROM|ACME_EMAIL|MONGO_KEYFILE|S3_ENDPOINT|APP_CORS_ALLOWED_ORIGINS) [[ "$v" == *"<"* || "$v" == *">"* ]] && err "$k es un placeholder de ejemplo" ;;
+    MAIL_FROM) ;;  # S12-01: admite "Nombre <correo>"; se valida abajo
+    ACME_EMAIL|MONGO_KEYFILE|S3_ENDPOINT|APP_CORS_ALLOWED_ORIGINS|APP_URL) [[ "$v" == *"<"* || "$v" == *">"* ]] && err "$k es un placeholder de ejemplo" ;;
     *) is_example "$v" && err "$k tiene un valor de ejemplo o de desarrollo" ;;
   esac
 done
 
 # Formatos que no son secretos
 [[ "$(val ACME_EMAIL)" =~ ^[^@[:space:]]+@[^@[:space:]]+\.[A-Za-z]{2,}$ ]] || err "ACME_EMAIL no es un correo válido"
+# S12-01: remitente "correo" o "Nombre <correo>"; enlaces de los correos solo a https://host exacto de producción.
+mf="$(val MAIL_FROM)"
+if [[ -n "$mf" ]]; then
+  [[ "$mf" =~ ^[^@[:space:]\<\>]+@[^@[:space:]\<\>]+\.[A-Za-z]{2,}$ || "$mf" =~ ^[^\<\>@]+\ \<[^@[:space:]\<\>]+@[^@[:space:]\<\>]+\.[A-Za-z]{2,}\>$ ]] \
+    || err "MAIL_FROM debe ser correo@dominio o \"Nombre <correo@dominio>\""
+  is_example "${mf//[<>]/}" && err "MAIL_FROM tiene un valor de ejemplo o de desarrollo"
+fi
+au="$(val APP_URL)"
+if [[ -n "$au" ]]; then
+  [[ "$au" =~ ^https://[A-Za-z0-9.-]+$ ]] || err "APP_URL debe ser https://host exacto (sin ruta, puerto ni / final)"
+  case "$(lower "$au")" in *localhost*|*127.0.0.1*|*.local|*.invalid) err "APP_URL apunta a un host de desarrollo" ;; esac
+fi
 cors="$(val APP_CORS_ALLOWED_ORIGINS)"
 IFS=',' read -r -a origins <<<"$cors"
 for o in "${origins[@]}"; do

@@ -29,7 +29,8 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
-                                                   @Value("${internal.billing-board.secret:}") String boardSecret) throws Exception {
+                                                   @Value("${internal.billing-board.secret:}") String boardSecret,
+                                                   com.condos.shared.security.JwtService jwt) throws Exception {
         // S11-06 (BE-11.6-1): primer endpoint interno de billing (board-api -> billing-api, reporte financiero). Falla al
         // arrancar si INTERNAL_BILLING_BOARD_SECRET falta o tiene < 24 bytes; comparación en tiempo constante.
         var internalFilter = InternalSecretFilter.ofPeers(java.util.Map.of(InternalFinancialMonthController.PEER, boardSecret));
@@ -54,7 +55,9 @@ public class SecurityConfig {
                 )
 
                 .addFilterBefore(internalFilter, AnonymousAuthenticationFilter.class)
-                .addFilterBefore(jwtAuthFilter, AnonymousAuthenticationFilter.class);
+                .addFilterBefore(jwtAuthFilter, AnonymousAuthenticationFilter.class)
+                // S12-06 (S12-REV-02): sin aceptar el aviso de privacidad vigente -> 403 PRIVACY_NOT_ACCEPTED.
+                .addFilterAfter(com.condos.shared.security.PrivacyAcceptanceFilter.forBusinessApis(jwt), JwtAuthFilter.class);
 
         return http.build();
     }

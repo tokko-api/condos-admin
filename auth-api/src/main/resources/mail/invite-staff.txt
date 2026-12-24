@@ -1,0 +1,17 @@
+Te invitaron a condomina
+
+{{#nombre}}Hola, {{nombre}}:
+
+{{/nombre}}{{invitadoPor}} te invitó a unirte {{#administradora}}a {{administradora}}{{/administradora}}{{#sinAdministradora}}a su equipo{{/sinAdministradora}} en condomina como {{rol}}.{{#rolAyuda}} {{rolAyuda}}{{/rolAyuda}}
+
+Para entrar, define tu contraseña con este enlace (vence en 72 horas y solo funciona una vez):
+
+{{enlace}}
+
+¿No esperabas esta invitación? Ignora este correo; sin definir una contraseña nadie puede entrar con tu correo.
+Si el enlace venció, pide a {{invitadoPor}} que te reenvíe la invitación.
+
+--
+Recibiste este correo porque te están dando una cuenta en condomina.
+Aviso de privacidad: {{appUrl}}/aviso-de-privacidad
+Este es un correo automático; no respondas a este mensaje.

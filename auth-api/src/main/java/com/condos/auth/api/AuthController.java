@@ -3,6 +3,7 @@ package com.condos.auth.api;
 import com.condos.auth.accounts.AuthAccountRepository;
 import com.condos.auth.service.AccountManagementService;
 import com.condos.shared.security.JwtService;
+import com.condos.shared.security.PrivacyNotice;
 import com.condos.shared.security.JwtService.OrgRole;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -28,12 +29,15 @@ public class AuthController {
     private final JwtService jwt;
     private final UserApiClient userApi;
     private final AccountManagementService management;
+    private final com.condos.auth.service.PrivacyAcceptanceService privacy;
 
     public AuthController(AuthAccountRepository accounts,
                           PasswordEncoder passwordEncoder,
                           JwtService jwt,
                           UserApiClient userApi,
-                          AccountManagementService management) {
+                          AccountManagementService management,
+                          com.condos.auth.service.PrivacyAcceptanceService privacy) {
+        this.privacy = privacy;
         this.accounts = accounts;
         this.passwordEncoder = passwordEncoder;
         this.jwt = jwt;
@@ -92,7 +96,8 @@ public class AuthController {
 
         // 6) Construir JWT: subject = acc.id, claims = email + orgs (id/role), ver = accountVersion
         final long version = acc.accountVersion == null ? 1L : acc.accountVersion;
-        final String token = jwt.generate(acc.id, acc.email, activeOrgs, version);
+        // S12-06 (S12-REV-02): la versión del aviso aceptada viaja en el claim pv; las APIs de negocio exigen la vigente.
+        final String token = jwt.generate(acc.id, acc.email, activeOrgs, version, acc.privacyAcceptedVersion);
 
         return new AuthRes(token, orgId, rolesForOrg, new PublicUser(acc.id, acc.email));
     }
@@ -149,6 +154,45 @@ public class AuthController {
         out.put("email", email);
         out.put("orgs", orgs);
         out.put("ver", ver);
+        // S12-04: aceptación del aviso de privacidad (null si nunca lo aceptó). El FE bloquea con PrivacyGate.
+        var acc = accounts.findById(userId).orElse(null);
+        Map<String, Object> privacy = new LinkedHashMap<>();
+        privacy.put("acceptedVersion", acc == null ? null : acc.privacyAcceptedVersion);
+        privacy.put("acceptedAt", acc == null ? null : acc.privacyAcceptedAt);
+        // S12-06 (S12-REV-02): la versión vigente vive en el servidor; el FE la usa para la PrivacyGate y al aceptar.
+        privacy.put("currentVersion", PrivacyNotice.CURRENT_VERSION);
+        privacy.put("required", PrivacyNotice.isRequired(PrivacyNotice.isExempt(claims),
+                acc == null ? null : acc.privacyAcceptedVersion));
+        out.put("privacy", privacy);
+        return out;
+    }
+
+    public record PrivacyAcceptanceReq(String version) {}
+
+    /**
+     * S12-04: el usuario de la sesión acepta la versión {@code version} del aviso de privacidad (se guarda con la fecha).
+     * S12-06 (S12-REV-02): solo la versión vigente ({@link PrivacyNotice#CURRENT_VERSION}; otra bien formada → 409) y
+     * devuelve un token renovado con el claim {@code pv} y el MISMO vencimiento (aceptar no alarga la sesión).
+     * S12-REV-06: {@code claims()} usa {@link JwtService#parse}, que en auth-api compara {@code ver} con
+     * {@code accountVersion} (LocalAccountVersionChecker): un token revocado → 401.
+     */
+    @PostMapping("/me/privacy-acceptance")
+    public Map<String, Object> acceptPrivacy(@RequestHeader(value = "Authorization", required = false) String authorization,
+                                             @RequestBody(required = false) PrivacyAcceptanceReq req) {
+        var claims = claims(authorization);
+        String userId = claims.getSubject();
+        if (userId == null || userId.isBlank()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        String v = req == null ? null : req.version();
+        if (v == null || v.isBlank() || v.length() > 64 || !v.matches("[A-Za-z0-9._-]+")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid version");
+        }
+        if (!PrivacyNotice.CURRENT_VERSION.equals(v)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "privacy version outdated");
+        }
+        privacy.accept(userId, v);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("token", jwt.reissueWithPrivacy(claims, v));
+        out.put("acceptedVersion", v);
         return out;
     }
 

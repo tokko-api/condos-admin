@@ -14,7 +14,8 @@ import java.util.Date;
 @Component
 public class AccountAuditStore {
 
-    public enum Action { PASSWORD, EMAIL }
+    /** S12-02/03: PASSWORD_RESET (con enlace del correo) e INVITE_ACCEPTED (definió su contraseña). */
+    public enum Action { PASSWORD, EMAIL, PASSWORD_RESET, INVITE_ACCEPTED }
 
     static final String COLLECTION = "account_audit";
 

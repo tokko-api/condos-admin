@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.*;
 public class InternalAccountsController {
 
     private final AccountsService service;
+    private final com.condos.auth.service.InvitationService invitations;
 
     @PostMapping("/accounts")
     public Resp create(@RequestBody CreateReq req) {
@@ -33,7 +34,27 @@ public class InternalAccountsController {
         return new VersionResp(service.revokeSessions(id));
     }
 
+    /**
+     * S12-03: user-api invita (o reinvita) a una cuenta SIN contraseña: enlace de 72 h por correo. 409 si ya tiene
+     * contraseña, 429 si se excede el límite por cuenta. {@code sent=false} si el proveedor de correo falló.
+     */
+    @PostMapping("/accounts/{id}/invite")
+    public com.condos.auth.service.InvitationService.Result invite(@PathVariable String id,
+                                                                   @RequestBody(required = false) com.condos.auth.accounts.AuthAccount.Invite ctx) {
+        return invitations.invite(id, ctx);
+    }
+
+    /** S12-03: estado de acceso de hasta 500 cuentas (ACTIVE / INVITED / INVITE_EXPIRED) para el listado de personas. */
+    @PostMapping("/accounts/access-states")
+    public java.util.List<com.condos.auth.service.InvitationService.AccessState> accessStates(@RequestBody IdsReq req) {
+        if (req == null || req.ids() == null || req.ids().size() > 500) {
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, "invalid request");
+        }
+        return invitations.states(req.ids());
+    }
+
     // DTOs
+    public record IdsReq(java.util.List<String> ids) {}
     public record VersionResp(long version) {}
     public record CreateReq(String email, String password) {}
     public record Resp(String id, String email) {}

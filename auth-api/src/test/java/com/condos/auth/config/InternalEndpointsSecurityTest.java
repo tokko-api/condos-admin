@@ -28,7 +28,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "internal.auth-user.secret=" + InternalEndpointsSecurityTest.INTERNAL,
         "internal.auth-tenant.secret=" + InternalEndpointsSecurityTest.TENANT,
         "internal.auth-board.secret=" + InternalEndpointsSecurityTest.BOARD,
-        "internal.auth-billing.secret=" + InternalEndpointsSecurityTest.BILLING})
+        "internal.auth-billing.secret=" + InternalEndpointsSecurityTest.BILLING,
+        // S12-06: JwtService para el filtro del aviso de privacidad (relleno de baja entropía; ver apagado en esta prueba)
+        "app.security.jwt.secret=jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj", "app.security.jwt.issuer=test",
+        "app.security.jwt.expires-minutes=5", "app.security.account-version.mode=off"})
 class InternalEndpointsSecurityTest {
 
     static final String INTERNAL = "internal-test-secret-0123456789";
@@ -40,7 +43,7 @@ class InternalEndpointsSecurityTest {
     @Configuration
     @EnableWebMvc
     @EnableWebSecurity
-    @Import({SecurityConfig.class, Probe.class})
+    @Import({SecurityConfig.class, Probe.class, com.condos.shared.security.JwtService.class})
     static class Cfg {}
 
     @RestController
@@ -57,11 +60,43 @@ class InternalEndpointsSecurityTest {
         @GetMapping("/condos/api/auth/internal/accounts/by-email")
         String legacy() { return "legacy"; }
 
+        @org.springframework.web.bind.annotation.PatchMapping("/condos/api/auth/users/{id}/password")
+        String adminPassword() { return "ok"; }
+
+        @GetMapping("/condos/api/auth/me")
+        String me() { return "me"; }
+
         @GetMapping("/condos/api/auth/ping")
         String ping() { return "pong"; }
 
         @GetMapping("/v3/api-docs")
         String docs() { return "docs"; }
+
+        @org.springframework.web.bind.annotation.PostMapping({"/condos/api/auth/password/forgot", "/condos/api/auth/password/token/check",
+                "/condos/api/auth/password/reset", "/condos/api/auth/password/invite/accept", "/condos/api/auth/password/otro"})
+        String publicPassword() { return "ok"; }
+
+        @org.springframework.web.bind.annotation.PostMapping("/internal/auth/accounts/{id}/invite")
+        String invite() { return "{\"sent\":true}"; }
+    }
+
+    /** S12-02/03: los 4 endpoints de contraseña son públicos; cualquier otro bajo /password no; invitar es interno. */
+    @Test
+    void passwordEndpointsArePublicAndInviteIsInternal() throws Exception {
+        for (String p : new String[]{"forgot", "token/check", "reset", "invite/accept"}) {
+            mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/condos/api/auth/password/" + p))
+                    .andExpect(status().isOk());
+        }
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/condos/api/auth/password/otro"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/auth/accounts/x/invite"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/auth/accounts/x/invite")
+                        .header("X-Internal-Secret", INTERNAL))
+                .andExpect(status().isOk());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post("/internal/auth/accounts/x/invite")
+                        .header("X-Internal-Secret", BOARD))
+                .andExpect(status().isForbidden());
     }
 
     @Autowired WebApplicationContext wac;
@@ -129,7 +164,28 @@ class InternalEndpointsSecurityTest {
 
     @Test
     void missingPeerSecretFailsAtStartup() {
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new SecurityConfig().api(null, INTERNAL, TENANT, "", BILLING, true))
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new SecurityConfig().api(null, INTERNAL, TENANT, "", BILLING, true, null))
                 .isInstanceOf(IllegalStateException.class).hasMessageContaining("INTERNAL_AUTH_BOARD_SECRET");
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    com.condos.shared.security.JwtService jwt;
+
+    /** S12-06 (S12-REV-02): en auth-api, administrar cuentas exige el aviso vigente; /me no. */
+    @Test
+    void privacyNoticeRequiredForAccountAdministrationOnly() throws Exception {
+        var orgs = java.util.List.of(new com.condos.shared.security.JwtService.OrgRole("o1", "ADMINISTRADOR"));
+        String without = "Bearer " + jwt.generate("u1", "u@x.mx", orgs, 1L);
+        String with = "Bearer " + jwt.generate("u1", "u@x.mx", orgs, 1L, com.condos.shared.security.PrivacyNotice.CURRENT_VERSION);
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .patch("/condos/api/auth/users/u2/password").header("Authorization", without))
+                .andExpect(status().isForbidden())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath("$.code").value("PRIVACY_NOT_ACCEPTED"));
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .patch("/condos/api/auth/users/u2/password").header("Authorization", with))
+                .andExpect(status().isOk());
+        mvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders
+                        .get("/condos/api/auth/me").header("Authorization", without))
+                .andExpect(status().isOk());
     }
 }

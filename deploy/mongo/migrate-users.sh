@@ -7,7 +7,8 @@
 # y lee las credenciales de cada servicio de MONGO_<SERVICIO>_API_USER / _PASSWORD (también del entorno).
 # El contenedor mongo debe estar arriba con el compose y el .env ACTUALES (`up -d mongo` lo recrea si cambiaron).
 # Hay que correrlo en cada versión que agrega colecciones a un rol (p. ej. S11-06: board_opening_balances y
-# board_opening_balance_audit para board-api); sin eso, la operación nueva falla con Unauthorized (código 13).
+# board_opening_balance_audit para board-api; S12-02/03: auth_tokens y auth_rate_limits para auth-api); sin eso,
+# la operación nueva falla con Unauthorized (código 13).
 #
 # Uso:
 #   sudo deploy/mongo/migrate-users.sh            # servidor: /opt/condos/.env + compose de prod (lib.sh)

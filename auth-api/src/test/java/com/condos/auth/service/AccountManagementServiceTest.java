@@ -30,7 +30,8 @@ class AccountManagementServiceTest {
     AccountAuditStore audit = mock(AccountAuditStore.class);
     PasswordAttemptStore attempts = mock(PasswordAttemptStore.class);
     BoardScopeClient boards = mock(BoardScopeClient.class);
-    AccountManagementService svc = new AccountManagementService(accounts, encoder, userApi, audit, attempts, boards);
+    com.condos.auth.tokens.AccountTokenService tokens = mock(com.condos.auth.tokens.AccountTokenService.class);
+    AccountManagementService svc = new AccountManagementService(accounts, encoder, userApi, audit, attempts, boards, tokens);
 
     static final String PWD = "gato verde en la azotea"; // frase sin apariencia de secreto (DoD gitleaks)
 
@@ -77,6 +78,7 @@ class AccountManagementServiceTest {
         assertStatus(() -> svc.changeEmailOf(a, "admB", "x@example.com", "r"), HttpStatus.FORBIDDEN);
         verify(accounts, never()).save(any());
         verify(userApi, never()).updateEmail(any(), any());
+        verify(tokens, never()).invalidateAll(any());
     }
 
     /** QA-S3-12b: admin sobre operativo exclusivo de su org → OK, sube versión y audita. */
@@ -89,6 +91,8 @@ class AccountManagementServiceTest {
         assertThat(acc.passwordHash).isEqualTo("enc");
         assertThat(acc.accountVersion).isEqualTo(4L);
         verify(audit).record("adm", "op1", AccountAuditStore.Action.PASSWORD, "req-1");
+        // S12-06 (S12-REV-05): el restablecimiento manual invalida los enlaces pendientes de la cuenta.
+        verify(tokens).invalidateAll("op1");
     }
 
     /** QA-S3-12b: par (admin sobre admin), objetivo en otra org también, y SUPERADMIN → 403. */

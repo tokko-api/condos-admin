@@ -63,14 +63,17 @@ public class UserService {
 
         // 1) obtener accountId desde auth-api
         final String accountId;
+        // S12-03: sin contraseña temporal → cuenta invitada (sin contraseña; la define con el enlace del correo).
+        // tempPassword se conserva solo por compatibilidad con clientes previos.
+        final boolean invited = req.provisionAccount() && (req.tempPassword() == null || req.tempPassword().isBlank());
         if (req.provisionAccount()) {
-            final String pwd = (req.tempPassword() == null || req.tempPassword().isBlank())
-                    ? Passwords.generateSecure(12)
-                    : req.tempPassword();
+            final String pwd = invited ? null : req.tempPassword();
             // S3-16 (D9): 400 con el motivo antes de provisionar la cuenta en auth-api.
-            com.condos.shared.security.PasswordPolicy.violation(pwd, email).ifPresent(msg -> {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, msg);
-            });
+            if (pwd != null) {
+                com.condos.shared.security.PasswordPolicy.violation(pwd, email).ifPresent(msg -> {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, msg);
+                });
+            }
             accountId = authApiClient.provisionAccount(email, pwd);
         } else {
             accountId = authApiClient.findAccountIdByEmail(email)
@@ -113,7 +116,60 @@ public class UserService {
 
         // 4) guardar y devolver resumen
         repo.save(profile);
-        return toSummary(profile);
+        UserSummary out = toSummary(profile);
+        if (invited) {
+            out = out.withAccess(new AccessInfo(profile.id, "INVITED", null, null));
+            if (Boolean.TRUE.equals(req.sendInvite())) {
+                // S12-03: la cuenta YA quedó creada; si el correo falla se informa sent=false (la UI ofrece reintentar).
+                InviteOutcome r;
+                try {
+                    r = authApiClient.invite(profile.id, inviteContext(auth, profile, req.role(), null, null));
+                } catch (Exception e) {
+                    log.warn("No se pudo enviar la invitación de {} al crearlo: {}", profile.id, e.getClass().getSimpleName());
+                    r = new InviteOutcome(false, null, null);
+                }
+                out = out.withInvite(r).withAccess(new AccessInfo(profile.id, "INVITED", r.invitedAt(), r.inviteExpiresAt()));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * S12-03: (re)envía la invitación a {@code id}. 404 si no existe; 409 si ya definió su contraseña; 429 por abuso;
+     * 502 si el proveedor de correo falló. Invalida el enlace anterior.
+     */
+    public InviteOutcome invite(Authentication auth, String id, InviteRequest body) {
+        var up = repo.findById(id).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
+        UserRole role = up.getOrgAssignments().stream().map(UserProfile.OrgAssignment::getRole)
+                .filter(Objects::nonNull).findFirst().orElse(null);
+        InviteOutcome r = authApiClient.invite(id, inviteContext(auth, up, role,
+                body == null ? null : body.boardName(), body == null ? null : body.unitIdentifier()));
+        if (!r.sent()) throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "mail not sent");
+        return r;
+    }
+
+    /**
+     * S12-06 (S12-REV-09): el nombre de la administradora NO se toma del cliente (un administrador podía poner cualquier
+     * texto en el asunto). El servidor aún no tiene una fuente confiable para él (user-api y /auth/me solo conocen el
+     * orgId), así que va {@code null} y las plantillas usan el texto genérico («te invitó a unirte a su equipo»,
+     * «Tu administración…»). {@code orgName} de las peticiones se ignora (se conserva solo por compatibilidad).
+     */
+    private AuthApiClient.InviteContext inviteContext(Authentication auth, UserProfile target, UserRole role,
+                                                      String boardName, String unitIdentifier) {
+        final String orgName = null;
+        String by = null;
+        String actorId = jwtAuth.userId(auth);
+        if (actorId != null) by = repo.findById(actorId).map(UserProfile::getFullName).orElse(null);
+        boolean resident = role == UserRole.CONDOMINO;
+        return new AuthApiClient.InviteContext(resident ? "RESIDENT" : "STAFF", target.getFullName(), orgName,
+                boardName, unitIdentifier, by, role == null ? null : role.name());
+    }
+
+    /** S12-03: agrega el estado de acceso (ACTIVE / INVITED / INVITE_EXPIRED) que lleva auth-api. */
+    private List<UserSummary> withAccess(List<UserSummary> list) {
+        if (list.isEmpty()) return list;
+        Map<String, AccessInfo> states = authApiClient.accessStates(list.stream().map(UserSummary::id).toList());
+        return list.stream().map(u -> u.withAccess(states.get(u.id()))).toList();
     }
 
     private UserSummary toSummary(UserProfile up) {
@@ -135,7 +191,7 @@ public class UserService {
 
     public UserSummary get(String id) {
         var up = repo.findById(id).orElseThrow(() -> new ResponseStatusException(NOT_FOUND));
-        return toSummary(up);
+        return withAccess(List.of(toSummary(up))).get(0);
     }
 
     /**
@@ -180,11 +236,11 @@ public class UserService {
             var all = (q != null && !q.isBlank())
                     ? repo.findByEmailContainingIgnoreCase(q)
                     : repo.findAll();
-            return all.stream()
+            return withAccess(all.stream()
                     .filter(u -> roles == null || u.getOrgAssignments().stream().anyMatch(a -> roles.contains(a.getRole())))
                     .filter(u -> status == null || u.getOrgAssignments().stream().anyMatch(a -> status.equals(a.getStatus())))
                     .map(this::toSummary)
-                    .toList();
+                    .toList());
         }
 
         Criteria assignment = Criteria.where("orgId").is(orgId);
@@ -200,9 +256,9 @@ public class UserService {
         }
 
         final ObjectId fOrgId = orgId;
-        return mongo.find(new Query(root), UserProfile.class).stream()
+        return withAccess(mongo.find(new Query(root), UserProfile.class).stream()
                 .map(u -> onlyThatOrg ? toSummaryForOrg(u, fOrgId) : toSummary(u))
-                .toList();
+                .toList());
     }
 
     /** Resumen con SOLO la asignación de orgId (no expone otras orgs del usuario). */

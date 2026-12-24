@@ -11,6 +11,7 @@
 #  - APIs con SPRING_PROFILES_ACTIVE=local (cuenta sembrada superadmin@system.local) y puerto 8080.
 #  - Redes con nombre propio (no se mezclan con las condos_* de otros stacks).
 #  - La web solo se levanta con el perfil `web` (up.sh --with-web).
+#  - S12-01: MAIL_DELIVERY=log en las APIs: ningún correo sale del Mac (recuperación, invitaciones, recordatorios).
 # =====================================================================
 services:
   traefik:
@@ -47,6 +48,8 @@ services:
     environment: &local-env
       SPRING_PROFILES_ACTIVE: local
       SERVER_PORT: "8080"
+      # S12-01: en local NO se envían correos; se registra destinatario, plantilla y asunto (sin el enlace).
+      MAIL_DELIVERY: log
   user-api:
     environment: *local-env
   tenant-api:

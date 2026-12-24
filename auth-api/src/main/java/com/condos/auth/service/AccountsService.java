@@ -26,15 +26,20 @@ public class AccountsService {
     private final MongoTemplate mongo;
 
     public Resp create(CreateReq req) {
+        // S12-03: sin contraseña = cuenta invitada (passwordHash null: el login responde 401 hasta que la defina).
+        boolean invited = req.password() == null;
         // S3-16 (D9): la política también aplica en el alta (defensa en profundidad; user-api valida antes).
-        com.condos.shared.security.PasswordPolicy.violation(req.password(), req.email()).ifPresent(msg -> {
-            throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, msg);
-        });
+        if (!invited) {
+            com.condos.shared.security.PasswordPolicy.violation(req.password(), req.email()).ifPresent(msg -> {
+                throw new ResponseStatusException(org.springframework.http.HttpStatus.BAD_REQUEST, msg);
+            });
+        }
         var acc = new AuthAccount();
         acc.id = java.util.UUID.randomUUID().toString();
         acc.email = req.email();
-        acc.passwordHash = passwordEncoder.encode(req.password());
+        acc.passwordHash = invited ? null : passwordEncoder.encode(req.password());
         acc.accountVersion = 1L;
+        acc.createdAt = new java.util.Date();
 
         repo.save(acc);
         return new Resp(acc.id, acc.email);

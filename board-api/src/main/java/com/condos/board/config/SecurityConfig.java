@@ -28,7 +28,8 @@ public class SecurityConfig {
 
     @Bean
     public SecurityFilterChain securityFilterChain(HttpSecurity http,
-                                                   @Value("${internal.board.secret:}") String internalSecret) throws Exception {
+                                                   @Value("${internal.board.secret:}") String internalSecret,
+                                                   com.condos.shared.security.JwtService jwt) throws Exception {
         // S2-06 / A5: falla al arrancar si INTERNAL_BOARD_SECRET falta o tiene < 24 bytes (fail-closed).
         var internalFilter = InternalSecretFilter.of("INTERNAL_BOARD_SECRET", internalSecret);
         http
@@ -71,7 +72,9 @@ public class SecurityConfig {
 
                 // ⬅️ MUY IMPORTANTE: tu filtro antes del AnonymousAuthenticationFilter
                 .addFilterBefore(internalFilter, AnonymousAuthenticationFilter.class)
-                .addFilterBefore(jwtAuthFilter, AnonymousAuthenticationFilter.class);
+                .addFilterBefore(jwtAuthFilter, AnonymousAuthenticationFilter.class)
+                // S12-06 (S12-REV-02): sin aceptar el aviso de privacidad vigente -> 403 PRIVACY_NOT_ACCEPTED.
+                .addFilterAfter(com.condos.shared.security.PrivacyAcceptanceFilter.forBusinessApis(jwt), JwtAuthFilter.class);
 
         return http.build();
     }

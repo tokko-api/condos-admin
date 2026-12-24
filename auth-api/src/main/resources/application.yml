@@ -35,6 +35,9 @@ logging:
     com.condos: ${APP_LOG_LEVEL:DEBUG}
 
 app:
+  # S12-01: base de los enlaces de los correos (la web). En prod es obligatoria y https (AuthMailer).
+  mail:
+    app-url: ${APP_URL:}
   errors:
     verbose: ${ERRORS_VERBOSE:false}
   security:
@@ -67,3 +70,11 @@ user:
 board:
   api:
     base-url: ${BOARD_API_URL:http://board-api:8080/condos/api/board}
+
+# S12-01: correo compartido (Mailgun). MAIL_DELIVERY=log en local/CI: no envía, registra destinatario y asunto.
+mail:
+  delivery: ${MAIL_DELIVERY:mailgun}
+mailgun:
+  api-key: ${MAILGUN_API_KEY:}
+  domain: ${MAILGUN_DOMAIN:}
+  mail-from: ${MAIL_FROM:}
